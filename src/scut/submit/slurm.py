@@ -18,6 +18,9 @@ quietly corrupting a comparison:
   run its later rounds against another build.
 * **A finished campaign is noticed here**: once ``reconcile`` has settled the
   last ``submitted`` task, ``campaign.finished`` is emitted (`scut.alerts`).
+* **Each array is named after its campaign and its range of tasks**, and mails
+  on failure (or always) when the user's alerts.toml asks for it: Slurm's job
+  mail is the push that needs no network on the nodes.
 * **A failed run fails in Slurm too**: `run_one` raises when the wrapper exits
   nonzero, so ``sacct`` says ``FAILED`` and Slurm's FAIL mail fires.
 * **The quota is read, not assumed.**  Submitting past ``MaxSubmitPU`` fails the
@@ -164,15 +167,38 @@ def run_one(argv: list[str], run_dir: str) -> int:
     return code
 
 
-def submit(tasks_path: Path, *, limit: int | None = None) -> int:
+def array_name(experiment_name: str, tasks_path: Path, first: int, last: int, total: int) -> str:
+    """``<experiment>-v<version>:<first>-<last>/<total>``, 1-based task positions.
+
+    Slurm's mail for an array carries its name as given at submission (a
+    rename while it runs does not reach the mail; #10, E2), so the name is what
+    says which campaign, and which part of it, a mail is about.  It avoids
+    characters that sbatch would need quoted (``#``, spaces).
+    """
+    return f"{experiment_name}-v{tasks_path.parent.name}:{first}-{last}/{total}"
+
+
+def mail_parameters(*, no_alerts: bool) -> dict[str, str]:
+    """sbatch's mail options from ``[slurm] mail`` in the user's alerts.toml."""
+    if no_alerts:
+        return {}
+    from scut import notify
+
+    cfg = notify.load()
+    if cfg is None or cfg.slurm_mail is None:
+        return {}
+    return {"mail-type": notify.SLURM_MAIL_TYPES[cfg.slurm_mail]}
+
+
+def submit(tasks_path: Path, *, limit: int | None = None, no_alerts: bool = False) -> int:
     with task_lock(tasks_path) as held:
         if not held:
             logger.error(f"{tasks_path} is locked by a running local scut run; not submitting")
             return LOCKED
-        return _submit(tasks_path, limit=limit)
+        return _submit(tasks_path, limit=limit, no_alerts=no_alerts)
 
 
-def _submit(tasks_path: Path, *, limit: int | None = None) -> int:
+def _submit(tasks_path: Path, *, limit: int | None = None, no_alerts: bool = False) -> int:
     data: TasksFile = json.loads(tasks_path.read_text())
     tasks = data["tasks"]
     wrapper: WrapperInvocation = {
@@ -219,9 +245,13 @@ def _submit(tasks_path: Path, *, limit: int | None = None) -> int:
             slurm_account=slurm_cfg.account,
             timeout_min=limits.time_limit_minutes,
             cpus_per_task=limits.cpus,
-            slurm_additional_parameters={"mem-per-cpu": str(limits.mem_per_cpu), "ntasks": 1},
-            name=slurm_cfg.experiment_name,
+            slurm_additional_parameters={
+                "mem-per-cpu": str(limits.mem_per_cpu),
+                "ntasks": 1,
+                **mail_parameters(no_alerts=no_alerts),
+            },
         )
+        position = {t["id"]: i for i, t in enumerate(tasks, 1)}
 
         submitted = 0
         while remaining and budget > 0:
@@ -234,6 +264,15 @@ def _submit(tasks_path: Path, *, limit: int | None = None) -> int:
                 batch_size = (batch_size // group) * group or min(budget, len(remaining))
             chunk, remaining = remaining[:batch_size], remaining[batch_size:]
 
+            executor.update_parameters(
+                name=array_name(
+                    slurm_cfg.experiment_name,
+                    tasks_path,
+                    position[chunk[0]["id"]],
+                    position[chunk[-1]["id"]],
+                    len(tasks),
+                )
+            )
             with executor.batch():
                 jobs = [
                     executor.submit(run_one, task_argv(t, wrapper), t["run_dir"]) for t in chunk

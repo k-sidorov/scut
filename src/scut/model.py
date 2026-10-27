@@ -249,6 +249,9 @@ class CommandChannel:
     min_severity: AlertSeverity
 
 
+SlurmMailMode = Literal["failures", "all"]
+
+
 @dataclass(frozen=True, slots=True)
 class AlertsConfig:
     """``~/.config/scut/alerts.toml``, validated (see `notify.load`)."""
@@ -257,6 +260,8 @@ class AlertsConfig:
     mail: MailChannel | None
     webhooks: tuple[WebhookChannel, ...]
     commands: tuple[CommandChannel, ...]
+    #: ``[slurm] mail``: Slurm's own job mail on the work arrays, or None for none.
+    slurm_mail: SlurmMailMode | None = None
 
 
 @dataclass(frozen=True, slots=True)

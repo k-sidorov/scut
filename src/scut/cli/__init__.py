@@ -273,6 +273,8 @@ def _check_slurm_options(args: argparse.Namespace) -> None:
 
 
 def _check_local_options(args: argparse.Namespace) -> None:
+    if args.no_alerts:
+        raise Refusal("--no-alerts only applies to a Slurm submission (it turns off job mail)")
     if not args.at:
         used = _used(args, _AT_ONLY)
         if used:
@@ -289,7 +291,9 @@ def _check_local_options(args: argparse.Namespace) -> None:
 def cmd_submit(args: argparse.Namespace) -> int:
     if not args.local:
         _check_slurm_options(args)
-        return slurm.submit(_default_tasks_path(args.tasks_path), limit=args.limit)
+        return slurm.submit(
+            _default_tasks_path(args.tasks_path), limit=args.limit, no_alerts=args.no_alerts
+        )
 
     _check_local_options(args)
     tasks_path = _default_tasks_path(args.tasks_path).resolve()
@@ -595,6 +599,14 @@ def _add_submit_parser(sub: Subcommands) -> None:
         help=_marked("run here instead of submitting to Slurm", needs_slurm=False),
     )
     s.add_argument("--limit", type=int, help="take at most this many tasks")
+    s.add_argument(
+        "--no-alerts",
+        action="store_true",
+        help=_marked(
+            "no Slurm job mail for this submission, whatever alerts.toml says (smoke tests)",
+            needs_slurm=True,
+        ),
+    )
     loc = s.add_argument_group("local runs", host.refused_here(needs_slurm=False))
     loc.add_argument("--jobs", type=int, metavar="N", help="tasks at once (default 1)")
     loc.add_argument(

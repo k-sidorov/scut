@@ -577,6 +577,24 @@ min_severity = "error"
 - On a cluster, compute nodes usually have no network, so webhooks only go out from the
   login node, when a scut command runs there. `[mail]` works from the nodes too.
 
+### On Slurm
+
+Each job array is named after its campaign and the tasks it holds, `lift-v3:1-1000/6000`
+(experiment `lift`, campaign 3, tasks 1 to 1000 of 6000), which is what `squeue` and
+`sacct` show. Slurm can mail you when an array ends, and its subject carries that name:
+
+```toml
+[slurm]                  # in ~/.config/scut/alerts.toml
+mail = "failures"        # an array mails if any of its tasks failed; "all": also when none did
+```
+
+- One mail per array (at most 1000 tasks), not per task. When the array with the last
+  range has mailed, the campaign has run through.
+- Without `[slurm]`, Slurm sends no mail. `scut submit --no-alerts` submits without it
+  for once, for a smoke test.
+- There is no `mail_user`: DelftBlue refuses `--mail-user` and always mails your TU Delft
+  address.
+
 ## Status
 
 Extracted from a working four-script harness; private while the papers it supports are in
