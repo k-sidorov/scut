@@ -198,6 +198,65 @@ class Alert(TypedDict):
     detail: dict[str, Any]
     campaign: NotRequired[CampaignRef]
     acked_at: NotRequired[str]
+    #: Channel name -> when it was pushed there (see `scut.notify`).
+    delivered: NotRequired[dict[str, str]]
+    #: Channel name -> what went wrong pushing it there, until it is delivered.
+    failed_deliveries: NotRequired[dict[str, DeliveryFailure]]
+
+
+class DeliveryFailure(TypedDict):
+    """Why an alert has not reached a channel yet; see `notify.deliver`."""
+
+    first: str
+    last: str
+    error: str
+    #: Set once retrying stopped (`notify.GIVE_UP_AFTER` after the alert).
+    gave_up: bool
+
+
+WebhookFormat = Literal["ntfy", "json", "text"]
+
+
+@dataclass(frozen=True, slots=True)
+class DesktopChannel:
+    """``[desktop]`` in ``alerts.toml``: ``notify-send``."""
+
+    min_severity: AlertSeverity
+
+
+@dataclass(frozen=True, slots=True)
+class MailChannel:
+    """``[mail]``: the ``mail`` command (``/bin/mail``), which works on a cluster's nodes."""
+
+    to: str
+    min_severity: AlertSeverity
+
+
+@dataclass(frozen=True, slots=True)
+class WebhookChannel:
+    """One ``[[webhook]]``: an HTTP POST."""
+
+    url: str
+    format: WebhookFormat
+    min_severity: AlertSeverity
+
+
+@dataclass(frozen=True, slots=True)
+class CommandChannel:
+    """One ``[[command]]``: any program, given the alert as JSON on stdin."""
+
+    argv: list[str]
+    min_severity: AlertSeverity
+
+
+@dataclass(frozen=True, slots=True)
+class AlertsConfig:
+    """``~/.config/scut/alerts.toml``, validated (see `notify.load`)."""
+
+    desktop: DesktopChannel | None
+    mail: MailChannel | None
+    webhooks: tuple[WebhookChannel, ...]
+    commands: tuple[CommandChannel, ...]
 
 
 @dataclass(frozen=True, slots=True)

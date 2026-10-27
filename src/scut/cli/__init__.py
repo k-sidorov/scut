@@ -433,6 +433,25 @@ def cmd_alerts_ack(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_alerts_test(args: argparse.Namespace) -> int:
+    from scut import notify
+
+    cfg = notify.load()
+    if cfg is None or not any(True for _ in notify.channels(cfg)):
+        raise Refusal(
+            f"no push channels: {notify.config_path()} does not exist or sets up none",
+            "write it as the README's section on alerts shows; without it, alerts are only "
+            "shown by the banner",
+        )
+    results = notify.try_all(cfg)
+    if args.json:
+        print(json.dumps({"channels": results}, indent=2))
+    else:
+        for name, result in results.items():
+            print(f"{name:<12s} {result}")
+    return 0 if all(r == "ok" for r in results.values()) else 1
+
+
 def cmd_status(args: argparse.Namespace) -> int:
     return tasks_mod.status(_default_tasks_path(args.tasks_path), json_out=args.json)
 
@@ -663,6 +682,9 @@ def _add_alerts_parser(sub: Subcommands) -> None:
     ack.add_argument("--all", dest="ack_all", action="store_true", help="every unacknowledged one")
     ack.add_argument("--json", action="store_true")
     ack.set_defaults(func=cmd_alerts_ack)
+    test = als.add_parser("test", help="push a test alert to every channel in alerts.toml")
+    test.add_argument("--json", action="store_true")
+    test.set_defaults(func=cmd_alerts_test)
 
 
 def _add_status_parser(sub: Subcommands) -> None:
@@ -793,7 +815,9 @@ def _banner(args: argparse.Namespace) -> None:
     started: nobody reads its log as it happens, and showing an ``info`` alert
     there would acknowledge it unseen.  ``--help`` exits before it is reached.
     """
-    if args.func in (cmd_alerts, cmd_alerts_ack) or getattr(args, "schedule_id", None):
+    if args.func in (cmd_alerts, cmd_alerts_ack, cmd_alerts_test) or getattr(
+        args, "schedule_id", None
+    ):
         return
     from scut import alerts
 

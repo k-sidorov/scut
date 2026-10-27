@@ -143,6 +143,10 @@ scut records what happened while nobody was watching as alerts, in a per-user st
 - Acknowledge (`scut alerts ack ID --json`) only alerts you have reported to the user, or
   that they told you to clear. Never `--all` on your own: other campaigns' alerts are in
   the same store.
+- Pushing alerts (desktop, mail, webhooks, a command) is set up in
+  `~/.config/scut/alerts.toml`. It is the user's file: read it to know where alerts go, but
+  do not create or edit it without asking. Webhook URLs in it are secrets; never print
+  them. After the user changes it, `scut alerts test --json` checks every channel.
 
 | kind                   | severity            | means                                                        |
 | ---------------------- | ------------------- | ------------------------------------------------------------ |

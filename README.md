@@ -537,6 +537,43 @@ scut alerts ack 3f2a   # an id, or a unique prefix of one; or --all
   (`plan`, `status`, ...) may write to the alert store, by recording or acknowledging an
   alert; they still never write `tasks.json`.
 
+### Being told without asking
+
+To be pushed alerts, write `~/.config/scut/alerts.toml`. It is yours, not the
+experiment's: it holds addresses and webhook URLs, which do not belong in a `sweep.toml`
+you share with coauthors, and each machine (your laptop, the cluster) has its own.
+
+```toml
+[desktop]                          # a desktop notification (notify-send)
+
+[mail]                             # through the `mail` command; on DelftBlue, /bin/mail
+to = "you@tudelft.nl"
+
+[[webhook]]                        # ntfy: install the app, subscribe to a topic nobody
+url = "https://ntfy.sh/scut-7f3a9c2e41"   # can guess; the topic name is the password
+format = "ntfy"
+
+[[webhook]]                        # a Slack or Mattermost incoming webhook
+url = "https://hooks.slack.com/services/..."
+format = "text"                    # "json" posts the alert record as it is
+
+[[command]]                        # anything else (Matrix, Telegram, a sound...): the
+argv = ["/home/you/bin/scut-alert"]  # alert as JSON on stdin; never run through a shell
+min_severity = "error"
+```
+
+- **Success is opt-in.** Every channel takes `min_severity`, `warning` by default; set
+  `"info"` to also hear about campaigns that finished cleanly.
+- `scut alerts test` pushes a test alert to every channel and says which ones work. Run
+  it once after editing the file, not when you are waiting for a real alert.
+- **The process that notices an event pushes it at once.** A push that fails is retried by
+  your later scut commands, at most every 5 minutes, for a day; the alert's record then
+  says it gave up. Pushes never fail the run or command that made them, and logs never
+  print a webhook URL in full.
+- Without the file, nothing is pushed and the banner is all there is.
+- On a cluster, compute nodes usually have no network, so webhooks only go out from the
+  login node, when a scut command runs there. `[mail]` works from the nodes too.
+
 ## Status
 
 Extracted from a working four-script harness; private while the papers it supports are in
