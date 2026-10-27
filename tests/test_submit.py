@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -82,6 +83,25 @@ def test_run_one_is_picklable():
     import pickle
 
     assert pickle.loads(pickle.dumps(slurm.run_one)) is slurm.run_one
+
+
+def test_run_one_returns_on_success_and_raises_on_failure(tmp_path):
+    """submitit marks a task FAILED only on an exception: a failed run must raise."""
+    ok = [sys.executable, "-c", "pass"]
+    assert slurm.run_one(ok, str(tmp_path / "ok")) == 0
+    with pytest.raises(slurm.RunFailedError) as e:
+        slurm.run_one([sys.executable, "-c", "raise SystemExit(3)"], str(tmp_path / "bad"))
+    assert e.value.exit_code == 3
+
+
+def test_run_failed_survives_pickling():
+    """submitit pickles the exception back to the submitting side."""
+    import pickle
+
+    back = pickle.loads(pickle.dumps(slurm.RunFailedError(75)))
+    assert isinstance(back, slurm.RunFailedError)
+    assert back.exit_code == 75
+    assert "exited 75" in str(back)
 
 
 def _built(tmp_path, config: str) -> Path:

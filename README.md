@@ -446,6 +446,9 @@ pinned by a test in `tests/test_invariants.py`:
   `python3` — deliberately not scut's venv and not your project's — so a batch job never has
   to have scut's environment active to run its own program. The interpreter and wrapper path
   actually used are recorded in `tasks.json`.
+- **A failed run is `FAILED` in Slurm.** When a run exits nonzero, the task's Python
+  function raises, so `sacct` (and `scut nodes`) shows it as `FAILED`, not `COMPLETED`,
+  and Slurm's failure mail fires. Its exit code and output are in its run dir as before.
 - **`scut submit` is re-runnable.** It reads your `MaxSubmitPU` and drains as much of the
   backlog as fits, persisting after every batch. Run it again tomorrow for the rest.
 - **`scut submit --local`** runs the tasks right here, no scheduler: with `--jobs` and

@@ -18,6 +18,8 @@ quietly corrupting a comparison:
   run its later rounds against another build.
 * **A finished campaign is noticed here**: once ``reconcile`` has settled the
   last ``submitted`` task, ``campaign.finished`` is emitted (`scut.alerts`).
+* **A failed run fails in Slurm too**: `run_one` raises when the wrapper exits
+  nonzero, so ``sacct`` says ``FAILED`` and Slurm's FAIL mail fires.
 * **The quota is read, not assumed.**  Submitting past ``MaxSubmitPU`` fails the
   whole ``sbatch``, so ``scut submit`` is designed to be run repeatedly: each
   run drains as much of the backlog as the quota allows.
@@ -132,9 +134,34 @@ def slurm_spec(data: TasksFile, tasks_path: Path) -> tuple[SlurmSpec, ResourceLi
     )
 
 
+class RunFailedError(Exception):
+    """A run's wrapper exited nonzero.
+
+    Raised by `run_one` so that Slurm records the task as ``FAILED``: submitit
+    fails a task only on an exception and treats any return as success, so
+    without it ``sacct`` showed failed runs as ``COMPLETED`` and
+    ``--mail-type=FAIL`` never fired.  Its only argument is the exit code, so
+    it pickles back to the submitting side as it was raised.
+    """
+
+    def __init__(self, exit_code: int) -> None:
+        super().__init__(exit_code)
+        self.exit_code = exit_code
+
+    def __str__(self) -> str:
+        return f"the run's wrapper exited {self.exit_code}; see its run dir's stderr"
+
+
 def run_one(argv: list[str], run_dir: str) -> int:
-    """Executed on the compute node.  Must stay picklable and dependency-light."""
-    return start_one(argv, run_dir).wait()
+    """Executed on the compute node.  Must stay picklable and dependency-light.
+
+    Raises `RunFailedError` on a nonzero exit, after the wrapper has finished and
+    written its ``outcome.json``, which stays the record of what happened.
+    """
+    code = start_one(argv, run_dir).wait()
+    if code != 0:
+        raise RunFailedError(code)
+    return code
 
 
 def submit(tasks_path: Path, *, limit: int | None = None) -> int:
