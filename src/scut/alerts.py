@@ -50,6 +50,8 @@ from .model import Alert, AlertsConfig, AlertSeverity, CampaignRef, TasksFile
 CATALOGUE: dict[str, AlertSeverity] = {
     # Nothing is pending or submitted any more; a warning if any task failed.
     "campaign.finished": "info",
+    # Every task of one Slurm array has finished; a warning if any failed.
+    "array.finished": "info",
     # A dependency changed under a running campaign (#5).
     "campaign.halted": "error",
     # A timed local run (`submit --local --at`) ...
@@ -406,3 +408,44 @@ def banner() -> list[str]:
     if news:
         ack([a["id"] for a in news])
     return lines
+
+
+def array_finished(
+    tasks_path: Path, array_job_id: str, records: list[dict[str, Any] | None], total: int
+) -> Alert | None:
+    """``array.finished``, from the records of the array's tasks (`scut.tally`).
+
+    Emitted on the node, by the array's last task, so it can be mailed at once.
+    The failures are grouped by host: a node that fails everything sent to it
+    shows up here, in the mail, rather than in the analysis weeks later.
+    """
+    from .tally import failures_by_host
+
+    known = [r for r in records if r is not None]
+    failed = [r for r in known if r.get("exit_code") != 0]
+    positions = [int(r["position"]) for r in known]
+    span = f"tasks {min(positions)}-{max(positions)} of {total}" if positions else "an array"
+    what = f"{span} finished, {len(failed)} failed"
+    detail: dict[str, Any] = {
+        "array_job_id": array_job_id,
+        "tasks": len(records),
+        "failed": len(failed),
+    }
+    if failed:
+        detail["failed_by_host"] = failures_by_host(known)
+        detail["failed_run_dirs"] = [r.get("run_dir") for r in failed[:20]]
+    if len(known) < len(records):
+        detail["unreadable"] = len(records) - len(known)
+    detail["look"] = f"scut status {tasks_path}; scut nodes {tasks_path}"
+    try:
+        campaign: CampaignRef | None = campaign_ref(tasks_path)
+    except (OSError, json.JSONDecodeError, KeyError):
+        campaign = None
+    return emit(
+        "array.finished",
+        what,
+        key=f"array.finished:{tasks_path.resolve()}:{array_job_id}",
+        detail=detail,
+        campaign=campaign,
+        severity="warning" if failed or len(known) < len(records) else "info",
+    )

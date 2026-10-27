@@ -579,17 +579,36 @@ min_severity = "error"
 
 ### On Slurm
 
-Each job array is named after its campaign and the tasks it holds, `lift-v3:1-1000/6000`
-(experiment `lift`, campaign 3, tasks 1 to 1000 of 6000), which is what `squeue` and
-`sacct` show. Slurm can mail you when an array ends, and its subject carries that name:
+Compute nodes usually have no network, but they can send mail: on DelftBlue, `/bin/mail`
+works from a node and arrives from your own address. So with `[mail]` in
+`~/.config/scut/alerts.toml` (on the cluster), the nodes tell you themselves:
+
+- **`array.finished`**: the last task of each array mails how many of its tasks failed,
+  **per node**, and which run directories to look in. Failures piling up on one node are a
+  broken node, which no single failed run shows.
+- **`campaign.finished`**: the last task of the whole campaign mails the final counts.
+
+These go out within seconds of the event, with scut's own subject and body. Which task
+is last is settled with numbered ticket files under `<campaign>/finished/` (see
+`tally.py`), since several nodes finish at once and their view of a directory can lag.
+`finished/` is only alerting's scratch space: the record of each run stays its
+`outcome.json`, and `tasks.json` is still only written by `scut submit`. With
+`min_severity = "warning"` (the default), only arrays with failures mail.
+
+What the nodes cannot report is a task that never got to its end: a failed node, or a job
+killed at its time limit. Its array then never counts as finished. That is what Slurm's
+own job mail is for. Each job array is named after its campaign and the tasks it holds,
+`lift-v3:1-1000/6000` (experiment `lift`, campaign 3, tasks 1 to 1000 of 6000), which is
+what `squeue` and `sacct` show, and Slurm's mail for an array carries that name:
 
 ```toml
 [slurm]                  # in ~/.config/scut/alerts.toml
 mail = "failures"        # an array mails if any of its tasks failed; "all": also when none did
 ```
 
-- One mail per array (at most 1000 tasks), not per task. When the array with the last
-  range has mailed, the campaign has run through.
+- One mail per array (at most 1000 tasks), not per task. `[mail]` plus
+  `mail = "failures"` is the pairing to use: scut's mails for what finished, Slurm's for
+  what was killed.
 - Without `[slurm]`, Slurm sends no mail. `scut submit --no-alerts` submits without it
   for once, for a smoke test.
 - There is no `mail_user`: DelftBlue refuses `--mail-user` and always mails your TU Delft

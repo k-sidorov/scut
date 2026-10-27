@@ -49,6 +49,19 @@ class Task(TypedDict):
     killed_by: NotRequired[int]
 
 
+class TaskRef(TypedDict):
+    """What `submit.slurm.run_one` is told about its task, to report its end.
+
+    A plain dict, so that it unpickles on the node whatever scut is there.
+    """
+
+    tasks_path: str
+    #: The task's 1-based position in ``tasks.json``.
+    position: int
+    #: How many tasks the campaign had when this one was submitted.
+    total: int
+
+
 class WrapperInvocation(TypedDict):
     """How the array starts the wrapper; resolved once, at build time."""
 

@@ -21,6 +21,9 @@ quietly corrupting a comparison:
 * **Each array is named after its campaign and its range of tasks**, and mails
   on failure (or always) when the user's alerts.toml asks for it: Slurm's job
   mail is the push that needs no network on the nodes.
+* **The last task of an array, and of the campaign, says so from the node**
+  (`run_one`, `scut.tally`): ``array.finished`` and ``campaign.finished``
+  alerts, which the user's ``[mail]`` channel sends at once.
 * **A failed run fails in Slurm too**: `run_one` raises when the wrapper exits
   nonzero, so ``sacct`` says ``FAILED`` and Slurm's FAIL mail fires.
 * **The quota is read, not assumed.**  Submitting past ``MaxSubmitPU`` fails the
@@ -31,6 +34,7 @@ quietly corrupting a comparison:
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 from dataclasses import fields
 from pathlib import Path
@@ -39,7 +43,7 @@ from loguru import logger
 
 from scut import alerts, dependencies
 from scut.config import Refusal, ScutError
-from scut.model import ResourceLimits, SlurmSpec, TasksFile, WrapperInvocation
+from scut.model import ResourceLimits, SlurmSpec, TaskRef, TasksFile, WrapperInvocation
 from scut.products import reconcile
 from scut.tasks import task_argv
 
@@ -155,16 +159,68 @@ class RunFailedError(Exception):
         return f"the run's wrapper exited {self.exit_code}; see its run dir's stderr"
 
 
-def run_one(argv: list[str], run_dir: str) -> int:
+def run_one(argv: list[str], run_dir: str, ref: TaskRef | None = None) -> int:
     """Executed on the compute node.  Must stay picklable and dependency-light.
+
+    With `ref`, reports the run's end (`report_end`) so the last task of an
+    array, or of the campaign, can say so.  `ref` has a default because jobs
+    queued by an older scut are unpickled and called by this one.
 
     Raises `RunFailedError` on a nonzero exit, after the wrapper has finished and
     written its ``outcome.json``, which stays the record of what happened.
     """
     code = start_one(argv, run_dir).wait()
+    if ref is not None:
+        report_end(ref, run_dir, code)
     if code != 0:
         raise RunFailedError(code)
     return code
+
+
+def report_end(ref: TaskRef, run_dir: str, code: int) -> None:
+    """Take this run's tickets (`scut.tally`); the last of an array or campaign alerts.
+
+    Under ``<version_dir>/finished/``: ``arrays/<array job id>/`` has one
+    ticket per task of this array, ``tasks/<position>`` marks a task that has
+    finished at least once, and ``campaign/`` has one ticket per task's first
+    finish, so a task that runs again is not counted twice.  Never raises:
+    alerting must not fail a run that has already happened.
+    """
+    import socket
+
+    from scut import tally
+
+    tasks_path = Path(ref["tasks_path"])
+    finished = tasks_path.parent / "finished"
+    record = {
+        "position": ref["position"],
+        "exit_code": code,
+        "host": socket.gethostname(),
+        "run_dir": run_dir,
+    }
+    try:
+        array_id = os.environ.get("SLURM_ARRAY_JOB_ID")
+        size = int(os.environ.get("SLURM_ARRAY_TASK_COUNT") or 0)
+        if array_id and size:
+            arrays = finished / "arrays" / array_id
+            if tally.take_ticket(arrays, record) == size:
+                records = tally.read_tickets(arrays, size)
+                alerts.array_finished(tasks_path, array_id, records, ref["total"])
+        first_finish = tally.claim(finished / "tasks" / str(ref["position"]))
+        if first_finish and tally.take_ticket(finished / "campaign", record) == ref["total"]:
+            _campaign_finished_here(tasks_path)
+    except Exception as e:  # the run's result is safe; only the report of it is lost
+        logger.warning(f"could not report the end of {run_dir}: {e!r}")
+
+
+def _campaign_finished_here(tasks_path: Path) -> None:
+    """The last task's view of the campaign: settled in memory from the runs'
+    ``outcome.json``, as ``scut submit`` would, but never written back (only
+    ``submit`` holds the lock).  Emits the same alert ``submit`` would, so the
+    two converge on one."""
+    data: TasksFile = json.loads(tasks_path.read_text())
+    reconcile(data)
+    alerts.campaign_finished(data, tasks_path)
 
 
 def array_name(experiment_name: str, tasks_path: Path, first: int, last: int, total: int) -> str:
@@ -275,7 +331,17 @@ def _submit(tasks_path: Path, *, limit: int | None = None, no_alerts: bool = Fal
             )
             with executor.batch():
                 jobs = [
-                    executor.submit(run_one, task_argv(t, wrapper), t["run_dir"]) for t in chunk
+                    executor.submit(
+                        run_one,
+                        task_argv(t, wrapper),
+                        t["run_dir"],
+                        TaskRef(
+                            tasks_path=str(tasks_path.resolve()),
+                            position=position[t["id"]],
+                            total=len(tasks),
+                        ),
+                    )
+                    for t in chunk
                 ]
             for t, job in zip(chunk, jobs, strict=True):
                 t["status"], t["slurm_job_id"] = "submitted", job.job_id

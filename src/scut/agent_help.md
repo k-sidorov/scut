@@ -134,6 +134,8 @@ re-runs a `done` one.
   so does the subject of Slurm's mail for the array. A run that exited nonzero is `FAILED`
   in `sacct`. Pass `--no-alerts` to `scut submit` only for a smoke test the user does not
   want mail about.
+- An `array.finished` alert whose `failed_by_host` piles up on one node points at a broken
+  node, not a flaky program: report the node to the user.
 
 ## Alerts
 
@@ -156,6 +158,7 @@ scut records what happened while nobody was watching as alerts, in a per-user st
 | kind                   | severity            | means                                                        |
 | ---------------------- | ------------------- | ------------------------------------------------------------ |
 | `campaign.finished`    | `info`, or `warning` if a task failed or was not produced | nothing is `pending` or `submitted` any more |
+| `array.finished`       | `info`, or `warning` if a task failed | every task of one Slurm array has finished; `detail` counts failures per node (`failed_by_host`) |
 | `campaign.halted`      | `error`             | a dependency changed under a running campaign                |
 | `schedule.done`        | `info`              | a timed local run finished cleanly                           |
 | `schedule.failed`      | `error`             | it ran and tasks failed, or it refused to start (see its `detail.error`) |
