@@ -17,7 +17,8 @@ What it produces in the run directory:
     events/events-<ts>.jsonl   one JSON object per event, **flushed per line**
     argv.json             exactly what was run
     env.txt               the environment (with ``--output-envs``)
-    outcome.json          written last, after exit: exit code, signal, products
+    outcome.json          written last, after exit: exit code, signal, products,
+                          host, start and end time
 
 The flush is not incidental: the runs you most want to inspect are the ones
 killed at the wall clock, and an unflushed buffer is exactly what you lose.
@@ -40,6 +41,7 @@ import json
 import os
 import selectors
 import signal
+import socket
 import subprocess
 import sys
 import time
@@ -305,9 +307,18 @@ def _sha256(path: Path) -> str:
 
 
 def write_outcome(
-    run_dir: Path, code: int, killed_by: int | None, products: Iterable[str]
+    run_dir: Path,
+    code: int,
+    killed_by: int | None,
+    products: Iterable[str],
+    started_at: float | None = None,
 ) -> dict[str, Any]:
-    """Check the products and write ``outcome.json``, last and atomically."""
+    """Check the products and write ``outcome.json``, last and atomically.
+
+    ``host`` and ``started_at`` say where and for how long it ran, so a viewer
+    can show both (and which inputs ran every arm on one node) without asking
+    ``sacct`` about every finished task.
+    """
     found: dict[str, dict[str, Any] | None] = {}
     for name in products:
         p = run_dir / name
@@ -315,7 +326,9 @@ def write_outcome(
     outcome = {
         "exit_code": code,
         "signal": killed_by,
+        "started_at": started_at,
         "finished_at": time.time(),
+        "host": socket.gethostname(),
         "products": found,
         "produced": (
             code == 0
@@ -375,7 +388,7 @@ def main(argv: list[str] | None = None) -> int:
         finally:
             ctx.close()
         # After everything else is closed: the sentinel is the last write.
-        write_outcome(run_dir, code, ctx.killed_by, args.products)
+        write_outcome(run_dir, code, ctx.killed_by, args.products, ctx.start_time)
         return code
 
     parser_mod = load_parser(args.parser)

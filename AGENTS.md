@@ -25,7 +25,8 @@ refuses to get wrong" before touching `tasks.py`, `submit/` or `wrap.py`.
 src/scut/
   cli/__init__.py    argparse, one cmd_* per verb; the only place errors become exit codes
   cli/prompt.py      asking for missing ${name} values at a terminal
-  config.py          ${} substitution, validation: tomllib dict -> model.Config; ScutError, Refusal
+  config.py          ${} substitution (resolve -> apply), validation: tomllib dict -> model.Config;
+                     ScutError, Refusal
   model.py           the types: TypedDicts for tasks.json, frozen dataclasses for parsed config
   tasks.py           config -> ordered task list (the invariants live here); wrapper argv
   version.py         numbered campaign dirs and the `latest` symlink
@@ -41,6 +42,10 @@ src/scut/
   host.py            Slurm machine or not, and what that allows
   products.py        declared products: `produced`, `scut collect`
   nodes.py           which node ran what, from sacct
+  snapshot.py        a campaign as it stands now: tasks.json + outcomes + squeue/sacct, bounded load
+  tui/               status --watch (text.py, no Textual) and the Textual screens:
+                     app.py (`scut view`), form.py (`scut build`'s form); details.py and
+                     preview.py hold their logic as plain functions
   wrap.py            the per-run wrapper (see constraints)
   parsers/           the stock parser, loguru_evt
   events.py          emit_event, for experiment programs to import
@@ -50,6 +55,7 @@ tests/
   test_golden.py     a legacy config must expand exactly as the old scripts did
   test_toolchain.py  checks on the repo itself: versioning, stdlib-only, host rules
   test_wrap_floor.py the wrapper under a real Python 3.9
+  test_view.py, test_form.py   the Textual screens under Pilot (no terminal)
   conftest.py        pins every test to "no Slurm on this machine"
   fixtures/          sleeper (a test program), products, a legacy config
 docs/specs/          design specs; pedantic-toolchain.md explains the tooling
@@ -81,6 +87,8 @@ Also keep in mind, though nothing checks them:
   `tasks.json`. Only code that holds the lock (`submit/common.task_lock`) persists it.
   They may write the user's alert store (the banner records schedule alerts and
   acknowledges `info` ones), never a campaign's files.
+- **Textual only in `tui/app.py` and `tui/form.py`**, imported only by the commands that
+  open them: it is an optional extra (`scut-cli[tui]`), and `--help` must stay fast.
 - **No new runtime dependencies without asking**, and no validation frameworks
   (pydantic, attrs, ...): dataclasses and `TypedDict` are the house style.
 - **Docs move with behaviour.** A change visible to users updates the README; a change

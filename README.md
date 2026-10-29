@@ -13,7 +13,8 @@ uv tool install git+ssh://<host>/scut
 scut build sweep.toml -Dhere=$PWD    # -> experiments/1/tasks.json, and latest -> 1
 scut plan                            # 12 tasks; here is exactly what task 1 will run
 scut submit                          # into the queue, within quota
-scut status                          # how far along
+scut status                          # how far along (--watch to keep looking)
+scut view                            # the same, full-screen: per arm, per task, live
 scut nodes                           # which node ran what, recovered from sacct
 ```
 
@@ -85,6 +86,15 @@ Each `${name}` is resolved **`-D` → remembered → prompt → error**:
   mismatched dependency, an extension that would change a task), but not when it fails with
   an error, so a typo that globbed 0 files is not kept. After a refusal, fix its cause and
   run `scut build --reprompt`: confirm the paths, correct the value that was wrong.
+- With the `tui` extra installed, the prompt is a **form** instead: every variable on one
+  screen, in file order, under your shell prompt. `-D` values are shown locked, remembered
+  ones filled in (a path that has gone is flagged), missing ones empty. Tab completes paths.
+  Under each variable that feeds an `[input.*]` glob, how many files the glob matches as
+  you type; at the bottom, how many tasks the build would make, or why it would not build.
+  Esc aborts and remembers nothing. After the build it prints the equivalent
+  `scut build ... -D...` command, which builds the same without asking. `-i` shows the form
+  even when nothing is missing, to review the remembered values; `SCUT_NO_TUI=1` keeps the
+  line prompts.
 
 ### Dependencies the command doesn't name
 
@@ -226,6 +236,7 @@ experiments/
   latest -> 3
   3/
     tasks.json                     the whole campaign: every command, factor, status, job id
+    running.json                   while a local run goes: which tasks are in flight
     slurmlogs/
     experiments/run/seed=1+solver=cbc/instances/setA/p1/
         stdout  stderr  argv.json  events/events-<ts>.jsonl  outcome.json
@@ -233,7 +244,8 @@ experiments/
 
 `outcome.json` is each run's sentinel. The wrapper deletes it (and the declared products)
 when the run starts, and writes it last and atomically once the run has exited: exit code,
-forwarded signal, each product's size and sha256, and `produced`. A file left behind by a
+forwarded signal, the host and start and end times, each product's size and sha256, and
+`produced`. A file left behind by a
 killed run therefore never counts, so a program needs no write-to-temp-then-rename of its
 own. On Slurm, `scut submit` reads these back and moves finished tasks out of `submitted`.
 
@@ -613,6 +625,41 @@ mail = "failures"        # an array mails if any of its tasks failed; "all": als
   for once, for a smoke test.
 - There is no `mail_user`: DelftBlue refuses `--mail-user` and always mails your TU Delft
   address.
+
+## Watching a campaign
+
+`scut status` counts what `tasks.json` records, and below it what is happening *now*: a task
+that is `submitted` there is `queued` (with Slurm's reason), `running` (with its node), or
+`missing`, killed by Slurm before its wrapper could write an outcome. `sacct` says why:
+`timeout`, `oom`, `node_fail`, `cancelled`, or `unknown` once accounting has forgotten it.
+Under the counts, each arm's progress: arms that drift apart (more than 10 points of
+completion) are the confound the task order exists to prevent, so they are flagged. And the
+backlog: how many tasks are not submitted yet, and how much of the quota is free for the
+next `scut submit`.
+
+`scut status --watch` redraws that every minute (`--interval`, at least 30 s). `scut view`
+is the same, full-screen, with every task in a table:
+
+```bash
+uv tool install 'scut-cli[tui] @ git+ssh://<host>/scut'   # the viewer needs Textual
+scut view                    # experiments/latest/tasks.json
+```
+
+- Before anything has run it shows the plan: every task, and the full command line of the
+  one under the cursor. `/` filters (`arm=run/seed=1`, `set=hard`, `state=failed`, or
+  words of the task id), so checking one task per arm takes a few keys.
+- Once it runs: state, node, run time and Slurm's reason per task; `f` cycles through
+  failed, missing, running, queued, ... Enter shows one task in full: its command, its
+  `outcome.json`, the end of its stdout and stderr, and its last events. `l` opens its log
+  in `$PAGER`.
+- Tabs (`t`): which node ran how many tasks of each arm, and the campaign's local schedules.
+- `s` runs `scut submit` (or, on your own machine, a local run that carries on after you
+  quit), and `c` runs `scut collect`, each after showing you the command.
+
+It only reads: nothing it shows is stored anywhere but in the campaign's files and Slurm,
+so quit and reopen it whenever. On a cluster, run it inside `tmux`. It asks `squeue` once
+per refresh (never more often than every 30 s, whatever you press) and `sacct` only about
+tasks that have newly gone missing; `--no-slurm` asks neither.
 
 ## Status
 

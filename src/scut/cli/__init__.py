@@ -6,6 +6,7 @@ Verbs, in the order a campaign uses them::
     scut plan                                    # what it will run, without running it
     scut submit                                  # into the queue, within quota
     scut status                                  # how far along
+    scut view                                    # the same, full-screen and live
     scut collect --into corpus/                  # produced files, uniquely named
     scut nodes                                   # which node ran what
     scut replay --root experiments/latest        # re-parse captured output
@@ -16,7 +17,7 @@ Verbs, in the order a campaign uses them::
     scut alerts                                  # what happened while nobody watched
     scut agent-help                              # the operating manual for agents
 
-``plan``/``submit``/``status``/``nodes``/``collect`` default to
+``plan``/``submit``/``status``/``view``/``nodes``/``collect`` default to
 ``<experiment_root>/latest/tasks.json`` when given no path, because that is the
 one you almost always mean.
 """
@@ -25,6 +26,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import subprocess
 import sys
 import textwrap
@@ -97,13 +99,18 @@ def _source_commit() -> str | None:
 
 
 def cmd_build(args: argparse.Namespace) -> int:
-    cfg, variables, sources, prompted = config.load(
-        args.config,
-        args.defines,
-        ask=None if args.no_input else prompt.ask,
-        forget=tuple(args.forget),
-        reprompt=args.reprompt,
-    )
+    if args.interactive and args.no_input:
+        raise Refusal("-i shows a form and --no-input forbids asking; give one or the other")
+    got = _from_form(args)
+    if got is None:
+        got = config.load(
+            args.config,
+            args.defines,
+            ask=None if args.no_input else prompt.ask,
+            forget=tuple(args.forget),
+            reprompt=args.reprompt,
+        )
+    cfg, variables, sources, prompted = got
     # What was typed is stored unless the build failed with an error.  A typo
     # that globbed 0 files is a ScutError and is not kept; a refusal (a dirty
     # dependency, an extension that would change a task) declines values that
@@ -116,6 +123,61 @@ def cmd_build(args: argparse.Namespace) -> int:
         raise
     variables_mod.save_stored(args.config, prompted)
     return 0
+
+
+def _from_form(
+    args: argparse.Namespace,
+) -> tuple[Config, dict[str, str], dict[str, str], dict[str, str]] | None:
+    """The build form (`scut.tui.form`), when it applies; None means: use the prompts.
+
+    It applies in a terminal, with the tui extra, when values are missing or
+    ``-i`` asks for it.  If it cannot start, the line prompts take over.
+    """
+    if args.no_input:
+        return None
+    plan = config.resolve(
+        args.config, args.defines, forget=tuple(args.forget), reprompt=args.reprompt
+    )
+    if not (plan.missing() or args.interactive):
+        return None
+    try:
+        from scut.tui import form
+    except ImportError:
+        if args.interactive:
+            logger.warning("-i needs the tui extra (Textual); asking at the prompt instead")
+        return None
+    if not form.available():
+        return None
+    try:
+        typed = form.ask(
+            plan, title=f"scut build {args.config.name}: values for its ${{variables}}"
+        )
+    except Exception as e:  # the form is a convenience: never let it block a build
+        logger.warning(f"the build form failed ({e!r}); asking at the prompt instead")
+        return None
+    if typed is None:
+        raise ScutError("aborted in the form; nothing was stored")
+    config.announce(plan)
+    cfg, variables, sources = config.apply(plan, typed)
+    # In the scrollback, whatever the terminal does with the form: what was used,
+    # and the command that does the same without asking.
+    for name, value in variables.items():
+        print(f"  {name:<14s} {sources[name]:<7s} {value}", file=sys.stderr)
+    print(f"  equivalent: {_equivalent(args, variables)}", file=sys.stderr)
+    return cfg, variables, sources, typed
+
+
+def _equivalent(args: argparse.Namespace, variables: dict[str, str]) -> str:
+    """``scut build ...`` with every value as a ``-D``: rerunning it asks nothing."""
+    import shlex
+
+    argv = ["scut", "build", str(args.config), *(f"-D{k}={v}" for k, v in variables.items())]
+    if args.extend:
+        argv += ["--extend", str(args.extend)]
+    argv += [
+        f for f in ("--allow-new-arms", "--allow-dirty") if getattr(args, f[2:].replace("-", "_"))
+    ]
+    return shlex.join(argv)
 
 
 def _build(
@@ -456,8 +518,55 @@ def cmd_alerts_test(args: argparse.Namespace) -> int:
     return 0 if all(r == "ok" for r in results.values()) else 1
 
 
+def _ask_slurm(args: argparse.Namespace) -> bool:
+    """Ask squeue/sacct only where they are, and not when told not to."""
+    return host.has_slurm() and not args.no_slurm
+
+
 def cmd_status(args: argparse.Namespace) -> int:
-    return tasks_mod.status(_default_tasks_path(args.tasks_path), json_out=args.json)
+    from scut import snapshot
+    from scut.tui import text
+
+    path = _default_tasks_path(args.tasks_path)
+    poller = snapshot.Poller(path, slurm=_ask_slurm(args))
+    if args.watch:
+        interval = _interval(args)
+        return text.watch(poller, interval, out=sys.stdout, clear=_can_redraw())
+    snap = poller.refresh()
+    lines = text.summary(snap)[1:] if snap.started else []
+    return tasks_mod.status(path, json_out=args.json, live=snap.to_json(), live_lines=lines)
+
+
+def _interval(args: argparse.Namespace) -> float:
+    from scut.tui import MIN_INTERVAL
+
+    if args.interval < MIN_INTERVAL:
+        logger.warning(
+            f"--interval {args.interval} is below the floor of {MIN_INTERVAL}s "
+            f"(a tight squeue loop is what cluster admins watch for); using the floor"
+        )
+        return MIN_INTERVAL
+    return float(args.interval)
+
+
+def _can_redraw() -> bool:
+    try:
+        return sys.stdout.isatty() and os.environ.get("TERM") != "dumb"
+    except (AttributeError, ValueError):
+        return False
+
+
+def cmd_view(args: argparse.Namespace) -> int:
+    path = _default_tasks_path(args.tasks_path)
+    try:
+        from scut.tui.app import run as run_view
+    except ImportError as e:
+        raise Refusal(
+            f"`scut view` needs Textual, which is not installed ({e.name or e})",
+            "install the extra: `uv tool install 'scut-cli[tui]'` (or `uv sync --extra tui` "
+            "in a checkout); without it, `scut status --watch` shows the same summary as text",
+        ) from None
+    return run_view(path, slurm=_ask_slurm(args), interval=_interval(args))
 
 
 def cmd_collect(args: argparse.Namespace) -> int:
@@ -539,6 +648,13 @@ def _add_build_parser(sub: Subcommands) -> None:
     )
     b.add_argument(
         "--no-input", action="store_true", help="never prompt for a missing ${KEY}; fail instead"
+    )
+    b.add_argument(
+        "-i",
+        "--interactive",
+        action="store_true",
+        help="show the form for every ${KEY}, stored ones included, even if none is missing "
+        "(tui extra; SCUT_NO_TUI=1 for the line prompts)",
     )
     b.add_argument(
         "--forget",
@@ -699,11 +815,42 @@ def _add_alerts_parser(sub: Subcommands) -> None:
     test.set_defaults(func=cmd_alerts_test)
 
 
+def _live_options(p: argparse.ArgumentParser) -> None:
+    """What `status --watch` and `view` share: how often, and whether to ask Slurm."""
+    from scut.tui import DEFAULT_INTERVAL, MIN_INTERVAL
+
+    p.add_argument(
+        "--interval",
+        type=int,
+        default=DEFAULT_INTERVAL,
+        metavar="SECONDS",
+        help=f"between refreshes (default {DEFAULT_INTERVAL}, at least {MIN_INTERVAL})",
+    )
+    p.add_argument(
+        "--no-slurm",
+        action="store_true",
+        help="do not ask squeue/sacct; show only what the files say",
+    )
+
+
 def _add_status_parser(sub: Subcommands) -> None:
-    st = sub.add_parser("status", help="task counts by status")
+    st = sub.add_parser("status", help="task counts by status, and what is happening now")
     st.add_argument("tasks_path", nargs="?")
     st.add_argument("--json", action="store_true")
+    st.add_argument(
+        "--watch", action="store_true", help="redraw the summary every --interval, until Ctrl-C"
+    )
+    _live_options(st)
     st.set_defaults(func=cmd_status)
+
+
+def _add_view_parser(sub: Subcommands) -> None:
+    v = sub.add_parser(
+        "view", help="full-screen viewer: the plan, then progress per arm and per task (tui extra)"
+    )
+    v.add_argument("tasks_path", nargs="?")
+    _live_options(v)
+    v.set_defaults(func=cmd_view)
 
 
 def _add_collect_parser(sub: Subcommands) -> None:
@@ -781,6 +928,7 @@ _SUBCOMMANDS = (
     _add_agent_help_parser,
     _add_alerts_parser,
     _add_status_parser,
+    _add_view_parser,
     _add_collect_parser,
     _add_nodes_parser,
     _add_run_parser,

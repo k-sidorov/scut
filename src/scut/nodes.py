@@ -104,16 +104,16 @@ def collect(tasks_path: Path, output: Path | None = None, sacct_file: Path | Non
             f.write("\t".join(r) + "\n")
 
     # The headline number: of inputs whose arms all have a node, how many shared one.
-    by_instance: dict[str, dict[tuple[str, str], str]] = {}
-    for _, program, variant, instance, _, node, _, _ in rows:
-        if node:
-            by_instance.setdefault(instance, {})[(program, variant)] = node
-    complete = {i: v for i, v in by_instance.items() if len(v) > 1}
-    same = sum(1 for v in complete.values() if len(set(v.values())) == 1)
-    if complete:
+    from .snapshot import colocation  # lazily: `cli` imports this module for every command
+
+    co = colocation(
+        (instance, f"{program}/{variant}", node)
+        for _, program, variant, instance, _, node, _, _ in rows
+    )
+    if co.complete:
         logger.info(
-            f"co-located: {same}/{len(complete)} "
-            f"({100 * same / len(complete):.0f}%) of inputs ran every arm on one node"
+            f"co-located: {co.same}/{co.complete} "
+            f"({100 * co.same / co.complete:.0f}%) of inputs ran every arm on one node"
         )
     if missing:
         logger.warning(

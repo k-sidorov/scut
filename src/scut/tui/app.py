@@ -1,0 +1,627 @@
+"""``scut view``: one campaign, full-screen, refreshed in the background.
+
+The only module that imports Textual (see `scut.tui`).  It lays out what
+`scut.snapshot` computes and `scut.tui.details` formats, and keeps no state
+of its own: everything on screen comes from files and Slurm, so a dropped SSH
+connection costs nothing but reopening it.
+
+Two modes, one table:
+
+* **Plan**, before anything has run: every task, with the resolved command
+  line of the highlighted one underneath, so checking a representative of
+  each arm takes a few key presses (``/`` then ``arm=...``).
+* **Run**: the same table with state, node, elapsed time and Slurm's reason.
+
+It is read-only: it never writes ``tasks.json`` and never takes its lock.
+Its actions (``s`` submit more, ``c`` collect) run the ordinary ``scut``
+commands as subprocesses, after a confirmation, so every rule about submitting
+and collecting stays in one place: those commands.
+"""
+
+from __future__ import annotations
+
+import os
+import shlex
+import subprocess
+import sys
+import time
+from collections import Counter
+from pathlib import Path
+from typing import Any, ClassVar
+
+from rich.text import Text
+from textual import work
+from textual.app import App, ComposeResult
+from textual.binding import Binding, BindingType
+from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.screen import ModalScreen
+from textual.widgets import (
+    Button,
+    DataTable,
+    Footer,
+    Input,
+    Label,
+    RichLog,
+    Static,
+    TabbedContent,
+    TabPane,
+    TextArea,
+)
+
+from scut import __version__, clock, host
+from scut.model import Task
+from scut.snapshot import Poller, Snapshot, TaskView
+from scut.tasks import task_argv
+
+from . import details, text
+
+#: How each effective state is drawn; NO_COLOR is honoured by Textual itself.
+STATE_STYLES = {
+    "pending": "dim",
+    "interrupted": "yellow",
+    "submitted": "",
+    "queued": "yellow",
+    "running": "cyan",
+    "done": "green",
+    "failed": "bold red",
+    "killed": "magenta",
+    "missing": "bold red reverse",
+}
+
+PLAN_COLUMNS = ("#", "task", "arm", "input")
+RUN_COLUMNS = ("task", "state", "node", "elapsed", "reason / exit")
+
+HELP = """\
+scut view: one campaign, refreshed every {interval:.0f}s (r: now, but squeue is
+asked at most every {floor}s whatever you press).
+
+  ↑/↓ PgUp/PgDn   move           Enter   details of the task
+  /               filter         Esc     clear the filter / close
+  f / F           next/previous state (all, failed, missing, running, ...)
+  t               next tab (Tasks, Nodes, Schedules)
+  l               the task's log in $PAGER
+  s               submit more (`scut submit`), after a confirmation
+  c               collect products (`scut collect`), after a form
+  q               quit
+
+Filters: words match the task id; key=glob matches a field:
+  arm=solve/seed=1   state=failed   set=hard   input=hard/i00*   node=gpu-*
+
+Nothing here is saved: quit and reopen whenever.  On a cluster, run it inside
+tmux, so a dropped SSH connection does not take it with it.
+"""
+
+
+def _styled_state(v: TaskView) -> Text:
+    label = f"{v.state}:{v.detail}" if v.state == "missing" else v.state
+    return Text(label, style=STATE_STYLES.get(v.state, ""))
+
+
+class HelpScreen(ModalScreen[None]):
+    BINDINGS: ClassVar[list[BindingType]] = [Binding("escape,q,question_mark", "dismiss", "close")]
+
+    def __init__(self, body: str) -> None:
+        super().__init__()
+        self.body = body
+
+    def compose(self) -> ComposeResult:
+        yield VerticalScroll(Static(self.body), id="dialog")
+
+
+class DetailsScreen(ModalScreen[None]):
+    """One task in full; ``l`` pages its log."""
+
+    BINDINGS: ClassVar[list[BindingType]] = [
+        Binding("escape,q", "dismiss", "close"),
+        Binding("l", "app.page_log", "log in $PAGER"),
+    ]
+
+    def __init__(self, lines: list[str]) -> None:
+        super().__init__()
+        self.lines = lines
+
+    def compose(self) -> ComposeResult:
+        # A read-only editor, not a label: it keeps indentation, and the argv
+        # can be selected and copied out to rerun one task by hand.
+        yield TextArea("\n".join(self.lines), read_only=True, soft_wrap=True, id="details")
+        yield Footer()
+
+
+class ConfirmScreen(ModalScreen[bool]):
+    """Yes or no, with the exact command that would run."""
+
+    BINDINGS: ClassVar[list[BindingType]] = [
+        Binding("escape,n", "no", "no"),
+        Binding("y", "yes", "yes"),
+    ]
+
+    def __init__(self, question: str, argv: list[str]) -> None:
+        super().__init__()
+        self.question = question
+        self.argv = argv
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="dialog"):
+            yield Label(self.question)
+            yield Static(Text("$ " + shlex.join(self.argv), style="bold"))
+            with Horizontal(classes="buttons"):
+                yield Button("Run (y)", id="yes", variant="primary")
+                yield Button("Cancel (n)", id="no")
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        self.dismiss(event.button.id == "yes")
+
+    def action_yes(self) -> None:
+        self.dismiss(True)
+
+    def action_no(self) -> None:
+        self.dismiss(False)
+
+
+class CollectForm(ModalScreen[dict[str, str] | None]):
+    """``scut collect``'s three options; the command itself checks them."""
+
+    BINDINGS: ClassVar[list[BindingType]] = [Binding("escape", "cancel", "cancel")]
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="dialog"):
+            yield Label("scut collect: where to put every produced task's product")
+            yield Input(placeholder="--into DIR (required)", id="into")
+            yield Input(placeholder="--product NAME (default: the only one)", id="product")
+            yield Input(placeholder="--suffix, e.g. .fzn (default: none)", id="suffix")
+            with Horizontal(classes="buttons"):
+                yield Button("Next", id="ok", variant="primary")
+                yield Button("Cancel", id="cancel")
+
+    def _values(self) -> dict[str, str]:
+        return {w.id or "": w.value.strip() for w in self.query(Input)}
+
+    def on_input_submitted(self, _event: Input.Submitted) -> None:
+        self._finish()
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        if event.button.id == "ok":
+            self._finish()
+        else:
+            self.dismiss(None)
+
+    def _finish(self) -> None:
+        values = self._values()
+        if not values["into"]:
+            self.notify("--into is required", severity="error")
+            self.query_one("#into", Input).focus()
+            return
+        self.dismiss(values)
+
+    def action_cancel(self) -> None:
+        self.dismiss(None)
+
+
+class CommandScreen(ModalScreen[None]):
+    """A scut command's output, streamed as it runs.
+
+    With `log`, the command is detached (its own session, output to that
+    file) and the file is followed instead: a local run must outlive the
+    viewer, and a pipe to a viewer that has quit would break its logging.
+    """
+
+    BINDINGS: ClassVar[list[BindingType]] = [Binding("escape,q", "dismiss", "close")]
+
+    def __init__(self, argv: list[str], log: Path | None = None) -> None:
+        super().__init__()
+        self.argv = argv
+        self.log_file = log
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="dialog"):
+            yield Static(Text("$ " + shlex.join(self.argv), style="bold"))
+            if self.log_file is not None:
+                yield Static(f"output: {self.log_file} (it carries on if you close this)")
+            yield RichLog(id="output", wrap=True, markup=False)
+            yield Label("running…", id="state")
+
+    def on_mount(self) -> None:
+        self.run_command()
+
+    def _say(self, line: str) -> None:
+        self.app.call_from_thread(self.query_one("#output", RichLog).write, line)
+
+    @work(thread=True)
+    def run_command(self) -> None:
+        try:
+            code = self._piped() if self.log_file is None else self._detached(self.log_file)
+        except OSError as e:
+            self._say(f"could not start: {e}")
+            return
+        if code is not None:
+            self.app.call_from_thread(
+                self.query_one("#state", Label).update, f"exited {code} -- Esc to close"
+            )
+
+    def _piped(self) -> int:
+        proc = subprocess.Popen(
+            self.argv,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            stdin=subprocess.DEVNULL,
+            text=True,
+        )
+        assert proc.stdout is not None  # noqa: S101 -- narrowing
+        for line in proc.stdout:
+            self._say(line.rstrip("\n"))
+        return proc.wait()
+
+    def _detached(self, log: Path) -> int | None:
+        """Start, then follow `log` until the command exits or this screen closes."""
+        from textual.worker import get_current_worker
+
+        worker = get_current_worker()
+        with log.open("ab") as out:
+            proc = subprocess.Popen(
+                self.argv,
+                stdout=out,
+                stderr=subprocess.STDOUT,
+                stdin=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+        with log.open(encoding="utf-8", errors="replace") as fh:
+            while not worker.is_cancelled:
+                line = fh.readline()
+                if line:
+                    self._say(line.rstrip("\n"))
+                    continue
+                if proc.poll() is not None:
+                    return proc.returncode
+                time.sleep(0.3)
+        return None
+
+
+class ViewApp(App[int]):
+    TITLE = "scut view"
+    CSS = """
+    Screen { overflow: hidden; }
+    #tabs, TabPane { height: 1fr; }
+    #top { height: 1; background: $boost; padding: 0 1; }
+    #summary { height: auto; max-height: 40%; overflow-y: auto; padding: 0 1;
+               border: round $primary; }
+    #filterbar { height: auto; }
+    #states { width: auto; padding: 0 1; }
+    #filter { width: 1fr; display: none; }
+    #filter.shown { display: block; }
+    #preview { height: auto; max-height: 6; padding: 0 1; border-top: solid $primary; }
+    DataTable { height: 1fr; }
+    #dialog { width: 90%; height: auto; max-height: 90%; padding: 1 2;
+              border: thick $primary; background: $surface; }
+    #details { width: 95%; height: 95%; border: thick $primary; background: $surface;
+               padding: 0 1; }
+    #output { height: 20; }
+    .buttons { height: auto; margin-top: 1; }
+    ModalScreen { align: center middle; }
+    """
+    BINDINGS: ClassVar[list[BindingType]] = [
+        Binding("q", "quit", "quit"),
+        Binding("slash", "filter", "filter"),
+        Binding("f", "state(1)", "state"),
+        Binding("F", "state(-1)", "state", show=False),
+        Binding("t", "next_tab", "tabs"),
+        Binding("r", "refresh", "refresh"),
+        Binding("l", "page_log", "log"),
+        Binding("s", "submit_more", "submit more"),
+        Binding("c", "collect", "collect"),
+        Binding("question_mark", "help", "help"),
+    ]
+
+    def __init__(self, tasks_path: Path, *, slurm: bool, interval: float) -> None:
+        super().__init__()
+        self.tasks_path = tasks_path
+        self.interval = interval
+        self.poller = Poller(tasks_path, slurm=slurm, schedules=True)
+        self.snapshot: Snapshot | None = None
+        self.state_filter = 0
+        self.query_text = ""
+        self.plan_mode: bool | None = None
+        self._shown: list[TaskView] = []
+        self._rows: list[tuple[Any, ...]] = []
+
+    # --- layout -------------------------------------------------------------
+
+    def compose(self) -> ComposeResult:
+        yield Static(id="top")
+        yield Static("reading…", id="summary")
+        with TabbedContent(id="tabs"):
+            with TabPane("Tasks", id="tasks-tab"):
+                with Horizontal(id="filterbar"):
+                    yield Static(id="states")
+                    yield Input(placeholder="filter: words, or arm=… state=… set=…", id="filter")
+                yield DataTable(id="tasks", cursor_type="row", zebra_stripes=True)
+                yield Static(id="preview")
+            with TabPane("Nodes", id="nodes-tab"):
+                yield DataTable(id="nodes", cursor_type="row")
+            with TabPane("Schedules", id="schedules-tab"):
+                yield Static(id="schedules")
+        yield Footer()
+
+    def on_mount(self) -> None:
+        self.query_one("#tasks", DataTable).focus()
+        self._draw_states()
+        self.refresh_snapshot()
+        self.set_interval(self.interval, self.refresh_snapshot)
+
+    # --- refreshing ---------------------------------------------------------
+
+    @work(thread=True, exclusive=True, group="refresh")
+    def refresh_snapshot(self) -> None:
+        """Off the UI thread: on Lustre/GPFS reading outcomes can take seconds."""
+        try:
+            snap = self.poller.refresh()
+        except Exception as e:  # shown, then retried at the next refresh
+            self.call_from_thread(self._show_error, e)
+            return
+        self.call_from_thread(self.show, snap)
+
+    def _show_error(self, e: Exception) -> None:
+        self.query_one("#top", Static).update(Text(f"could not refresh: {e!r}", style="bold red"))
+
+    def show(self, snap: Snapshot) -> None:
+        self.snapshot = snap
+        # Most useful first: at 80 columns the end is cut off.
+        top = Text(f"{text.short_path(self.tasks_path)}   ")
+        top.append(f"refreshed {snap.taken_at[11:19]} (every {self.interval:.0f}s)")
+        if snap.slurm.startswith("unavailable"):
+            top.append(f"   Slurm: {snap.slurm}", style="bold red")
+        elif snap.slurm == "off" and host.has_slurm():
+            top.append("   Slurm: not asked (--no-slurm)", style="yellow")
+        top.append(f"   [?] help   scut {__version__}", style="dim")
+        self.query_one("#top", Static).update(top)
+        self._draw_summary(snap)
+        self._draw_tasks()
+        self._draw_nodes(snap)
+        self._draw_schedules(snap)
+
+    def _draw_summary(self, snap: Snapshot) -> None:
+        lines = text.summary(snap)
+        if not snap.started:
+            lines.insert(1, "plan: nothing has run yet; the table shows what will")
+        body = Text()
+        for i, line in enumerate(lines):
+            style = "bold red" if "(!)" in line or line.startswith("missing:") else ""
+            body.append(line + ("\n" if i < len(lines) - 1 else ""), style=style)
+        self.query_one("#summary", Static).update(body)
+
+    def _draw_states(self) -> None:
+        parts = Text()
+        for i, name in enumerate(details.STATE_FILTERS):
+            style = "reverse bold" if i == self.state_filter else "dim"
+            parts.append(f"[{name}]", style=style)
+            parts.append(" ")
+        if self.query_text:
+            parts.append(f"  filter: {self.query_text}", style="bold")
+        self.query_one("#states", Static).update(parts)
+
+    def _draw_tasks(self) -> None:
+        snap = self.snapshot
+        if snap is None:
+            return
+        table = self.query_one("#tasks", DataTable)
+        plan = not snap.started
+        if plan != self.plan_mode:
+            self.plan_mode = plan
+            table.clear(columns=True)
+            table.add_columns(*(PLAN_COLUMNS if plan else RUN_COLUMNS))
+            self._rows = []
+            self.query_one("#preview", Static).display = plan
+        state = details.STATE_FILTERS[self.state_filter]
+        shown = details.select(snap, self.query_text, state)
+        rows: list[tuple[Any, ...]] = [
+            (str(v.index), v.id, v.arm, v.input)
+            if plan
+            else (
+                v.id,
+                _styled_state(v),
+                v.node,
+                v.elapsed,
+                "" if v.state == "missing" else v.detail,
+            )
+            for v in shown
+        ]
+        if rows == self._rows:
+            return  # nothing changed: keep the table (and the cursor) as it is
+        keep = self._highlighted_id()
+        table.clear()
+        for v, row in zip(shown, rows, strict=True):
+            table.add_row(*row, key=v.id)
+        self._shown, self._rows = shown, rows
+        if keep is not None:
+            try:
+                table.move_cursor(row=table.get_row_index(keep))
+            except Exception:  # filtered out since: stay at the top
+                table.move_cursor(row=0)
+        self._update_preview()
+
+    def _draw_nodes(self, snap: Snapshot) -> None:
+        table = self.query_one("#nodes", DataTable)
+        arms = [a.arm for a in snap.arms]
+        per_node: dict[str, Counter[str]] = {}
+        for v in snap.tasks:
+            if v.node:
+                per_node.setdefault(v.node, Counter())[v.arm] += 1
+        table.clear(columns=True)
+        table.add_columns("node", *arms, "total")
+        for node in sorted(per_node):
+            c = per_node[node]
+            table.add_row(node, *(str(c.get(a, 0)) for a in arms), str(sum(c.values())))
+        if not per_node:
+            table.add_row("(no task has a node yet)", *([""] * (len(arms) + 1)))
+
+    def _draw_schedules(self, snap: Snapshot) -> None:
+        if not snap.schedules:
+            body = "no local schedules for this campaign (`scut submit --local --at`)"
+        else:
+            body = "\n".join(
+                f"{s['state']:<12s} {s['scheduled_for'] or '?':<26s} {s['id']}\n"
+                f"{'':12s} log {s['log']}"
+                for s in snap.schedules
+            )
+        self.query_one("#schedules", Static).update(body)
+
+    # --- the highlighted task ----------------------------------------------
+
+    def _highlighted_id(self) -> str | None:
+        table = self.query_one("#tasks", DataTable)
+        if not self._shown or table.cursor_row is None:
+            return None
+        row = table.cursor_row
+        return self._shown[row].id if 0 <= row < len(self._shown) else None
+
+    def _highlighted(self) -> tuple[Task, TaskView] | None:
+        tid = self._highlighted_id()
+        if tid is None or self.snapshot is None:
+            return None
+        view = next(v for v in self._shown if v.id == tid)
+        return self.poller.data()["tasks"][view.index], view
+
+    def on_data_table_row_highlighted(self, _event: DataTable.RowHighlighted) -> None:
+        self._update_preview()
+
+    def _update_preview(self) -> None:
+        if not self.plan_mode:
+            return
+        got = self._highlighted()
+        preview = self.query_one("#preview", Static)
+        if got is None:
+            preview.update("")
+            return
+        task, _ = got
+        preview.update(Text(shlex.join(task_argv(task, self.poller.data()))))
+
+    def on_data_table_row_selected(self, event: DataTable.RowSelected) -> None:
+        if event.data_table.id != "tasks":
+            return
+        got = self._highlighted()
+        if got is None:
+            return
+        task, view = got
+        lines = details.details(task, view, self.poller.data(), self.tasks_path)
+        self.push_screen(DetailsScreen(lines))
+
+    # --- keys ---------------------------------------------------------------
+
+    def action_refresh(self) -> None:
+        self.refresh_snapshot()
+
+    def action_help(self) -> None:
+        from scut.tui import MIN_INTERVAL
+
+        self.push_screen(HelpScreen(HELP.format(interval=self.interval, floor=MIN_INTERVAL)))
+
+    def action_state(self, step: int) -> None:
+        self.state_filter = (self.state_filter + step) % len(details.STATE_FILTERS)
+        self._draw_states()
+        self._draw_tasks()
+
+    def action_next_tab(self) -> None:
+        tabs = self.query_one("#tabs", TabbedContent)
+        order = ["tasks-tab", "nodes-tab", "schedules-tab"]
+        tabs.active = order[(order.index(tabs.active) + 1) % len(order)]
+
+    def action_filter(self) -> None:
+        box = self.query_one("#filter", Input)
+        box.add_class("shown")
+        box.value = self.query_text
+        box.focus()
+
+    def on_input_changed(self, event: Input.Changed) -> None:
+        if event.input.id == "filter":
+            self.query_text = event.value
+            self._draw_states()
+            self._draw_tasks()
+            q = details.parse_query(event.value)
+            if q.unknown:
+                keys = ", ".join(details.FILTER_KEYS)
+                self.notify(f"unknown filter key(s) {', '.join(q.unknown)}; try {keys}")
+
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        if event.input.id == "filter":
+            self._close_filter()
+
+    def _close_filter(self) -> None:
+        box = self.query_one("#filter", Input)
+        box.remove_class("shown")
+        self.query_one("#tasks", DataTable).focus()
+
+    def key_escape(self) -> None:
+        box = self.query_one("#filter", Input)
+        if box.has_class("shown") or self.query_text:
+            self.query_text = ""
+            box.value = ""
+            self._close_filter()
+            self._draw_states()
+            self._draw_tasks()
+
+    def action_page_log(self) -> None:
+        got = self._highlighted()
+        if got is None:
+            return
+        task, _ = got
+        logs = details.log_files(task, self.tasks_path)
+        if not logs:
+            self.notify("no log for this task yet", severity="warning")
+            return
+        pager = shlex.split(os.environ.get("PAGER") or "less")
+        if Path(pager[0]).name == "less":
+            pager += ["+G"]  # the end is where a log says what went wrong
+        with self.suspend():
+            subprocess.run([*pager, *map(str, logs)], check=False)
+
+    # --- actions: the ordinary commands, after a confirmation ---------------
+
+    def _scut(self, *argv: str) -> list[str]:
+        return [sys.executable, "-m", "scut.cli", *argv]
+
+    def action_submit_more(self) -> None:
+        log = None
+        if host.has_slurm():
+            argv = self._scut("submit", str(self.tasks_path))
+            question = "Submit pending tasks, as far as the quota allows?"
+        else:
+            jobs = max(1, (os.cpu_count() or 2) // 2)
+            argv = self._scut("submit", "--local", "--jobs", str(jobs), str(self.tasks_path))
+            stamp = clock.now().strftime("%Y%m%d-%H%M%S")
+            log = self.tasks_path.parent / f"local-{stamp}.log"
+            question = (
+                f"Run the pending tasks here, {jobs} at a time?  The run carries on if you "
+                f"quit the viewer; Ctrl-C does not reach it (stop it with `kill`, which "
+                f"puts its tasks back to pending)."
+            )
+
+        def confirmed(yes: bool | None) -> None:
+            if yes:
+                self.push_screen(CommandScreen(argv, log), self._after_command)
+
+        self.push_screen(ConfirmScreen(question, argv), confirmed)
+
+    def _after_command(self, _result: None) -> None:
+        self.refresh_snapshot()
+
+    def action_collect(self) -> None:
+        def filled(values: dict[str, str] | None) -> None:
+            if not values:
+                return
+            argv = self._scut("collect", str(self.tasks_path), "--into", values["into"])
+            if values["product"]:
+                argv += ["--product", values["product"]]
+            if values["suffix"]:
+                argv += ["--suffix", values["suffix"]]
+
+            def confirmed(yes: bool | None) -> None:
+                if yes:
+                    self.push_screen(CommandScreen(argv))
+
+            self.push_screen(ConfirmScreen("Collect?", argv), confirmed)
+
+        self.push_screen(CollectForm(), filled)
+
+
+def run(tasks_path: Path, *, slurm: bool, interval: float) -> int:
+    result = ViewApp(tasks_path, slurm=slurm, interval=interval).run()
+    return result or 0

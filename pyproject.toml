@@ -13,6 +13,11 @@ dependencies = [
 [project.scripts]
 scut = "scut.cli:main"
 
+[project.optional-dependencies]
+tui = [
+    "textual>=8.2",
+]
+
 [dependency-groups]
 dev = [
     "pytest>=9",
@@ -20,6 +25,7 @@ dev = [
     "mypy>=1.15",
     "ruff>=0.13",
     "prek>=0.4",
+    "textual>=8.2",
 ]
 # Exact versions live in uv.lock; the floors above are only for humans.
 
@@ -101,7 +107,7 @@ enable_error_code = [
 module = [
     "test_alerts", "test_dependencies", "test_golden", "test_invariants", "test_notify",
     "test_products", "test_schedule", "test_schedule_systemd", "test_submit", "test_tally",
-    "test_toolchain", "test_variables", "test_wrap_floor",
+    "test_toolchain", "test_variables", "test_wrap_floor", "test_snapshot", "test_view", "test_form",
     "conftest", "sleeper", "prog",  # tests/conftest.py, tests/fixtures
 ]
 # Tests are checked, but not required to be annotated.

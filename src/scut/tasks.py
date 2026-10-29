@@ -295,7 +295,15 @@ def status_counts(data: TasksFile) -> dict[str, int]:
     return counts
 
 
-def status(tasks_path: Path, json_out: bool = False) -> int:
+def status(
+    tasks_path: Path,
+    json_out: bool = False,
+    *,
+    live: dict[str, Any] | None = None,
+    live_lines: list[str] | None = None,
+) -> int:
+    """`live`/`live_lines`: what `scut.snapshot` adds, to the JSON and to the text.
+    The JSON keys this has always printed come first and keep their meaning."""
     from . import products
 
     data: TasksFile = json.loads(tasks_path.read_text())
@@ -314,6 +322,7 @@ def status(tasks_path: Path, json_out: bool = False) -> int:
                     "total": total,
                     "counts": counts,
                     "produced": produced,
+                    **(live or {}),
                 },
                 indent=2,
             )
@@ -327,4 +336,8 @@ def status(tasks_path: Path, json_out: bool = False) -> int:
         print(f"  {k:12s} {counts[k]:6d}")
     if declares:
         print(f"  {'produced':12s} {produced:6d}")
+    if live_lines:
+        print("now:")
+        for line in live_lines:
+            print(f"  {line}")
     return 0
