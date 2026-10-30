@@ -248,3 +248,81 @@ def test_help_says_which_machine_this_is_and_marks_what_is_refused(monkeypatch, 
     assert _flat("refused here, a Slurm login node") not in _help(
         monkeypatch, capsys, False, "submit"
     )
+
+
+#: Annotation wrappers that say how a field is declared, not what it holds.
+_TYPE_WRAPPERS = {"NotRequired", "Required", "ClassVar", "Final", "Annotated"}
+
+
+def _nesting(node: ast.expr) -> int:
+    """How many generics deep `node` is: ``dict[str, list[int]]`` is 2."""
+    if isinstance(node, ast.Subscript):
+        name = ast.unparse(node.value).rsplit(".", 1)[-1]
+        args = node.slice.elts if isinstance(node.slice, ast.Tuple) else [node.slice]
+        inner = max((_nesting(a) for a in args), default=0)
+        return inner if name in _TYPE_WRAPPERS else inner + 1
+    if isinstance(node, ast.BinOp):  # X | Y
+        return max(_nesting(node.left), _nesting(node.right))
+    return 0
+
+
+def _widest_tuple(node: ast.expr) -> int:
+    """The most elements of any fixed-length ``tuple[...]`` in `node`."""
+    widths = [
+        len(s.slice.elts)
+        for s in ast.walk(node)
+        if isinstance(s, ast.Subscript)
+        and ast.unparse(s.value) == "tuple"
+        and isinstance(s.slice, ast.Tuple)
+        and not (isinstance(s.slice.elts[-1], ast.Constant) and s.slice.elts[-1].value is ...)
+    ]
+    return max(widths, default=0)
+
+
+def test_no_type_is_too_complex_to_read():
+    """AGENTS.md, "Types": a tuple of three or more, or generics nested three
+    deep, is a dataclass with named fields instead (after clippy's
+    ``type_complexity``).  Checked over every annotation under src/."""
+    found = set()
+    for path in sorted((REPO / "src").rglob("*.py")):
+        rel = path.relative_to(REPO).as_posix()
+        for node in ast.walk(ast.parse(path.read_text())):
+            if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+                args = node.args.posonlyargs + node.args.args + node.args.kwonlyargs
+                annotations = [a.annotation for a in args if a.annotation] + [node.returns]
+                name = node.name
+            elif isinstance(node, ast.AnnAssign):
+                annotations, name = [node.annotation], ast.unparse(node.target)
+            else:
+                continue
+            if any(a and (_nesting(a) >= 3 or _widest_tuple(a) >= 3) for a in annotations):
+                found.add(f"{rel}:{name}")
+    assert not found, f"too complex to read; make a dataclass (AGENTS.md, Types): {sorted(found)}"
+
+
+def test_typed_dicts_are_formats_and_dataclasses_are_frozen():
+    """AGENTS.md, "TypedDict or dataclass": the mechanical half of the rule.
+
+    A ``TypedDict`` is a promised file format, so all of them are in model.py;
+    anything else is a frozen dataclass (a stored one copies itself with
+    ``dataclasses.replace``, as `alerts.ack` does)."""
+    typed_dicts, mutable = [], []
+    for path in sorted((REPO / "src").rglob("*.py")):
+        rel = path.relative_to(REPO).as_posix()
+        for node in ast.walk(ast.parse(path.read_text())):
+            if not isinstance(node, ast.ClassDef):
+                continue
+            if rel != "src/scut/model.py" and any(
+                ast.unparse(b) == "TypedDict" for b in node.bases
+            ):
+                typed_dicts.append(f"{rel}:{node.name}")
+            for d in node.decorator_list:
+                if ast.unparse(d).split("(")[0] != "dataclass":
+                    continue
+                frozen = isinstance(d, ast.Call) and any(
+                    k.arg == "frozen" and ast.unparse(k.value) == "True" for k in d.keywords
+                )
+                if not frozen:
+                    mutable.append(f"{rel}:{node.name}")
+    assert not typed_dicts, f"TypedDicts outside model.py: {typed_dicts}"
+    assert not mutable, f"dataclasses that are not frozen: {mutable}"

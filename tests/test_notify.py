@@ -24,6 +24,9 @@ from test_schedule import build_sleeper
 from scut import alerts, cli, clock, host, notify
 from scut.config import ScutError
 
+#: The subject of a ``schedule.lost`` alert without a campaign or a schedule id.
+LOST = "timed run lost, started and never recorded an end"
+
 
 def write_config(text: str) -> Path:
     path = notify.config_path()
@@ -57,9 +60,9 @@ def pushed(out: Path) -> list[dict]:
 
 def test_no_config_file_means_no_push():
     assert notify.load() is None
-    a = alerts.emit("schedule.lost", "lost", key="k")
+    a = alerts.emit("schedule.lost", key="k")
     assert a is not None
-    assert "delivered" not in a
+    assert not a.delivered
 
 
 def test_a_full_config_is_read_with_defaults():
@@ -89,9 +92,9 @@ min_severity = "info"
         "command:1",
     ]
     assert cfg.desktop is not None
-    assert cfg.desktop.min_severity == "warning"
+    assert cfg.desktop.min_severity == alerts.Severity.WARNING
     assert cfg.webhooks[1].format == "json"
-    assert cfg.commands[0].min_severity == "info"
+    assert cfg.commands[0].min_severity == alerts.Severity.INFO
 
 
 @pytest.mark.parametrize(
@@ -122,7 +125,7 @@ def test_a_bad_config_is_a_warning_and_the_alert_is_still_recorded(monkeypatch):
     write_config("[pager]\n")
     warnings: list[str] = []
     monkeypatch.setattr("scut.alerts.logger.warning", warnings.append)
-    assert alerts.emit("schedule.lost", "lost", key="k") is not None
+    assert alerts.emit("schedule.lost", key="k") is not None
     assert any("alerts are not pushed" in w for w in warnings)
 
 
@@ -134,24 +137,24 @@ def test_a_bad_config_is_a_warning_and_the_alert_is_still_recorded(monkeypatch):
 def test_only_alerts_at_or_above_min_severity_are_pushed(tmp_path):
     out = tmp_path / "pushed.jsonl"
     write_config(f'[[command]]\nargv = {recorder(out)}\nmin_severity = "warning"\n')
-    alerts.emit("campaign.finished", "clean", key="info")
-    alerts.emit("schedule.missed", "missed", key="warning")
-    alerts.emit("schedule.lost", "lost", key="error")
+    alerts.emit("campaign.finished", key="info")
+    alerts.emit("schedule.missed", key="warning")
+    alerts.emit("schedule.lost", key="error")
     assert [p["kind"] for p in pushed(out)] == ["schedule.missed", "schedule.lost"]
     record = pushed(out)[0]
-    assert record["subject"] == "missed"
-    [stored] = [a for a in alerts.load_all() if a["kind"] == "schedule.missed"]
-    assert set(stored["delivered"]) == {"command:1"}
+    assert record["subject"] == "timed run missed, never started in time"
+    [stored] = [a for a in alerts.load_all() if a.kind == "schedule.missed"]
+    assert set(stored.delivered) == {"command:1"}
 
 
 def test_a_slow_command_is_cut_off_at_its_timeout(tmp_path, monkeypatch):
     monkeypatch.setattr(notify, "COMMAND_TIMEOUT", 0.5)
     write_config(f'[[command]]\nargv = ["{sys.executable}", "-c", "import time; time.sleep(30)"]\n')
     t0 = time.monotonic()
-    a = alerts.emit("schedule.lost", "lost", key="k")
+    a = alerts.emit("schedule.lost", key="k")
     assert time.monotonic() - t0 < 5
     assert a is not None
-    assert "no answer within" in a["failed_deliveries"]["command:1"]["error"]
+    assert "no answer within" in a.failed_deliveries["command:1"].error
 
 
 # --------------------------------------------------------------------------
@@ -197,10 +200,10 @@ def server() -> Iterator[tuple[str, Received]]:
 def test_webhook_ntfy_sends_a_title_and_a_body(server):
     url, got = server
     write_config(f'[[webhook]]\nurl = "{url}/scut-topic"\nformat = "ntfy"\n')
-    alerts.emit("schedule.lost", "lost one", key="k")
+    alerts.emit("schedule.lost", key="k")
     [(path, headers, data)] = got.requests
     assert path == "/scut-topic"
-    assert headers["Title"] == "lost one"
+    assert headers["Title"] == LOST
     assert headers["Priority"] == "urgent"
     assert data.decode().startswith("error: schedule.lost")
 
@@ -208,38 +211,38 @@ def test_webhook_ntfy_sends_a_title_and_a_body(server):
 def test_webhook_ntfy_encodes_a_non_ascii_title(server):
     url, got = server
     write_config(f'[[webhook]]\nurl = "{url}/t"\nformat = "ntfy"\n')
-    alerts.emit("schedule.lost", "Zürich lost", key="k")
+    alerts.emit("schedule.lost", key="k", detail={"id": "Zürich"})
     [(_, headers, _)] = got.requests
     [(raw, charset)] = decode_header(headers["Title"])
     assert isinstance(raw, bytes)
-    assert raw.decode(charset or "ascii") == "Zürich lost"
+    assert raw.decode(charset or "ascii") == f"Zürich: {LOST}"
 
 
 def test_webhook_json_sends_the_record(server):
     url, got = server
     write_config(f'[[webhook]]\nurl = "{url}/hook"\nformat = "json"\n')
-    a = alerts.emit("schedule.lost", "lost one", key="k")
+    a = alerts.emit("schedule.lost", key="k")
     assert a is not None
     [(_, headers, data)] = got.requests
     assert headers["Content-Type"] == "application/json"
-    assert json.loads(data)["id"] == a["id"]
+    assert json.loads(data)["id"] == a.id
 
 
 def test_webhook_text_is_what_slack_and_mattermost_take(server):
     url, got = server
     write_config(f'[[webhook]]\nurl = "{url}/hook"\nformat = "text"\n')
-    alerts.emit("schedule.lost", "lost one", key="k")
+    alerts.emit("schedule.lost", key="k")
     [(_, _, data)] = got.requests
-    assert json.loads(data)["text"].startswith("lost one\nerror: schedule.lost")
+    assert json.loads(data)["text"].startswith(f"{LOST}\nerror: schedule.lost")
 
 
 def test_a_webhook_error_is_recorded_without_the_url(server):
     url, got = server
     got.status = 500
     write_config(f'[[webhook]]\nurl = "{url}/secret-topic"\nformat = "ntfy"\n')
-    a = alerts.emit("schedule.lost", "lost one", key="k")
+    a = alerts.emit("schedule.lost", key="k")
     assert a is not None
-    error = a["failed_deliveries"]["webhook:1"]["error"]
+    error = a.failed_deliveries["webhook:1"].error
     assert "HTTP 500" in error
     assert "secret-topic" not in error
 
@@ -250,10 +253,10 @@ def test_a_slow_webhook_is_cut_off_at_its_timeout(server, monkeypatch):
     monkeypatch.setattr(notify, "WEBHOOK_TIMEOUT", 0.5)
     write_config(f'[[webhook]]\nurl = "{url}/t"\n')
     t0 = time.monotonic()
-    a = alerts.emit("schedule.lost", "lost one", key="k")
+    a = alerts.emit("schedule.lost", key="k")
     assert time.monotonic() - t0 < 2.5
     assert a is not None
-    assert "webhook:1" in a["failed_deliveries"]
+    assert "webhook:1" in a.failed_deliveries
 
 
 # --------------------------------------------------------------------------
@@ -276,36 +279,36 @@ def fake_run(monkeypatch):
 def test_mail_runs_mail_with_the_subject_and_the_body_on_stdin(monkeypatch, fake_run):
     monkeypatch.setattr("scut.notify.shutil.which", lambda _: "/bin/mail")
     write_config('[mail]\nto = "me@example.org"\n')
-    a = alerts.emit("schedule.lost", "lost one", key="k")
+    a = alerts.emit("schedule.lost", key="k")
     assert a is not None
     [(argv, stdin)] = fake_run
-    assert argv == ["/bin/mail", "-s", "lost one", "me@example.org"]
-    assert f"scut alerts ack {a['id'][:12]}" in stdin
+    assert argv == ["/bin/mail", "-s", LOST, "me@example.org"]
+    assert f"scut alerts ack {a.id[:12]}" in stdin
 
 
 def test_mail_without_a_mailer_is_a_failed_delivery(monkeypatch, fake_run):
     monkeypatch.setattr("scut.notify.shutil.which", lambda _: None)
     write_config('[mail]\nto = "me@example.org"\n')
-    a = alerts.emit("schedule.lost", "lost one", key="k")
+    a = alerts.emit("schedule.lost", key="k")
     assert a is not None
-    assert "no `mail` command" in a["failed_deliveries"]["mail"]["error"]
+    assert "no `mail` command" in a.failed_deliveries["mail"].error
     assert fake_run == []
 
 
 def test_desktop_runs_notify_send_with_an_urgency(monkeypatch, fake_run):
     monkeypatch.setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent")
     write_config("[desktop]\n")
-    alerts.emit("schedule.lost", "lost one", key="k")
+    alerts.emit("schedule.lost", key="k")
     [(argv, _)] = fake_run
-    assert argv[:4] == ["notify-send", "--app-name=scut", "--urgency=critical", "lost one"]
+    assert argv[:4] == ["notify-send", "--app-name=scut", "--urgency=critical", LOST]
 
 
 def test_desktop_without_a_session_bus_is_a_failed_delivery(monkeypatch, fake_run):
     monkeypatch.delenv("DBUS_SESSION_BUS_ADDRESS", raising=False)
     write_config("[desktop]\n")
-    a = alerts.emit("schedule.lost", "lost one", key="k")
+    a = alerts.emit("schedule.lost", key="k")
     assert a is not None
-    assert "no session bus" in a["failed_deliveries"]["desktop"]["error"]
+    assert "no session bus" in a.failed_deliveries["desktop"].error
     assert fake_run == []
 
 
@@ -327,9 +330,9 @@ def test_desktop_on_a_slurm_host_is_warned_about_once(monkeypatch):
 def test_a_failed_push_is_retried_later_then_given_up(tmp_path):
     out, ready = tmp_path / "pushed.jsonl", tmp_path / "ready"
     write_config(f"[[command]]\nargv = {recorder(out, fail_unless=ready)}\n")
-    a = alerts.emit("schedule.lost", "lost one", key="k")
+    a = alerts.emit("schedule.lost", key="k")
     assert a is not None
-    assert a["failed_deliveries"]["command:1"]["error"].endswith("not yet")
+    assert a.failed_deliveries["command:1"].error.endswith("not yet")
     at = clock.now()
 
     ready.touch()
@@ -338,8 +341,8 @@ def test_a_failed_push_is_retried_later_then_given_up(tmp_path):
     alerts.retry_pushes(at + timedelta(minutes=6))
     assert len(pushed(out)) == 1
     [stored] = alerts.load_all()
-    assert "command:1" in stored["delivered"]
-    assert "failed_deliveries" not in stored
+    assert "command:1" in stored.delivered
+    assert not stored.failed_deliveries
     alerts.retry_pushes(at + timedelta(minutes=20))
     assert len(pushed(out)) == 1, "a delivered alert was pushed again"
 
@@ -347,20 +350,20 @@ def test_a_failed_push_is_retried_later_then_given_up(tmp_path):
 def test_after_a_day_retrying_stops_and_the_record_says_so(tmp_path):
     out, ready = tmp_path / "pushed.jsonl", tmp_path / "ready"
     write_config(f"[[command]]\nargv = {recorder(out, fail_unless=ready)}\n")
-    alerts.emit("schedule.lost", "lost one", key="k")
+    alerts.emit("schedule.lost", key="k")
     ready.touch()
     later = clock.now() + notify.GIVE_UP_AFTER + timedelta(minutes=1)
     alerts.retry_pushes(later)
     alerts.retry_pushes(later + timedelta(hours=1))
     assert pushed(out) == []
     [stored] = alerts.load_all()
-    assert stored["failed_deliveries"]["command:1"]["gave_up"] is True
+    assert stored.failed_deliveries["command:1"].gave_up is True
 
 
 def test_a_later_command_retries_through_the_banner(tmp_path, monkeypatch):
     out, ready = tmp_path / "pushed.jsonl", tmp_path / "ready"
     write_config(f"[[command]]\nargv = {recorder(out, fail_unless=ready)}\n")
-    alerts.emit("schedule.lost", "lost one", key="k")
+    alerts.emit("schedule.lost", key="k")
     ready.touch()
     monkeypatch.setattr(notify, "RETRY_EVERY", timedelta(0))
     tasks = build_sleeper(tmp_path)
@@ -371,7 +374,7 @@ def test_a_later_command_retries_through_the_banner(tmp_path, monkeypatch):
 def test_an_acknowledged_alert_is_not_retried(tmp_path, monkeypatch):
     out, ready = tmp_path / "pushed.jsonl", tmp_path / "ready"
     write_config(f"[[command]]\nargv = {recorder(out, fail_unless=ready)}\n")
-    alerts.emit("schedule.lost", "lost one", key="k")
+    alerts.emit("schedule.lost", key="k")
     alerts.ack([], every=True)
     ready.touch()
     monkeypatch.setattr(notify, "RETRY_EVERY", timedelta(0))

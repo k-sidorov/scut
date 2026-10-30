@@ -63,8 +63,7 @@ def built(tmp_path: Path, body: str, *extra: str) -> dict:
 
 
 def load(tmp_path: Path, body: str) -> Config:
-    cfg, *_ = config.load(setup(tmp_path, body), [f"root={tmp_path}", "glob=*.dzn"])
-    return cfg
+    return config.load(setup(tmp_path, body), [f"root={tmp_path}", "glob=*.dzn"]).config
 
 
 # --------------------------------------------------------------------------
