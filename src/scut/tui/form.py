@@ -25,11 +25,13 @@ import sys
 from pathlib import Path
 from typing import ClassVar
 
+from rich.table import Table
 from rich.text import Text
 from textual import work
 from textual.app import App, ComposeResult
 from textual.binding import Binding, BindingType
 from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.message import Message
 from textual.suggester import Suggester
 from textual.timer import Timer
 from textual.widgets import Button, Input, Label, Static
@@ -38,7 +40,7 @@ from scut.cli.prompt import complete_path, emphasise
 from scut.config import Plan, Variable
 from scut.variables import normalise
 
-from .preview import TIMES, Arms, Cancelled, Preview, code_of, names_in, preview, waiting_for
+from .preview import TIMES, Arms, Cancelled, Check, Preview, code_of, names_in, preview, waiting_for
 
 #: Wait this long after the last key press before recomputing the preview.
 DEBOUNCE = 0.4
@@ -165,6 +167,17 @@ class Uses(Static):
         return out
 
 
+class Footer(Vertical):
+    """The summary, the checks and the button.  It grows and shrinks with
+    them, and says so, for `BuildForm.fit` to measure it once its layout is done."""
+
+    class Resized(Message):
+        pass
+
+    def on_resize(self) -> None:
+        self.post_message(self.Resized())
+
+
 class BuildForm(App[dict[str, str] | None]):
     CSS = """
     Screen { height: auto; }
@@ -182,6 +195,8 @@ class BuildForm(App[dict[str, str] | None]):
     /* One line per input however narrow the terminal: the tasks line repeats what is missing. */
     #summary { height: auto; text-wrap: nowrap; text-overflow: ellipsis; }
     #error { color: $error; text-style: bold; }
+    .checks { height: auto; }
+    .checks Static { width: 1fr; height: auto; }
     #actions { height: 1; margin-top: 1; }
     #actions Button { height: 1; min-width: 9; border: none; margin-right: 2; }
     """
@@ -192,13 +207,17 @@ class BuildForm(App[dict[str, str] | None]):
         Binding("ctrl+t", "uses", "every use of the focused variable"),
     ]
 
-    def __init__(self, plan: Plan, title: str) -> None:
+    def __init__(self, plan: Plan, title: str, *, allow_dirty: bool = False) -> None:
         super().__init__()
         self.plan = plan
+        #: As the build was asked: a dirty work tree is then a warning, not a refusal.
+        self.allow_dirty = allow_dirty
         self.heading = title
         self._timer: Timer | None = None
+        #: The preview shown last, for tests.
+        self.last: Preview | None = None
         # The longest ${name}, so every name fits; the summary's labels too.
-        names = [f"${{{v.name}}}" for v in plan.variables] + ["inputs"]
+        names = [f"${{{v.name}}}" for v in plan.variables] + ["inputs", *SECTIONS.values()]
         self.name_width = max(len(n) for n in names) + 2
 
     # --- layout -------------------------------------------------------------
@@ -210,8 +229,15 @@ class BuildForm(App[dict[str, str] | None]):
         with VerticalScroll(id="rows"):
             for v in self.plan.variables:
                 yield from self._row(v)
-        with Vertical(id="footer"):
+        with Footer(id="footer"):
             yield Static("", id="summary")
+            for section, label in SECTIONS.items():
+                with Horizontal(classes="checks", id=f"row-{section}") as row:
+                    row.display = False
+                    name = Label(label, classes="name")
+                    name.styles.width = self.name_width
+                    yield name
+                    yield Static("", id=f"checks-{section}")
             error = Static("", id="error")
             error.display = False
             yield error
@@ -256,6 +282,9 @@ class BuildForm(App[dict[str, str] | None]):
 
     def on_resize(self) -> None:
         self.call_after_refresh(self.fit)
+
+    def on_footer_resized(self) -> None:
+        self.fit()
 
     def fit(self) -> None:
         """Cap the rows at what the terminal leaves after the heading and the
@@ -313,7 +342,12 @@ class BuildForm(App[dict[str, str] | None]):
 
         worker = get_current_worker()
         try:
-            got = preview(self.plan, self.values(), lambda: worker.is_cancelled)
+            got = preview(
+                self.plan,
+                self.values(),
+                lambda: worker.is_cancelled,
+                allow_dirty=self.allow_dirty,
+            )
         except Cancelled:
             return
         except Exception as e:
@@ -327,7 +361,11 @@ class BuildForm(App[dict[str, str] | None]):
         error = self.query_one("#error", Static)
         error.update(f"✗ {p.error}" if p.error else "")
         error.display = bool(p.error)
-        self.call_after_refresh(self.fit)  # the footer may have grown or shrunk
+        for section in SECTIONS:
+            checks = [c for c in p.checks if c.section == section]
+            self.query_one(f"#checks-{section}", Static).update(check_lines(checks))
+            self.query_one(f"#row-{section}").display = bool(checks)
+        self.last = p
 
     # --- keys ---------------------------------------------------------------
 
@@ -427,11 +465,43 @@ def summary(p: Preview, width: int) -> Text:
     return out
 
 
+#: The footer's rows of checks: `Check.section` -> its label.
+SECTIONS = {"dependency": "deps", "program": "programs"}
+MARKS = {"warning": ("! ", "yellow"), "error": ("✗ ", "red")}
+
+
+def check_lines(checks: list[Check]) -> Table:
+    """A grid: each check's name, then what is fine on one line (cut with "…"
+    when narrow), then one line per problem, wrapped under it in full::
+
+    [pumpkin]  at its expect · clean · pumpkin-solver is executable · main @ 5fab…
+               ✗ dirty (in src/a.rs): the build will refuse; commit or stash, or
+               pass --allow-dirty
+    """
+    grid = Table.grid(padding=(0, 1))
+    grid.add_column(no_wrap=True)
+    grid.add_column(ratio=1)
+    for c in checks:
+        # What it waits for first: it is what to do, and the end may be cut.
+        fine = [waiting_for(c.waiting)] if c.waiting else []
+        fine += [n.text for n in c.notes if n.level == "ok"]
+        style = "" if c.notes else "dim"
+        # Text, not a str: Rich would read "[name]" in a cell as markup.
+        grid.add_row(
+            Text(f"[{c.name}]"), Text(" · ".join(fine), style, no_wrap=True, overflow="ellipsis")
+        )
+        for n in c.notes:
+            if n.level in MARKS:
+                mark, style = MARKS[n.level]
+                grid.add_row("", Text(mark + n.text, style))
+    return grid
+
+
 def _escape(text: str) -> str:
     """For `Text.from_markup`: the config line's own brackets are not markup."""
     return text.replace("[", r"\[")
 
 
-def ask(plan: Plan, title: str) -> dict[str, str] | None:
+def ask(plan: Plan, title: str, *, allow_dirty: bool = False) -> dict[str, str] | None:
     """Show the form; -> the typed values, or None if it was aborted."""
-    return BuildForm(plan, title).run(inline=True)
+    return BuildForm(plan, title, allow_dirty=allow_dirty).run(inline=True)

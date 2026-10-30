@@ -14,6 +14,11 @@ string (``arm = [${arms}]``); so arms are counted from the config with every
 other missing value read as ``0``, as `config.declared_factor_names` reads it.
 Until every value is in and `config.apply` accepts them, the count is
 labelled "if it builds".
+
+Each ``[dependency.*]`` and each program's first token is checked as soon as
+the values it needs are in (`Check`): a work tree's branch and commit, whether
+it is at its ``expect`` and clean, whether a binary is there and executable.
+The rules for dependencies are `dependencies.inspect`'s, which are `record`'s.
 """
 
 from __future__ import annotations
@@ -21,13 +26,18 @@ from __future__ import annotations
 import dataclasses
 import glob
 import math
+import os
 import re
+import shutil
 import string
 import tomllib
 from collections.abc import Callable
 from dataclasses import dataclass
+from pathlib import Path
 
 from scut.config import Plan, Refusal, ScutError, apply
+from scut.dependencies import Note, inspect
+from scut.model import DependencySpec
 
 #: Between the factors of a product, on screen.
 TIMES = " \N{MULTIPLICATION SIGN} "
@@ -74,6 +84,17 @@ class Arms:
 
 
 @dataclass(frozen=True, slots=True)
+class Check:
+    """One ``[dependency.*]`` or program, as far as the values so far resolve it."""
+
+    section: str
+    name: str
+    notes: tuple[Note, ...] = ()
+    #: Variables that a key of it needs and that have no value yet.
+    waiting: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
 class Preview:
     inputs: tuple[InputCount, ...]
     arms: Arms
@@ -87,6 +108,7 @@ class Preview:
     complete: bool = False
     #: Why it would not build, in the words the build would use.
     error: str | None = None
+    checks: tuple[Check, ...] = ()
 
     def waiting(self) -> tuple[str, ...]:
         """What the task count waits for, in the order the inputs and arms need them."""
@@ -223,14 +245,109 @@ def count_arms(plan: Plan, values: dict[str, str]) -> Arms:
     return Arms(len(programs) * math.prod(levels.values()), TIMES.join(parts))
 
 
+def _fill(text: str, values: dict[str, str]) -> tuple[str | None, tuple[str, ...]]:
+    """-> (`text` with `values` substituted, or None while some are missing; those)."""
+    missing = tuple(n for n in names_in(text) if not values.get(n))
+    return (None, missing) if missing else (string.Template(text).safe_substitute(values), ())
+
+
+def check_dependencies(
+    plan: Plan, values: dict[str, str], *, allow_dirty: bool, cancelled: Callable[[], bool]
+) -> list[Check]:
+    """Each ``[dependency.*]``, with whichever of its keys can be filled in:
+    a work tree is looked at while its ``expect`` is still empty."""
+    doc = _parse(plan.raw, {})
+    deps = doc.get("dependency") if doc else None
+    out = []
+    for name, table in deps.items() if isinstance(deps, dict) else ():
+        if not isinstance(table, dict):
+            continue
+        filled: dict[str, str | None] = {}
+        waiting: list[str] = []
+        for key in ("git", "file", "expect"):
+            if isinstance(table.get(key), str):
+                filled[key], missing = _fill(table[key], values)
+                waiting += missing
+        command = table.get("command")
+        argv = None
+        if isinstance(command, list) and command and all(isinstance(t, str) for t in command):
+            got = [_fill(t, values) for t in command]
+            waiting += [n for _, missing in got for n in missing]
+            if all(t is not None for t, _ in got):
+                argv = [t for t, _ in got if t is not None]
+        git = filled.get("git")
+        spec = DependencySpec(
+            git=git,
+            file=filled.get("file"),
+            command=argv,
+            expect=filled.get("expect") if git else None,
+        )
+        notes = inspect(name, spec, allow_dirty=allow_dirty) if spec != EMPTY else []
+        out.append(Check("dependency", name, tuple(notes), tuple(dict.fromkeys(waiting))))
+        if cancelled():
+            raise Cancelled
+    return out
+
+
+EMPTY = DependencySpec(None, None, None, None)
+
+
+def check_programs(plan: Plan, values: dict[str, str]) -> list[Check]:
+    """Each program's first token: what every one of its tasks starts.  Not if
+    it depends on a factor (it is then a different program per arm)."""
+    doc = _parse(plan.raw, {})
+    programs = doc.get("program") if doc else None
+    out = []
+    for name, table in programs.items() if isinstance(programs, dict) else ():
+        if not isinstance(table, dict):
+            continue
+        # The legacy schema names it `binary`; see `config.program_spec`.
+        tokens = table.get("command") or [table.get("binary")]
+        first = tokens[0] if isinstance(tokens, list) and tokens else None
+        if not isinstance(first, str) or set(names_in(first)) & set(plan.deferred):
+            continue
+        filled, waiting = _fill(first, values)
+        if filled is None:
+            out.append(Check("program", name, waiting=waiting))
+            continue
+        out.append(Check("program", name, (_startable(filled),)))
+    return out
+
+
+def _startable(token: str) -> Note:
+    """Whether a task could start `token`, as `submit.common.start_one` starts
+    it: ``~`` expanded, then a path if it has a ``/``, else looked up on PATH."""
+    path = os.path.expanduser(token)  # noqa: PTH111 -- a string, as start_one keeps it
+    if "/" not in path:
+        found = shutil.which(path)
+        if found:
+            return Note("ok", f"{token} -> {found}")
+        return Note("warning", f"{token} is not on PATH here: no task could start it")
+    p = Path(path)
+    where = "" if p.is_absolute() else " (from here; tasks start where `scut submit` runs)"
+    if not p.is_file():
+        return Note("warning", f"{token} does not exist{where}: no task could start it")
+    if not os.access(p, os.X_OK):
+        return Note("warning", f"{token} is not executable{where}: no task could start it")
+    return Note("ok", f"{p.name} is executable")
+
+
 def preview(
-    plan: Plan, values: dict[str, str], cancelled: Callable[[], bool] = lambda: False
+    plan: Plan,
+    values: dict[str, str],
+    cancelled: Callable[[], bool] = lambda: False,
+    *,
+    allow_dirty: bool = False,
 ) -> Preview:
     """Counts per input pattern, the arms, the tasks they make, and (once every
     value is there) whether it would build.
 
     `values` are the form's rows, ``-D`` ones included.  Raises `Cancelled`.
     """
+    checks = (
+        *check_dependencies(plan, values, allow_dirty=allow_dirty, cancelled=cancelled),
+        *check_programs(plan, values),
+    )
     counts = []
     for name, raw_pattern in _patterns(plan):
         waiting = tuple(n for n in names_in(raw_pattern) if not values.get(n))
@@ -252,6 +369,7 @@ def preview(
         files=files,
         tasks=files * arms.count if files is not None and arms.count is not None else None,
         unfilled=tuple(v.name for v in plan.variables if not values.get(v.name)),
+        checks=checks,
     )
     # What the build would refuse on, said as soon as it is known.
     if empty := [c for c in counts if c.count == 0]:
@@ -268,4 +386,6 @@ def preview(
         return dataclasses.replace(result, error=str(e).splitlines()[0])
     if cancelled():
         raise Cancelled
-    return dataclasses.replace(result, complete=True)
+    # A dependency the build would refuse is said in its own lines, not here.
+    refused = any(n.level == "error" for c in checks for n in c.notes)
+    return dataclasses.replace(result, complete=not refused)

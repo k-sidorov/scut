@@ -7,11 +7,15 @@ build what the prompts would, and that it falls back to them.
 from __future__ import annotations
 
 import asyncio
+import io
 import json
 from pathlib import Path
 
 import pytest
+from rich.console import Console
+from test_dependencies import make_repo, plain_git  # noqa: F401 -- a fixture, used by name
 from test_variables import CONFIG, Answers, stored
+from textual.css.scalar import Scalar
 from textual.widgets import Input, Label
 
 from scut import cli, config, variables
@@ -208,7 +212,7 @@ def test_names_fit_and_uses_are_shown_from_code(tmp_path):
     plan = plan_of(cfg, f"root={tmp_path}")
 
     def check(app):
-        name = app.query_one(".name", Label)
+        name = app.query_one("#rows .name", Label)
         assert name.size.width == len("${a_rather_long_variable_name}") + 2
         used = [str(w.render()) for w in app.query(".used")]
         assert used[0].startswith("long.toml:9  command = "), "line 1 is a comment"
@@ -233,7 +237,7 @@ def test_build_uses_the_form_and_stores_only_after_success(project, monkeypatch,
     monkeypatch.setattr(form, "available", lambda: True)
     seen = []
 
-    def fake_ask(plan, title):
+    def fake_ask(plan, title, **kwargs):
         seen.append([v.name for v in plan.variables])
         return {"data": str(tmp / "data"), "greeting": "hi"}
 
@@ -259,7 +263,7 @@ def test_a_broken_form_falls_back_to_the_prompts(project, monkeypatch):
     tmp, cfg = project
     monkeypatch.setattr(form, "available", lambda: True)
 
-    def broken(plan, title):
+    def broken(plan, title, **kwargs):
         raise RuntimeError("no terminal after all")
 
     monkeypatch.setattr(form, "ask", broken)
@@ -338,8 +342,104 @@ def test_the_footer_stays_on_screen_however_many_variables(tmp_path):
     cfg.write_text(CONFIG.replace('"${greeting}"]', f'"${{greeting}}", {tokens}]'))
     plan = plan_of(cfg, f"root={tmp_path}")
 
-    def check(app):
-        assert app.query_one("#rows").max_scroll_y > 0, "the rows scroll"
-        assert app.query_one("#actions").region.bottom <= 24
+    async def main():
+        app = form.BuildForm(plan, "test")
+        async with app.run_test(size=(80, 24)) as pilot:
+            app.run_preview()
+            await app.workers.wait_for_complete()
+            # The preview changes the footer; its new size is measured after a
+            # layout, and the rows refitted after another (`BuildForm.fit`).
+            # Wait for that fixed point, one idle at a time, not for a time.
+            rows, footer = app.query_one("#rows"), app.query_one("#footer")
+            for _ in range(50):
+                await pilot.pause()
+                room = 24 - footer.outer_size.height - form.INLINE_CHROME
+                if rows.styles.max_height == Scalar.parse(str(max(room, form.MIN_ROWS))):
+                    break
+            await pilot.pause()
+            assert rows.max_scroll_y > 0, "the rows scroll"
+            assert app.query_one("#actions").region.bottom <= 24
+            await pilot.press("escape")
 
-    drive(plan, check=check)
+    asyncio.run(main())
+
+
+DEPENDENT = (
+    CONFIG.replace('command = ["echo", "${greeting}"]', 'command = ["${tool}", "${greeting}"]')
+    + """
+[dependency.solver]
+git = "${repo}"
+expect = "${pin}"
+"""
+)
+
+
+@pytest.mark.usefixtures("plain_git")
+def test_dependencies_and_programs_are_checked_as_values_come_in(project):
+    tmp, cfg = project
+    cfg.write_text(DEPENDENT)
+    repo = make_repo(tmp)
+    tool = tmp / "tool.sh"
+    tool.write_text("#!/bin/sh\n")
+    plan = plan_of(cfg, f"root={tmp}", f"data={tmp / 'data'}", "greeting=hi")
+    values = {"root": str(tmp), "data": str(tmp / "data"), "greeting": "hi"}
+
+    empty = preview.preview(plan, {**values, "repo": "", "pin": "", "tool": ""})
+    assert [(c.name, c.notes, c.waiting) for c in empty.checks] == [
+        ("solver", (), ("repo", "pin")),
+        ("alpha", (), ("tool",)),
+    ]
+
+    # The tree is looked at while its expect is still empty; the program
+    # exists but cannot be run.
+    half = preview.preview(plan, {**values, "repo": str(repo), "pin": "", "tool": str(tool)})
+    solver, alpha = half.checks
+    assert solver.waiting == ("pin",)
+    assert [n.text for n in solver.notes][:1] == ["clean"]
+    assert [n.level for n in alpha.notes] == ["warning"]
+    assert "is not executable" in alpha.notes[0].text
+
+    tool.chmod(0o755)
+    wrong = preview.preview(plan, {**values, "repo": str(repo), "pin": "nope", "tool": str(tool)})
+    assert wrong.checks[0].notes[0].level == "error"
+    assert wrong.checks[1].notes[0].text == "tool.sh is executable"
+    assert not wrong.complete, "the build would refuse the dependency"
+
+    right = preview.preview(plan, {**values, "repo": str(repo), "pin": "v1", "tool": str(tool)})
+    assert right.complete
+
+
+@pytest.mark.usefixtures("plain_git")
+def test_the_form_shows_checks_and_passes_allow_dirty(project):
+    tmp, cfg = project
+    cfg.write_text(DEPENDENT)
+    repo = make_repo(tmp)
+    (repo / "src.txt").write_text("edited\n")
+    plan = plan_of(
+        cfg,
+        f"root={tmp}",
+        f"data={tmp / 'data'}",
+        "greeting=hi",
+        "tool=echo",
+        f"repo={repo}",
+        "pin=v1",
+    )
+
+    def shown(allow_dirty: bool) -> str:
+        async def main():
+            app = form.BuildForm(plan, "test", allow_dirty=allow_dirty)
+            async with app.run_test(size=(120, 40)) as pilot:
+                app.run_preview()
+                await app.workers.wait_for_complete()
+                await pilot.pause()
+                assert app.query_one("#row-dependency").display
+                assert app.last is not None
+                return app.last.checks
+
+        checks = asyncio.run(main())
+        console = Console(width=120, record=True, file=io.StringIO())
+        console.print(form.check_lines([c for c in checks if c.section == "dependency"]))
+        return console.export_text()
+
+    assert "✗ dirty (in src.txt): the build will refuse" in shown(allow_dirty=False)
+    assert "! dirty (in src.txt): --allow-dirty builds it" in shown(allow_dirty=True)

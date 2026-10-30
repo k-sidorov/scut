@@ -150,7 +150,9 @@ def _from_form(
         return None
     try:
         typed = form.ask(
-            plan, title=f"scut build {args.config.name}: values for its ${{variables}}"
+            plan,
+            title=f"scut build {args.config.name}: values for its ${{variables}}",
+            allow_dirty=args.allow_dirty,
         )
     except Exception as e:  # the form is a convenience: never let it block a build
         logger.warning(f"the build form failed ({e!r}); asking at the prompt instead")
