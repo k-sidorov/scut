@@ -8,9 +8,10 @@ One row per variable, in file order.  ``-D`` rows are locked (a ``-D`` is a
 per-command override; editing it means rerunning with another).  Stored rows
 are filled in and editable, and flagged if they name a path that is gone.
 Missing rows are empty and come first in the focus order.  Under each row: the
-line that first uses it, and, for a variable that feeds an ``[input.*]``
-glob, how many files that glob matches now.  The footer says how many tasks
-the build would make, or why it would not build.
+first line of code that uses it.  Below the rows, once each: every
+``[input.*]`` glob with the files it matches now (or the values it waits
+for), the arms, and the tasks they make; then why it would not build, if it
+would not.  See `scut.tui.preview` for when each number is known.
 
 It runs inline, under the shell prompt, so the build's own log follows it.
 It returns the typed values; it builds nothing and stores nothing, which is
@@ -28,7 +29,7 @@ from rich.text import Text
 from textual import work
 from textual.app import App, ComposeResult
 from textual.binding import Binding, BindingType
-from textual.containers import Horizontal, Vertical
+from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.suggester import Suggester
 from textual.timer import Timer
 from textual.widgets import Button, Input, Label, Static
@@ -37,7 +38,7 @@ from scut.cli.prompt import complete_path, emphasise
 from scut.config import Plan, Variable
 from scut.variables import normalise
 
-from .preview import Cancelled, Preview, preview
+from .preview import TIMES, Arms, Cancelled, Preview, code_of, names_in, preview, waiting_for
 
 #: Wait this long after the last key press before recomputing the preview.
 DEBOUNCE = 0.4
@@ -62,7 +63,10 @@ def stale(v: Variable) -> bool:
     """A stored absolute path that no longer exists: the value most likely to be wrong."""
     if v.source != "stored" or not v.value:
         return False
-    p = Path(v.value).expanduser()
+    try:
+        p = Path(v.value).expanduser()
+    except RuntimeError:  # `~name` for no such user: not a path
+        return False
     return p.is_absolute() and not p.exists()
 
 
@@ -107,28 +111,85 @@ class PathInput(Input):
         self.app.notify(shown, title=f"{len(found)} candidates", timeout=4)
 
 
+#: Lines the inline frame takes beyond the content (the heading and its borders).
+INLINE_CHROME = 3
+#: Never squeeze the rows below this, however tall the footer.
+MIN_ROWS = 4
+
+
+class Uses(Static):
+    """Where a variable is used: the first line of code, ``(+N more)``; or,
+    toggled by ^T (the focused row), ^O (every row) or a click, every line that uses it.
+
+    The first use shown is in code, not a comment (a header comment's usage
+    example would otherwise come first), without the line's own comment.
+    """
+
+    def __init__(self, plan: Plan, v: Variable, *, id: str, classes: str) -> None:  # noqa: A002 -- Textual's own name for it
+        super().__init__(id=id, classes=classes)
+        self.plan, self.variable = plan, v
+        self.expanded = False
+
+    def on_mount(self) -> None:
+        self.update(self.text())
+
+    def toggle(self) -> None:
+        self.show(expanded=not self.expanded)
+        # The lines it grew by may be below the rows' visible part.
+        self.call_after_refresh(self.scroll_visible)
+
+    def show(self, *, expanded: bool) -> None:
+        self.expanded = expanded
+        self.update(self.text())
+
+    def on_click(self) -> None:
+        self.toggle()
+
+    def _line(self, n: int) -> Text:
+        name = self.variable.name
+        code = code_of(self.plan.line(n))
+        # A use in a comment is shown with its comment, or nothing would be left.
+        shown = code if name in names_in(code) else self.plan.line(n)
+        out = Text(f"{self.plan.config_path.name}:{n}  ")
+        out.append_text(Text.from_markup(emphasise(_escape(shown), name, "[b]", "[/b]")))
+        return out
+
+    def text(self) -> Text:
+        name, lines = self.variable.name, self.variable.lines
+        if self.expanded:
+            return Text("\n").join(self._line(n) for n in lines)
+        in_code = [n for n in lines if name in names_in(code_of(self.plan.line(n)))]
+        out = self._line(in_code[0] if in_code else lines[0])
+        if len(lines) > 1:
+            out.append(f"  (+{len(lines) - 1} more)", style="dim")
+        return out
+
+
 class BuildForm(App[dict[str, str] | None]):
     CSS = """
     Screen { height: auto; }
     #rows { height: auto; }
+    #footer { height: auto; }
     .row { height: auto; margin-bottom: 1; }
     .head { height: 1; }
-    .name { width: 14; content-align: left middle; text-style: bold; }
+    .name { content-align: left middle; text-style: bold; }
     .source { width: 16; padding-left: 1; }
     .source.missing { color: $warning; }
     .source.stale { color: $error; text-style: bold; }
     .head Input { width: 1fr; height: 1; border: none; padding: 0 1; }
     .head Input:disabled { color: $text-muted; }
-    .used { padding-left: 14; color: $text-muted; height: auto; }
-    .count { padding-left: 14; color: $success; height: auto; }
-    #total { margin-top: 1; text-style: bold; }
-    #total.error { color: $error; }
-    #actions { height: 1; }
+    .used { color: $text-muted; height: auto; }
+    /* One line per input however narrow the terminal: the tasks line repeats what is missing. */
+    #summary { height: auto; text-wrap: nowrap; text-overflow: ellipsis; }
+    #error { color: $error; text-style: bold; }
+    #actions { height: 1; margin-top: 1; }
     #actions Button { height: 1; min-width: 9; border: none; margin-right: 2; }
     """
     BINDINGS: ClassVar[list[BindingType]] = [
         Binding("escape", "abort", "abort; nothing is stored"),
         Binding("ctrl+r", "reset", "reset to stored"),
+        Binding("ctrl+o", "all_uses", "every use of every variable"),
+        Binding("ctrl+t", "uses", "every use of the focused variable"),
     ]
 
     def __init__(self, plan: Plan, title: str) -> None:
@@ -136,26 +197,29 @@ class BuildForm(App[dict[str, str] | None]):
         self.plan = plan
         self.heading = title
         self._timer: Timer | None = None
+        # The longest ${name}, so every name fits; the summary's labels too.
+        names = [f"${{{v.name}}}" for v in plan.variables] + ["inputs"]
+        self.name_width = max(len(n) for n in names) + 2
 
     # --- layout -------------------------------------------------------------
 
     def compose(self) -> ComposeResult:
         yield Label(Text(self.heading, style="bold"))
-        with Vertical(id="rows"):
+        # The rows scroll; the summary and the button stay below them, in
+        # view however many variables there are (see `fit`).
+        with VerticalScroll(id="rows"):
             for v in self.plan.variables:
                 yield from self._row(v)
-        yield Static("", id="total")
-        with Horizontal(id="actions"):
-            yield Button("Build", id="build", variant="primary")
-            yield Label("Enter: next (last: build) · Tab: complete · Esc: abort")
+        with Vertical(id="footer"):
+            yield Static("", id="summary")
+            error = Static("", id="error")
+            error.display = False
+            yield error
+            with Horizontal(id="actions"):
+                yield Button("Build", id="build", variant="primary")
+                yield Label("Enter: next · Tab: complete · ^T/^O: uses (this/all) · Esc: abort")
 
     def _row(self, v: Variable) -> ComposeResult:
-        line = v.lines[0]
-        used = Text(f"{self.plan.config_path.name}:{line}  ")
-        text = self.plan.line(line)
-        used.append_text(Text.from_markup(emphasise(_escape(text), v.name, "[b]", "[/b]")))
-        if len(v.lines) > 1:
-            used.append(f"  (+{len(v.lines) - 1} more)", style="dim")
         source, classes = v.source, f"source {v.source}"
         if v.source == "define":
             source = "-D (locked)"
@@ -163,7 +227,9 @@ class BuildForm(App[dict[str, str] | None]):
             source, classes = "stored: gone!", "source stale"
         with Vertical(classes="row"):
             with Horizontal(classes="head"):
-                yield Label(f"${{{v.name}}}", classes="name")
+                name = Label(f"${{{v.name}}}", classes="name")
+                name.styles.width = self.name_width
+                yield name
                 box = PathInput(
                     value=v.value or v.default or "",
                     placeholder="(required)",
@@ -173,10 +239,9 @@ class BuildForm(App[dict[str, str] | None]):
                 )
                 yield box
                 yield Label(source, classes=classes, id=f"s-{v.name}")
-            yield Static(used, classes="used")
-            count = Static("", classes="count", id=f"c-{v.name}")
-            count.display = False
-            yield count
+            under = Uses(self.plan, v, classes="used", id=f"u-{v.name}")
+            under.styles.padding = (0, 0, 0, self.name_width)
+            yield under
 
     def on_mount(self) -> None:
         missing = [v for v in self.plan.variables if v.source == "missing"]
@@ -188,6 +253,18 @@ class BuildForm(App[dict[str, str] | None]):
         if first is not None:
             self.query_one(f"#v-{first.name}", Input).focus()
         self.schedule_preview()
+
+    def on_resize(self) -> None:
+        self.call_after_refresh(self.fit)
+
+    def fit(self) -> None:
+        """Cap the rows at what the terminal leaves after the heading and the
+        footer, so the footer stays on screen.  CSS cannot say this: inline,
+        the screen is as tall as its content, so ``1fr`` has nothing to share."""
+        footer = self.query_one("#footer").outer_size.height
+        room = self.size.height - footer - INLINE_CHROME
+        rows = self.query_one("#rows")
+        rows.styles.max_height = max(room, MIN_ROWS)
 
     # --- values -------------------------------------------------------------
 
@@ -215,7 +292,9 @@ class BuildForm(App[dict[str, str] | None]):
         v = next((v for v in self.plan.variables if v.name == name), None)
         if v is not None and v.source == "stored":
             edited = event.value.strip() != v.value
-            self.query_one(f"#s-{name}", Label).update("edited" if edited else "stored")
+            label = self.query_one(f"#s-{name}", Label)
+            label.update("edited" if edited else "stored: gone!" if stale(v) else "stored")
+            label.set_class(stale(v) and not edited, "stale")
         elif v is not None and v.source == "missing":
             self.query_one(f"#s-{name}", Label).update(
                 "typed" if event.value.strip() else "missing"
@@ -226,7 +305,7 @@ class BuildForm(App[dict[str, str] | None]):
         if self._timer is not None:
             self._timer.stop()
         self._timer = self.set_timer(DEBOUNCE, self.run_preview)
-        self.query_one("#total", Static).update(Text("counting…", style="dim"))
+        self.query_one("#summary", Static).update(Text("\ncounting…", style="dim"))
 
     @work(thread=True, exclusive=True, group="preview")
     def run_preview(self) -> None:
@@ -237,27 +316,18 @@ class BuildForm(App[dict[str, str] | None]):
             got = preview(self.plan, self.values(), lambda: worker.is_cancelled)
         except Cancelled:
             return
+        except Exception as e:
+            # The preview is advice: losing what was typed to its bug is worse.
+            got = Preview((), Arms(None), error=f"no preview: {type(e).__name__}: {e}")
         if not worker.is_cancelled:
             self.call_from_thread(self.show_preview, got)
 
     def show_preview(self, p: Preview) -> None:
-        for v in self.plan.variables:
-            parts = [f"↳ [{c.input}] {c.describe()}" for c in p.inputs if v.name in c.variables]
-            count = self.query_one(f"#c-{v.name}", Static)
-            count.update("\n".join(parts))
-            count.display = bool(parts)
-        total = self.query_one("#total", Static)
-        if p.error:
-            total.update(f"✗ {p.error}")
-            total.add_class("error")
-        elif p.tasks is not None:
-            total.update(
-                f"→ {p.tasks:,} tasks · {p.arms} arms · {p.inputs_total:,} inputs".replace(",", " ")
-            )
-            total.remove_class("error")
-        else:
-            total.update(Text("→ fill in every value to see the build", style="dim"))
-            total.remove_class("error")
+        self.query_one("#summary", Static).update(summary(p, self.name_width))
+        error = self.query_one("#error", Static)
+        error.update(f"✗ {p.error}" if p.error else "")
+        error.display = bool(p.error)
+        self.call_after_refresh(self.fit)  # the footer may have grown or shrunk
 
     # --- keys ---------------------------------------------------------------
 
@@ -284,6 +354,23 @@ class BuildForm(App[dict[str, str] | None]):
     def action_abort(self) -> None:
         self.exit(None)
 
+    def action_uses(self) -> None:
+        focused = self.focused
+        if isinstance(focused, Input) and focused.id:
+            self.query_one(f"#u-{focused.id.removeprefix('v-')}", Uses).toggle()
+
+    def action_all_uses(self) -> None:
+        """Expand every row, or, if all are expanded already, collapse them:
+        one press always shows everything, whatever ^T did to single rows."""
+        rows = list(self.query(Uses))
+        expand = not all(u.expanded for u in rows)
+        for u in rows:
+            u.show(expanded=expand)
+        # Rows above it grew or shrank: keep the field being edited in view.
+        focused = self.focused
+        if focused is not None:
+            self.call_after_refresh(focused.scroll_visible)
+
     def action_reset(self) -> None:
         focused = self.focused
         if not isinstance(focused, Input):
@@ -292,6 +379,52 @@ class BuildForm(App[dict[str, str] | None]):
         v = next((v for v in self.plan.variables if v.name == name), None)
         if v is not None and (v.value or v.default):
             focused.value = v.value or v.default or ""
+
+
+def summary(p: Preview, width: int) -> Text:
+    """The inputs, arms and tasks, each once, under labels as wide as the names::
+
+    inputs    [rcpsp-max]  ${rcpsp_max}/${glob}  waiting for ${rcpsp_max}
+              [rcpsp]      ${rcpsp}/${glob}      1 080 files
+    arms      12: solver 4 x lifting 3
+    tasks     waiting for ${rcpsp_max}
+    """
+    out = Text("\n")
+
+    def label(name: str) -> None:
+        out.append(name.ljust(width), style="bold")
+
+    pattern_width = max((len(c.pattern) for c in p.inputs), default=0)
+    input_width = max((len(c.input) for c in p.inputs), default=0) + 2
+    for i, c in enumerate(p.inputs):
+        label("inputs" if i == 0 else "")
+        out.append(f"[{c.input}]".ljust(input_width + 1))
+        out.append(c.pattern.ljust(pattern_width + 2), style="dim")
+        style = "dim" if c.count is None else "red" if c.count == 0 else "green"
+        out.append(c.describe() + "\n", style=style)
+
+    label("arms")
+    if p.arms.count is not None:
+        out.append(f"{p.arms.count}")
+        out.append(f": {p.arms.detail}\n" if p.arms.detail else "\n", style="dim")
+    elif p.arms.waiting:
+        out.append(waiting_for(p.arms.waiting) + "\n", style="dim")
+    else:
+        out.append("known once it builds\n", style="dim")
+
+    label("tasks")
+    if p.tasks is None:
+        waiting = p.waiting()
+        out.append(waiting_for(waiting) if waiting else "not known", style="dim")
+        return out
+    files = f"{p.files:,} file{'s' if p.files != 1 else ''}"
+    out.append(f"{p.tasks:,}".replace(",", " "), style="bold green" if p.complete else "bold")
+    out.append(f" = {files}{TIMES}{p.arms.count} arms".replace(",", " "))
+    if not p.complete and not p.error:
+        out.append(", if it builds", style="dim")
+        if p.unfilled:
+            out.append(f" ({waiting_for(p.unfilled)})", style="dim")
+    return out
 
 
 def _escape(text: str) -> str:

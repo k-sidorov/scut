@@ -49,20 +49,81 @@ def test_resolve_lists_every_variable_in_file_order_with_its_source(project):
     assert plan_of(cfg, reprompt=True).variables[1].default == "/gone/away"
 
 
-def test_preview_counts_per_pattern_then_the_whole_build(project):
+def test_preview_counts_tasks_once_the_globs_are_filled(project):
     tmp, cfg = project
     plan = plan_of(cfg, f"root={tmp}")
     partial = preview.preview(plan, {"root": str(tmp), "data": "", "greeting": ""})
     assert partial.inputs[0].count is None
+    assert partial.inputs[0].describe() == "waiting for ${data}"
     assert partial.tasks is None
+    assert partial.waiting() == ("data",)
 
+    # ${greeting} is only a command token: it decides whether the build
+    # works, not how many tasks it makes.
     some = preview.preview(plan, {"root": str(tmp), "data": str(tmp / "data"), "greeting": ""})
-    assert some.inputs[0].count == 3
-    assert some.inputs[0].variables == ("data",)
-    assert some.tasks is None, "greeting still has no value"
+    assert (some.files, some.arms.count, some.tasks) == (3, 1, 3)
+    assert (some.complete, some.unfilled) == (False, ("greeting",))
 
     full = preview.preview(plan, {"root": str(tmp), "data": str(tmp / "data"), "greeting": "hi"})
-    assert (full.tasks, full.arms, full.inputs_total, full.error) == (3, 1, 3, None)
+    assert (full.tasks, full.complete, full.error) == (3, True, None)
+
+
+ARMS = """
+experiment_root = "/x"
+[input.a]
+arguments = ["std", "path|${data}/*"]
+[input.b]
+arguments = ["max", "path|${other}/*"]
+[program.p]
+command = ["${solver_path}", "${solver}", "--seed=${seed}"]
+[program.q]
+command = ["q", "${solver}", "--seed=${seed}"]
+[factors]
+seed = [${seeds}]
+[factors.solver]
+fast = ["-f"]
+slow = []
+mid = ["-m", "${level}"]
+[slurm]
+experiment_name = "t"
+partition = "p"
+account = "a"
+[resource_limits]
+time_limit_minutes = 1
+cpus = 1
+mem_per_cpu = 100
+"""
+
+
+def test_arms_wait_only_for_values_that_could_change_them(tmp_path):
+    for d in ("a", "b"):
+        (tmp_path / d).mkdir()
+        (tmp_path / d / "f").write_text("x")
+    cfg = tmp_path / "arms.toml"
+    cfg.write_text(ARMS)
+    plan = plan_of(cfg)
+    values = {"data": str(tmp_path / "a"), "other": "", "solver_path": "", "seeds": "", "level": ""}
+    half = preview.preview(plan, values)
+    # ${seeds} is TOML, outside a string: it could add levels.  ${level} is
+    # inside one, and ${solver_path} is a token: neither can.
+    assert half.arms.waiting == ("seeds",)
+    assert [c.describe() for c in half.inputs] == ["1 file", "waiting for ${other}"]
+    assert half.waiting() == ("other", "seeds")
+
+    values |= {"other": str(tmp_path / "b"), "seeds": "1, 2, 3"}
+    got = preview.preview(plan, values)
+    assert got.arms.count == 2 * 3 * 3
+    assert got.arms.detail == preview.TIMES.join(["2 programs", "seed 3", "solver 3"])
+    assert (got.files, got.tasks, got.complete) == (2, 36, False)
+
+
+def test_a_comment_is_not_code(tmp_path):
+    line = 'x = "a#b" + ${v}  # see ${w}'
+    assert preview.code_of(line) == 'x = "a#b" + ${v}'
+    assert not preview.in_string(line, line.index("${v}"))
+    assert preview.in_string(line, line.index("${w}"))
+    assert preview.in_string('k = "${v}"', 5)
+    assert preview.in_string("k = '\\${v}'", 7), "no escapes in a literal string"
 
 
 def test_preview_says_why_it_would_not_build(project):
@@ -117,8 +178,10 @@ def test_form_focuses_the_missing_row_locks_defines_and_returns_what_was_typed(p
     def check(app):
         assert app.query_one("#v-root", Input).disabled
         assert app.query_one("#s-greeting", Label).render().plain == "typed"
-        assert "3 files" in str(app.query_one("#c-data").render())
-        assert "3 tasks" in str(app.query_one("#total").render())
+        shown = str(app.query_one("#summary").render())
+        assert shown.count("3 files") == 2, "the input once, and the tasks once"
+        assert "3 = 3 files" in shown
+        assert not app.query_one("#error").display
 
     # Focus starts on the missing row; Enter on the last row builds.
     got = drive(plan, *"hello", check=check)
@@ -135,6 +198,23 @@ def test_form_refuses_an_empty_value_and_esc_aborts(project):
 
     drive(plan, "enter", "enter", check=still_open)
     assert drive(plan, "escape") is None
+
+
+def test_names_fit_and_uses_are_shown_from_code(tmp_path):
+    cfg = tmp_path / "long.toml"
+    long_name = "${a_rather_long_variable_name}"
+    code = CONFIG.replace('"${greeting}"]', f'"${{greeting}}", "{long_name}"]  # why')
+    cfg.write_text(f"# usage: -Da_rather_long_variable_name={long_name}\n{code}")
+    plan = plan_of(cfg, f"root={tmp_path}")
+
+    def check(app):
+        name = app.query_one(".name", Label)
+        assert name.size.width == len("${a_rather_long_variable_name}") + 2
+        used = [str(w.render()) for w in app.query(".used")]
+        assert used[0].startswith("long.toml:9  command = "), "line 1 is a comment"
+        assert "# why" not in used[0]
+
+    drive(plan, check=check)
 
 
 def test_tab_completes_a_path(project, monkeypatch):
@@ -198,3 +278,68 @@ def test_no_tui_and_no_terminal_mean_no_form(monkeypatch):
 def test_interactive_and_no_input_are_refused_together(project):
     tmp, cfg = project
     assert cli.main(["build", str(cfg), "-i", "--no-input", f"-Droot={tmp}"]) == 1
+
+
+def test_a_stored_tilde_that_names_no_user_is_not_stale():
+    assert not form.stale(config.Variable("v", "~no-such-user-here/x", "stored", (1,)))
+
+
+def test_a_failing_preview_is_shown_not_fatal(project, monkeypatch):
+    tmp, cfg = project
+    plan = plan_of(cfg, f"root={tmp}")
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(form, "preview", broken)
+
+    def check(app):
+        assert app.is_running
+        assert "RuntimeError: boom" in str(app.query_one("#error").render())
+
+    drive(plan, *"hi", check=check)
+
+
+def test_ctrl_t_a_click_and_ctrl_o_show_every_use(project):
+    tmp, cfg = project
+    cfg.write_text(CONFIG.replace('"${greeting}"]', '"${greeting}", "again: ${greeting}"]'))
+    cfg.write_text(cfg.read_text() + '\n[dependency.d]\ncommand = ["echo", "${greeting}"]\n')
+    plan = plan_of(cfg, f"root={tmp}", f"data={tmp / 'data'}")
+
+    async def main():
+        app = form.BuildForm(plan, "test")
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            uses = app.query_one("#u-greeting", form.Uses)
+            assert "(+1 more)" in str(uses.render())
+            await pilot.press("ctrl+t")
+            shown = str(uses.render())
+            assert "sweep.toml:8" in shown
+            assert "sweep.toml:21" in shown
+            assert "more" not in shown
+            await pilot.click("#u-greeting")
+            assert "(+1 more)" in str(uses.render())
+
+            # ^O: all of them; with some expanded already, it expands the rest first.
+            await pilot.press("ctrl+t")
+            await pilot.press("ctrl+o")
+            assert all(u.expanded for u in app.query(form.Uses))
+            await pilot.press("ctrl+o")
+            assert not any(u.expanded for u in app.query(form.Uses))
+            await pilot.press("escape")
+
+    asyncio.run(main())
+
+
+def test_the_footer_stays_on_screen_however_many_variables(tmp_path):
+    names = [f"v{i}" for i in range(15)]
+    cfg = tmp_path / "many.toml"
+    tokens = ", ".join(f'"${{{n}}}"' for n in names)
+    cfg.write_text(CONFIG.replace('"${greeting}"]', f'"${{greeting}}", {tokens}]'))
+    plan = plan_of(cfg, f"root={tmp_path}")
+
+    def check(app):
+        assert app.query_one("#rows").max_scroll_y > 0, "the rows scroll"
+        assert app.query_one("#actions").region.bottom <= 24
+
+    drive(plan, check=check)
