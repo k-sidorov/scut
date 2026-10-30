@@ -329,6 +329,9 @@ def _webhook(channel: WebhookChannel, alert: Alert) -> None:
         with urllib.request.urlopen(request, timeout=WEBHOOK_TIMEOUT):  # noqa: S310 -- see above
             pass
     except urllib.error.HTTPError as e:
+        # An HTTPError is also the response, and holds its connection open;
+        # left to the garbage collector, that is a ResourceWarning (3.14 shows it).
+        e.close()
         raise DeliveryError(f"{where}: HTTP {e.code} {e.reason}") from None
     except urllib.error.URLError as e:
         raise DeliveryError(f"{where}: {e.reason}") from None
