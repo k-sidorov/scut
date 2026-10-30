@@ -101,33 +101,30 @@ def _source_commit() -> str | None:
 def cmd_build(args: argparse.Namespace) -> int:
     if args.interactive and args.no_input:
         raise Refusal("-i shows a form and --no-input forbids asking; give one or the other")
-    got = _from_form(args)
-    if got is None:
-        got = config.load(
+    loaded = _from_form(args)
+    if loaded is None:
+        loaded = config.load(
             args.config,
             args.defines,
             ask=None if args.no_input else prompt.ask,
             forget=tuple(args.forget),
             reprompt=args.reprompt,
         )
-    cfg, variables, sources, prompted = got
     # What was typed is stored unless the build failed with an error.  A typo
     # that globbed 0 files is a ScutError and is not kept; a refusal (a dirty
     # dependency, an extension that would change a task) declines values that
     # were good enough to get that far, and retyping all of them to fix the
     # one that was wrong is what `--reprompt` with defaults is for.
     try:
-        _build(args, cfg, variables, sources)
+        _build(args, loaded.config, loaded.variables, loaded.sources)
     except Refusal:
-        variables_mod.save_stored(args.config, prompted, refused=True)
+        variables_mod.save_stored(args.config, loaded.prompted, refused=True)
         raise
-    variables_mod.save_stored(args.config, prompted)
+    variables_mod.save_stored(args.config, loaded.prompted)
     return 0
 
 
-def _from_form(
-    args: argparse.Namespace,
-) -> tuple[Config, dict[str, str], dict[str, str], dict[str, str]] | None:
+def _from_form(args: argparse.Namespace) -> config.Loaded | None:
     """The build form (`scut.tui.form`), when it applies; None means: use the prompts.
 
     It applies in a terminal, with the tui extra, when values are missing or
@@ -160,13 +157,13 @@ def _from_form(
     if typed is None:
         raise ScutError("aborted in the form; nothing was stored")
     config.announce(plan)
-    cfg, variables, sources = config.apply(plan, typed)
+    loaded = config.apply(plan, typed)
     # In the scrollback, whatever the terminal does with the form: what was used,
     # and the command that does the same without asking.
-    for name, value in variables.items():
-        print(f"  {name:<14s} {sources[name]:<7s} {value}", file=sys.stderr)
-    print(f"  equivalent: {_equivalent(args, variables)}", file=sys.stderr)
-    return cfg, variables, sources, typed
+    for name, value in loaded.variables.items():
+        print(f"  {name:<14s} {loaded.sources[name]:<7s} {value}", file=sys.stderr)
+    print(f"  equivalent: {_equivalent(args, loaded.variables)}", file=sys.stderr)
+    return loaded
 
 
 def _equivalent(args: argparse.Namespace, variables: dict[str, str]) -> str:
@@ -480,13 +477,13 @@ def cmd_alerts(args: argparse.Namespace) -> int:
 
     found = alerts.load_all() if args.show_all else alerts.unacknowledged()
     if args.json:
-        print(json.dumps({"alerts": found}, indent=2))
+        print(json.dumps({"alerts": [a.to_json() for a in found]}, indent=2))
         return 0
     if not found:
         print("no alerts" if args.show_all else "no unacknowledged alerts")
     for a in found:
-        acked = "  (acked)" if a.get("acked_at") else ""
-        print(f"{a['id'][:12]}  {a['severity']:<7s}  {a['at']}  {a['subject']}{acked}")
+        acked = "  (acked)" if a.acked_at else ""
+        print(f"{a.id[:12]}  {a.severity.label:<7s}  {a.at}  {a.subject}{acked}")
     return 0
 
 
@@ -497,7 +494,7 @@ def cmd_alerts_ack(args: argparse.Namespace) -> int:
         raise Refusal("give either alert IDs or --all, not both or neither")
     done = alerts.ack(args.ids, every=args.ack_all)
     if args.json:
-        print(json.dumps({"acked": [a["id"] for a in done]}, indent=2))
+        print(json.dumps({"acked": [a.id for a in done]}, indent=2))
     else:
         print(f"acknowledged {len(done)} alert(s)")
     return 0
@@ -525,6 +522,39 @@ def cmd_alerts_test(args: argparse.Namespace) -> int:
 def _ask_slurm(args: argparse.Namespace) -> bool:
     """Ask squeue/sacct only where they are, and not when told not to."""
     return host.has_slurm() and not args.no_slurm
+
+
+def cmd_alerts_show(args: argparse.Namespace) -> int:
+    from scut import alerts
+
+    a = alerts.find(args.id)
+    if args.json:
+        print(json.dumps({"alert": {**a.to_json(), "means": a.means}}, indent=2))
+        return 0
+    print(f"{a.id}  {a.severity.label}  {a.kind}")
+    print(a.subject)
+    print(f"means: {a.means}")
+    print(f"noticed {a.at} on {a.host}" + (f", acknowledged {a.acked_at}" if a.acked_at else ""))
+    if a.campaign:
+        print(f"campaign: {a.campaign.tasks_path}")
+    print("detail: " + json.dumps(a.detail, indent=2))
+    return 0
+
+
+def cmd_alerts_kinds(args: argparse.Namespace) -> int:
+    from scut import alerts
+
+    rows = [
+        {"kind": name, "severity": k.severity.label, "means": k.means}
+        for name, k in alerts.CATALOGUE.items()
+    ]
+    if args.json:
+        print(json.dumps({"kinds": rows}, indent=2))
+        return 0
+    width = max(len(r["kind"]) for r in rows)
+    for r in rows:
+        print(f"{r['kind']:<{width}s}  {r['severity']:<7s}  {r['means']}")
+    return 0
 
 
 def cmd_status(args: argparse.Namespace) -> int:
@@ -817,6 +847,13 @@ def _add_alerts_parser(sub: Subcommands) -> None:
     test = als.add_parser("test", help="push a test alert to every channel in alerts.toml")
     test.add_argument("--json", action="store_true")
     test.set_defaults(func=cmd_alerts_test)
+    show = als.add_parser("show", help="one alert in full, with what its kind means")
+    show.add_argument("id", metavar="ID", help="an alert id, or a unique prefix")
+    show.add_argument("--json", action="store_true")
+    show.set_defaults(func=cmd_alerts_show)
+    kinds = als.add_parser("kinds", help="every kind of alert, its severity, what it means")
+    kinds.add_argument("--json", action="store_true")
+    kinds.set_defaults(func=cmd_alerts_kinds)
 
 
 def _live_options(p: argparse.ArgumentParser) -> None:
@@ -972,6 +1009,9 @@ def _check_host(args: argparse.Namespace) -> None:
         host.require_slurm("`scut nodes`", local_alternative="pass `--sacct-file`")
 
 
+_ALERTS_VERBS = (cmd_alerts, cmd_alerts_ack, cmd_alerts_show, cmd_alerts_kinds, cmd_alerts_test)
+
+
 def _banner(args: argparse.Namespace) -> None:
     """Unacknowledged alerts, on stderr so ``--json`` output stays one object.
 
@@ -979,9 +1019,7 @@ def _banner(args: argparse.Namespace) -> None:
     started: nobody reads its log as it happens, and showing an ``info`` alert
     there would acknowledge it unseen.  ``--help`` exits before it is reached.
     """
-    if args.func in (cmd_alerts, cmd_alerts_ack, cmd_alerts_test) or getattr(
-        args, "schedule_id", None
-    ):
+    if args.func in _ALERTS_VERBS or getattr(args, "schedule_id", None):
         return
     from scut import alerts
 

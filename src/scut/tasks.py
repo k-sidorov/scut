@@ -35,6 +35,7 @@ import string
 import subprocess
 import sys
 from collections.abc import Iterator
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -74,7 +75,19 @@ def run_name(pattern: str, fpath: str) -> Path:
     return rel.with_suffix("")
 
 
-def expand_input_args(raw_args: list[str]) -> Iterator[tuple[str, str, Path]]:
+@dataclass(frozen=True, slots=True)
+class InputFile:
+    """One file an ``[input.<name>]`` glob matched."""
+
+    #: The input's kind, the first of its ``arguments``; passed to the program.
+    kind: str
+    #: The matched path, as the glob returned it.
+    file: str
+    #: The run name: the path relative to the glob's base, without suffix.
+    name: Path
+
+
+def expand_input_args(raw_args: list[str]) -> Iterator[InputFile]:
     kind = raw_args[0]
     pattern = next((a[len("path|") :] for a in raw_args[1:] if a.startswith("path|")), None)
     if pattern is None:
@@ -85,7 +98,7 @@ def expand_input_args(raw_args: list[str]) -> Iterator[tuple[str, str, Path]]:
     if not matches:
         logger.warning(f"pattern {pattern!r} matched 0 files — check the path substitution")
     for f in matches:
-        yield kind, f, run_name(pattern, f)
+        yield InputFile(kind=kind, file=f, name=run_name(pattern, f))
 
 
 def factor_combinations(
@@ -148,7 +161,8 @@ def build_tasks(cfg: Config, experiments_folder: Path) -> tuple[list[Task], int]
     claimed_by: dict[str, str] = {}
 
     for iname, matches in inputs:
-        for kind, fpath, name in matches:
+        for match in matches:
+            kind, fpath, name = match.kind, match.file, match.name
             for pname, spec in programs:
                 for combo in combos:
                     slug = variant_slug(combo)

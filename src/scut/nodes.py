@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+from dataclasses import dataclass
 from pathlib import Path
 
 from loguru import logger
@@ -23,6 +24,22 @@ from .config import ScutError
 from .model import Task
 
 FIELDS = ["JobID", "NodeList", "State", "Elapsed"]
+
+
+@dataclass(frozen=True, slots=True)
+class SacctRow:
+    """What sacct says about one array task."""
+
+    #: The node it ran on; empty if it has not started.
+    node: str
+    #: Slurm's job state: ``COMPLETED``, ``TIMEOUT``, ...
+    state: str
+    #: Wall time, as sacct prints it (``[D-]HH:MM:SS``).
+    elapsed: str
+
+
+#: For a task sacct has no row for: still pending, or purged from accounting.
+NO_ROW = SacctRow(node="", state="", elapsed="")
 
 
 def base_job_ids(tasks: list[Task]) -> list[str]:
@@ -56,8 +73,8 @@ def query_sacct(job_ids: list[str]) -> str:
     return r.stdout
 
 
-def parse_sacct(text: str) -> dict[str, tuple[str, str, str]]:
-    """JobID -> (node, state, elapsed), whole array tasks only.
+def parse_sacct(text: str) -> dict[str, SacctRow]:
+    """JobID -> its row, whole array tasks only.
 
     ``sacct`` emits a row per job *step* as well (``<id>.batch``,
     ``<id>.extern``); those repeat the node and would overwrite the parent row
@@ -68,10 +85,10 @@ def parse_sacct(text: str) -> dict[str, tuple[str, str, str]]:
         parts = line.split("|")
         if len(parts) < len(FIELDS):
             continue
-        job_id, node, state, elapsed = parts[0], parts[1], parts[2], parts[3]
+        job_id = parts[0]
         if "." in job_id:
             continue
-        out[job_id] = (node, state, elapsed)
+        out[job_id] = SacctRow(node=parts[1], state=parts[2], elapsed=parts[3])
     return out
 
 
@@ -89,14 +106,14 @@ def collect(tasks_path: Path, output: Path | None = None, sacct_file: Path | Non
     rows, missing = [], 0
     for t in submitted:
         jid = str(t["slurm_job_id"])
-        node, state, elapsed = acct.get(jid, ("", "", ""))
-        missing += not node
+        row = acct.get(jid, NO_ROW)
+        missing += not row.node
         # id is "<program>/<variant>/<input>/<name>"; what the arms share is
         # everything after the variant.
         program = t.get("program") or t["id"].partition("/")[0]
         variant = "+".join(f"{k}={v}" for k, v in (t.get("factors") or {}).items())
         instance = t["id"].split("/")[-1]
-        rows.append((t["id"], program, variant, instance, jid, node, state, elapsed))
+        rows.append((t["id"], program, variant, instance, jid, row.node, row.state, row.elapsed))
 
     with out_path.open("w") as f:
         f.write("task_id\tprogram\tvariant\tinstance\tslurm_job_id\tnode\tstate\telapsed\n")
@@ -104,10 +121,10 @@ def collect(tasks_path: Path, output: Path | None = None, sacct_file: Path | Non
             f.write("\t".join(r) + "\n")
 
     # The headline number: of inputs whose arms all have a node, how many shared one.
-    from .snapshot import colocation  # lazily: `cli` imports this module for every command
+    from .snapshot import Placement, colocation  # lazily: `cli` imports this for every command
 
     co = colocation(
-        (instance, f"{program}/{variant}", node)
+        Placement(instance, f"{program}/{variant}", node)
         for _, program, variant, instance, _, node, _, _ in rows
     )
     if co.complete:

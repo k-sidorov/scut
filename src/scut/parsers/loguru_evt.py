@@ -18,6 +18,7 @@ a starting point rather than a framework.
 from __future__ import annotations
 
 import json
+import re
 from datetime import datetime
 from typing import TYPE_CHECKING
 
@@ -25,7 +26,13 @@ if TYPE_CHECKING:  # not at run time: a parser runs without scut installed
     from scut.wrap import Context
 
 EVENT_MARKER = "| EVT "
-PARSER_VERSION = "3.0"
+PARSER_VERSION = "3.1"
+
+# loguru colors its output when it believes someone is watching, which includes
+# a CI runner (CI and GITHUB_ACTIONS set) and FORCE_COLOR, even with stderr a
+# pipe.  The escapes break the timestamp and trail the JSON payload, so every
+# event of such a run was dropped without a word; they go before anything else.
+_ANSI_ESCAPE = re.compile(r"\x1b\[[0-9;]*m")
 
 
 def on_start(ctx: Context) -> None:
@@ -43,6 +50,7 @@ def _parse_time(ts: str) -> float:
 
 
 def on_stderr(ctx: Context, line: str) -> None:
+    line = _ANSI_ESCAPE.sub("", line)
     if not line.strip() or "|" not in line:
         return  # blank, or a "\n" inside a log message
     ts, level, message = (x.strip() for x in line.split("|", 2))

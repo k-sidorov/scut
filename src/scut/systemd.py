@@ -43,6 +43,7 @@ import re
 import subprocess
 import sys
 from collections.abc import Iterator
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -357,20 +358,36 @@ def _read_x_keys(service_file: Path) -> dict[str, str]:
     return keys
 
 
-def _scut_units() -> Iterator[tuple[str, dict[str, str], Path]]:
-    """(schedule id, X-Scut keys, tasks.json) of every unit scut generated."""
+@dataclass(frozen=True, slots=True)
+class ScutUnit:
+    """One schedule's units, as scut generated them."""
+
+    #: The schedule id, which is also the units' name.
+    id: str
+    tasks_path: Path
+    #: ``X-ScutScheduledFor``: when the timer is set to fire, as ISO 8601.
+    scheduled_for: str | None
+
+
+def _scut_units() -> Iterator[ScutUnit]:
+    """Every schedule scut generated units for."""
     for service_f in sorted(unit_dir().glob("scut-*.service")):
         if MARKER not in service_f.read_text():
             continue
         keys = _read_x_keys(service_f)
-        yield service_f.stem, keys, Path(keys.get("X-ScutTasks", ""))
+        yield ScutUnit(
+            id=service_f.stem,
+            tasks_path=Path(keys.get("X-ScutTasks", "")),
+            scheduled_for=keys.get("X-ScutScheduledFor"),
+        )
 
 
 def list_schedules(tasks_filter: Path | None = None) -> list[dict[str, Any]]:
     if tasks_filter is not None:
         tasks_filter = tasks_filter.resolve()
     out = []
-    for sid, keys, tasks_path in _scut_units():
+    for unit in _scut_units():
+        sid, tasks_path = unit.id, unit.tasks_path
         if tasks_filter is not None and tasks_path != tasks_filter:
             continue
         run_outcome = outcome.read(outcome.path(tasks_path, sid))
@@ -381,7 +398,7 @@ def list_schedules(tasks_filter: Path | None = None) -> list[dict[str, Any]]:
             {
                 "id": sid,
                 "state": outcome.derive_state(run_outcome, service, timer),
-                "scheduled_for": keys.get("X-ScutScheduledFor"),
+                "scheduled_for": unit.scheduled_for,
                 "tasks_path": str(tasks_path),
                 "counts": counts,
                 "outcome": run_outcome,
@@ -409,18 +426,18 @@ def ended_unrecorded(current: datetime | None = None) -> list[dict[str, str]]:
     """
     current = current or now()
     out: list[dict[str, str]] = []
-    for sid, keys, tasks_path in _scut_units():
-        run_outcome = outcome.read(outcome.path(tasks_path, sid))
+    for unit in _scut_units():
+        run_outcome = outcome.read(outcome.path(unit.tasks_path, unit.id))
         if run_outcome and run_outcome.get("outcome") in outcome.TERMINAL:
             continue
-        at = keys.get("X-ScutScheduledFor")
+        at = unit.scheduled_for
         if not at or datetime.fromisoformat(at) + OVERDUE_AFTER > current:
             continue
-        service = _show(f"{sid}.service", "ActiveState")
-        timer = _show(f"{sid}.timer", "NextElapseUSecRealtime")
+        service = _show(f"{unit.id}.service", "ActiveState")
+        timer = _show(f"{unit.id}.timer", "NextElapseUSecRealtime")
         state = outcome.derive_state(run_outcome, service, timer)
         if state in ("lost", "missed"):
-            out.append({"id": sid, "tasks_path": str(tasks_path), "outcome": state})
+            out.append({"id": unit.id, "tasks_path": str(unit.tasks_path), "outcome": state})
     return out
 
 

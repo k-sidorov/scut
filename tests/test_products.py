@@ -365,11 +365,11 @@ def test_extend_refuses_a_locked_campaign(tmp_path):
     assert build(tmp_path, cfg) == 0
     tasks = tasks_json(tmp_path)
     before = tasks.read_text()
-    loaded, variables, _, _ = config_mod.load(cfg, [f"root={tmp_path}"])
+    loaded = config_mod.load(cfg, [f"root={tmp_path}"])
     with common.task_lock(tasks) as held:
         assert held
         with pytest.raises(extend.ExtendRefused, match="locked"):
-            extend.extend(tasks, loaded, variables, cfg)
+            extend.extend(tasks, loaded.config, loaded.variables, cfg)
     assert tasks.read_text() == before
 
 

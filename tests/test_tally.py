@@ -17,6 +17,7 @@ import pytest
 from test_schedule import build_sleeper
 
 from scut import alerts, notify, tally
+from scut.alerts import Severity
 from scut.model import TaskRef, TasksFile
 from scut.submit import slurm
 from scut.tasks import task_argv
@@ -100,7 +101,7 @@ def run_task(
 
 
 def kinds() -> list[str]:
-    return sorted(a["kind"] for a in alerts.load_all())
+    return sorted(a.kind for a in alerts.load_all())
 
 
 def test_the_last_task_of_each_array_reports_it_and_the_last_of_all_the_campaign(
@@ -111,23 +112,23 @@ def test_the_last_task_of_each_array_reports_it_and_the_last_of_all_the_campaign
     assert kinds() == []
     run_task(monkeypatch, tasks, data, 2, "900", 2)
     [a] = alerts.load_all()
-    assert (a["kind"], a["severity"]) == ("array.finished", "info")
-    assert a["subject"] == f"lift#{tasks.parent.name}: tasks 1-2 of 4 finished, 0 failed"
+    assert (a.kind, a.severity) == ("array.finished", Severity.INFO)
+    assert a.subject == f"lift#{tasks.parent.name}: tasks 1-2 of 4 finished, 0 failed"
 
     assert run_task(monkeypatch, tasks, data, 4, "901", 2) != 0  # b, arm y
     assert kinds() == ["array.finished"]
     run_task(monkeypatch, tasks, data, 3, "901", 2)
     assert kinds() == ["array.finished", "array.finished", "campaign.finished"]
 
-    [second] = [a for a in alerts.load_all() if a["detail"].get("array_job_id") == "901"]
-    assert second["severity"] == "warning"
-    assert second["subject"].endswith("tasks 3-4 of 4 finished, 1 failed")
-    assert second["detail"]["failed_by_host"] == {socket.gethostname(): 1}
-    assert second["detail"]["failed_run_dirs"] == [data["tasks"][3]["run_dir"]]
+    [second] = [a for a in alerts.load_all() if a.detail.get("array_job_id") == "901"]
+    assert second.severity == Severity.WARNING
+    assert second.subject.endswith("tasks 3-4 of 4 finished, 1 failed")
+    assert second.detail["failed_by_host"] == {socket.gethostname(): 1}
+    assert second.detail["failed_run_dirs"] == [data["tasks"][3]["run_dir"]]
 
-    [done] = [a for a in alerts.load_all() if a["kind"] == "campaign.finished"]
-    assert done["key"] == f"campaign.finished:{tasks}:4", "not the key `scut submit` uses"
-    assert done["severity"] == "warning"
+    [done] = [a for a in alerts.load_all() if a.kind == "campaign.finished"]
+    assert done.key == f"campaign.finished:{tasks}:4", "not the key `scut submit` uses"
+    assert done.severity == Severity.WARNING
     assert json.loads(tasks.read_text())["tasks"][0]["status"] == "submitted", (
         "the node wrote tasks.json"
     )

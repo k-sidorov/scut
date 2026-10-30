@@ -19,6 +19,45 @@ comment when the reason isn't visible in the code.
 The `README.md` explains the design for humans; read its "four things it
 refuses to get wrong" before touching `tasks.py`, `submit/` or `wrap.py`.
 
+## Where it has to work
+
+Design for the most restrictive place scut runs: a shared university Slurm
+cluster (DelftBlue is the one it was built on). A design that only works on
+your own machine is wrong.
+
+- **The user is an ordinary account reached over ssh.** No root, no system
+  packages, no services to install or ask for. What scut needs lives in the
+  user's home directory or comes with scut.
+- **No daemons.** Nothing scut starts may keep running on a login node once
+  the command returns: no server (database, broker, web), no watcher, no
+  polling loop. Login nodes are shared, and long-lived processes there get
+  killed and reported. Work that has to happen later is done by the next scut
+  command (as the alert banner does) or inside a Slurm job.
+- **`/home` is NFS, shared by the login and compute nodes.** Creating a file,
+  hard-linking it and renaming within a directory are atomic there; appends
+  from several hosts, file locks and shared-memory files are not to be
+  trusted. So a shared record is one file per item, published by link or
+  rename, and an embedded database that relies on file locking does not
+  belong there (SQLite's documentation warns against network filesystems,
+  and its WAL mode needs all processes on one host).
+- **`/scratch` is a parallel filesystem**: fast for large reads and writes,
+  slow for many small ones, because every open, stat and write goes through a
+  metadata server. Thousands of tasks that each touch many small files, or
+  write a little every second, slow the machine for everyone. Keep what scut
+  does per task to a few files; node-local `/tmp` is the place for heavy
+  temporary I/O.
+- **Compute nodes have no network** and their own `python3`, which is why
+  `wrap.py` is stdlib-only (see Constraints).
+- **The rules are enforced by people who watch.** HPC staff look at CPU
+  utilisation, I/O patterns and job counts, and ask about workloads that look
+  wasteful, legitimate ones included. scut must never be the reason for that
+  question (no busy loops, no `squeue` in a tight loop, the submit quota
+  read rather than probed), and should make answering it easy: what ran,
+  where, for how long (`scut nodes`, the run dirs).
+
+When a feature seems to need something from this list (a service, a lock on
+`/home`, a background process), stop and ask.
+
 ## Layout
 
 ```
@@ -125,6 +164,20 @@ uv run scut …                    # the CLI from this checkout
   boundary in `config.validate`; past it, use `model.Config`/`ProgramSpec`, and for
   `tasks.json` the `Task`/`TasksFile` TypedDicts. Slurm settings are read through
   `submit.slurm.slurm_spec`.
+- **`TypedDict` or dataclass**: a `TypedDict` only for a JSON document whose format is a
+  contract (read by `wrap.py`, by other scut versions, by users' scripts) and whose fields
+  are changed in place: today, `tasks.json`. Those all live in `model.py`. Everything
+  else is a frozen dataclass: a value with a method or property, one built in one place
+  from untyped input, one a function returns. A stored dataclass has `to_json`/`from_json`
+  beside it that keep unknown fields (`alerts.Alert`). Quick test: a function that
+  switches on one of the value's fields wants to be a method, so it's a dataclass.
+  `test_toolchain.py` checks the mechanical half: `TypedDict`s only in `model.py`, every
+  `@dataclass` frozen. The `model.py` docstring has the longer reasoning.
+- **A type a reader has to decode is a dataclass instead.** A tuple of three or more
+  (`tuple[str, dict[str, str], Path]`), or generics nested three deep
+  (`Iterator[tuple[str, dict[...]]]`), becomes a small frozen dataclass whose fields
+  have names and `#:` comments, as clippy's `type_complexity` would have it.
+  `test_toolchain.py` checks every annotation under `src/`, with no exceptions.
 - **Errors**:
   - `raise ScutError("one line that says what and why")` when scut cannot go on.
     Inside an `except`, add `from e` if the original adds detail, `from None` if the

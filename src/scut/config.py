@@ -258,8 +258,22 @@ def resolve(
     )
 
 
-def apply(plan: Plan, values: dict[str, str]) -> tuple[Config, dict[str, str], dict[str, str]]:
-    """`plan` with `values` for its missing variables -> (config, variables, sources).
+@dataclass(frozen=True, slots=True)
+class Loaded:
+    """A config file read, with the variables substituted into it."""
+
+    config: Config
+    #: Each variable's value, as substituted.
+    variables: dict[str, str]
+    #: Where each value came from: ``define``, ``stored`` or ``prompt``.
+    sources: dict[str, str]
+    #: The values asked for this time (at the prompt or in the form), for the
+    #: caller to store unless the build fails with an error; see `scut.variables`.
+    prompted: dict[str, str]
+
+
+def apply(plan: Plan, values: dict[str, str]) -> Loaded:
+    """`plan` with `values` for its missing variables -> the config, and its variables.
 
     A value in `values` for a variable that already has one overrides it, with
     source ``prompt``: that is a form's edit of a stored value.  Raises
@@ -296,7 +310,7 @@ def apply(plan: Plan, values: dict[str, str]) -> tuple[Config, dict[str, str], d
             f"({', '.join(sources[n] for n in shadowed)}) — that would replace every "
             f"level; drop the -D, or rename the factor"
         )
-    return cfg, variables, sources
+    return Loaded(config=cfg, variables=variables, sources=sources, prompted=values)
 
 
 def announce(plan: Plan) -> None:
@@ -327,10 +341,8 @@ def load(
     ask: AskFn | None = None,
     forget: tuple[str, ...] = (),
     reprompt: bool = False,
-) -> tuple[Config, dict[str, str], dict[str, str], dict[str, str]]:
-    """-> (the validated config, the variables that produced it, where each came from,
-    the values `ask` supplied this time -- for the caller to store unless the
-    build fails with an error; see `scut.variables`).
+) -> Loaded:
+    """Read `config_path`, substitute its variables, and validate it.
 
     Each variable is resolved ``-D`` -> stored -> `ask` -> error; see
     `scut.variables`.  `ask(names, context, defaults)` gets the missing names in
@@ -367,8 +379,7 @@ def load(
             + " ".join(f"-D{n}=..." for n in missing)
             + (f" ({why_not})" if why_not else "")
         )
-    cfg, variables, sources = apply(plan, prompted)
-    return cfg, variables, sources, prompted
+    return apply(plan, prompted)
 
 
 REQUIRED_SECTIONS = ("experiment_root", "input", "program", "slurm", "resource_limits")

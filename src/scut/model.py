@@ -1,21 +1,32 @@
 """The shapes scut reads and writes, as types.
 
-Two kinds, deliberately different:
+Two kinds, deliberately different, and the rule for choosing (AGENTS.md, Types):
 
-* **On-disk records** (``tasks.json``, an alert) are ``TypedDict``\\s.  They round-trip
-  through ``json`` with no conversion code, and their fields are mutated in
-  place (``status``, ``slurm_job_id``, ...) as a campaign runs.  Fields that
-  older files lack are ``NotRequired``, so those files stay readable; the
-  golden test is the arbiter of the format.
-* **A parsed config** is a tree of frozen dataclasses.  ``config.validate`` is
-  the one place where the ``dict[str, Any]`` from ``tomllib`` becomes a
-  `Config`, so everything downstream of it is typed.
+* **A ``TypedDict``** is a JSON document whose format is a contract: it is read
+  by code that is not this scut (``wrap.py`` on a compute node, an older or
+  newer scut, a user's script), and its fields are changed in place as it
+  goes.  That is ``tasks.json``: it round-trips through ``json`` with no
+  conversion code, so a field this scut does not know survives, and ``status``,
+  ``slurm_job_id``, ... are set where they change.  Fields that older files lack
+  are ``NotRequired``, so those files stay readable; the golden test is the
+  arbiter of the format.  Every ``TypedDict`` lives here, so the formats scut
+  promises are in one file.
+* **A frozen dataclass** is everything else: a value with behaviour (a method
+  or property), one built in one place from untyped input, or one a function
+  returns.  A parsed config is a tree of them; ``config.validate`` is the one
+  place where the ``dict[str, Any]`` from ``tomllib`` becomes a `Config`, so
+  everything downstream of it is typed.  A dataclass that is stored converts
+  itself with ``to_json``/``from_json`` beside its definition, keeping fields
+  it does not know (`alerts.Alert`, whose subject line is rendered by a method).
+
+The quick test: if you would write a function that takes the value and
+switches on one of its fields, the value wants a method, and so a dataclass.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Literal, NotRequired, TypedDict
+from typing import Literal, NotRequired, TypedDict
 
 TaskStatus = Literal["pending", "submitted", "done", "failed"]
 
@@ -185,107 +196,6 @@ class TasksFile(TypedDict):
     # Only present when the config declares dependencies; a file without it is
     # not checked at submit (see `scut.dependencies`).
     dependencies: NotRequired[dict[str, DependencyRecord]]
-
-
-AlertSeverity = Literal["info", "warning", "error"]
-
-
-class CampaignRef(TypedDict):
-    """Which campaign an alert is about; see `alerts.campaign_ref`."""
-
-    tasks_path: str
-    experiment_name: str
-    #: The numbered campaign directory's name.
-    version: str
-
-
-class Alert(TypedDict):
-    """One alert in the per-user store (``~/.local/state/scut/alerts/<id>.json``).
-
-    Not part of any campaign: the store outlives them, so fields added later
-    are ``NotRequired`` here too.
-    """
-
-    #: sha256 of `key`, and the file's name.
-    id: str
-    #: What makes two observations of one event the same alert.
-    key: str
-    #: One of `alerts.CATALOGUE`.
-    kind: str
-    severity: AlertSeverity
-    #: When, and on which machine, it was noticed.
-    at: str
-    host: str
-    #: ``<experiment>#<version>: <what happened>``, one line.
-    subject: str
-    #: Per-kind fields: counts, the schedule id, ...
-    detail: dict[str, Any]
-    campaign: NotRequired[CampaignRef]
-    acked_at: NotRequired[str]
-    #: Channel name -> when it was pushed there (see `scut.notify`).
-    delivered: NotRequired[dict[str, str]]
-    #: Channel name -> what went wrong pushing it there, until it is delivered.
-    failed_deliveries: NotRequired[dict[str, DeliveryFailure]]
-
-
-class DeliveryFailure(TypedDict):
-    """Why an alert has not reached a channel yet; see `notify.deliver`."""
-
-    first: str
-    last: str
-    error: str
-    #: Set once retrying stopped (`notify.GIVE_UP_AFTER` after the alert).
-    gave_up: bool
-
-
-WebhookFormat = Literal["ntfy", "json", "text"]
-
-
-@dataclass(frozen=True, slots=True)
-class DesktopChannel:
-    """``[desktop]`` in ``alerts.toml``: ``notify-send``."""
-
-    min_severity: AlertSeverity
-
-
-@dataclass(frozen=True, slots=True)
-class MailChannel:
-    """``[mail]``: the ``mail`` command (``/bin/mail``), which works on a cluster's nodes."""
-
-    to: str
-    min_severity: AlertSeverity
-
-
-@dataclass(frozen=True, slots=True)
-class WebhookChannel:
-    """One ``[[webhook]]``: an HTTP POST."""
-
-    url: str
-    format: WebhookFormat
-    min_severity: AlertSeverity
-
-
-@dataclass(frozen=True, slots=True)
-class CommandChannel:
-    """One ``[[command]]``: any program, given the alert as JSON on stdin."""
-
-    argv: list[str]
-    min_severity: AlertSeverity
-
-
-SlurmMailMode = Literal["failures", "all"]
-
-
-@dataclass(frozen=True, slots=True)
-class AlertsConfig:
-    """``~/.config/scut/alerts.toml``, validated (see `notify.load`)."""
-
-    desktop: DesktopChannel | None
-    mail: MailChannel | None
-    webhooks: tuple[WebhookChannel, ...]
-    commands: tuple[CommandChannel, ...]
-    #: ``[slurm] mail``: Slurm's own job mail on the work arrays, or None for none.
-    slurm_mail: SlurmMailMode | None = None
 
 
 @dataclass(frozen=True, slots=True)

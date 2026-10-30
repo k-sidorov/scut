@@ -543,9 +543,9 @@ def test_extend_refuses_a_different_declaration(tmp_path, built_with, extended_w
     cfg = setup(tmp_path, built_with)
     assert build(tmp_path, cfg) == 0
     cfg.write_text(MINIMAL_CONFIG + extended_with)
-    loaded, variables, _, _ = config.load(cfg, [f"root={tmp_path}"])
+    loaded = config.load(cfg, [f"root={tmp_path}"])
     with pytest.raises(extend.ExtendRefused, match=r"\[dependency\.solver\] differs"):
-        extend.extend(tasks_json(tmp_path), loaded, variables, cfg)
+        extend.extend(tasks_json(tmp_path), loaded.config, loaded.variables, cfg)
 
 
 def test_extend_reports_every_difference_at_once(tmp_path, capsys):

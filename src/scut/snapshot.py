@@ -219,12 +219,23 @@ class Colocation:
     complete: int
 
 
-def colocation(placed: Iterable[tuple[str, str, str]]) -> Colocation:
-    """From ``(input, arm, node)`` triples; inputs with a single arm don't count."""
+@dataclass(frozen=True, slots=True)
+class Placement:
+    """Where one task ran, as `colocation` needs it."""
+
+    input: str
+    #: ``program/variant``: what the tasks of one input differ in.
+    arm: str
+    #: ``""`` while it has not run.
+    node: str
+
+
+def colocation(placed: Iterable[Placement]) -> Colocation:
+    """Inputs with a single arm don't count."""
     by_input: dict[str, dict[str, str]] = {}
-    for inp, arm, node in placed:
-        if node:
-            by_input.setdefault(inp, {})[arm] = node
+    for p in placed:
+        if p.node:
+            by_input.setdefault(p.input, {})[p.arm] = p.node
     complete = [arms for arms in by_input.values() if len(arms) > 1]
     same = sum(1 for arms in complete if len(set(arms.values())) == 1)
     return Colocation(same=same, complete=len(complete))
@@ -448,7 +459,7 @@ def compute(
         missing=dict(missing),
         arms=arms,
         inputs=len({v.input for v in views}),
-        colocation=colocation((v.input, v.arm, v.node) for v in views),
+        colocation=colocation(Placement(v.input, v.arm, v.node) for v in views),
         backlog=backlog,
         slurm=slurm,
         produced=produced,

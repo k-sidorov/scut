@@ -567,6 +567,8 @@ scut: 2 unacknowledged alert(s):
 ```bash
 scut alerts            # the unacknowledged ones (--all: every one; --json for scripts)
 scut alerts ack 3f2a   # an id, or a unique prefix of one; or --all
+scut alerts show 3f2a  # one alert in full, and what its kind means
+scut alerts kinds      # every kind of alert, its severity, and what it means
 ```
 
 - **Warnings and errors stay until you acknowledge them.** A campaign that finished with
@@ -575,7 +577,7 @@ scut alerts ack 3f2a   # an id, or a unique prefix of one; or --all
   reported, by the local runner otherwise), and for a timed local run `schedule.done`,
   `failed`, `interrupted` and `missed`. A run that died without recording an end
   (`schedule.lost`), or a timer that never fired, is noticed by the next scut command on
-  that machine. `scut agent-help` lists the full catalogue.
+  that machine. `scut alerts kinds` lists the full catalogue.
 - **Each event is one alert**, however many processes notice it: an alert's file is named
   after the event, and created only if it does not exist yet.
 - The banner goes to stderr only, so `--json` output stays one object. Read-only commands
