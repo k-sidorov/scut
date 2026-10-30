@@ -243,15 +243,15 @@ def test_values_needing_escapes_round_trip(project):
     assert stored(cfg) == tricky
 
 
-def test_a_value_for_a_factor_is_refused(project, monkeypatch):
-    """A factor the line-based scan misses must not be prompted, stored, and
-    then silently substituted for every level."""
+def test_a_factor_however_declared_is_not_prompted_for(project, monkeypatch):
+    """A factor taken for a variable would be prompted, stored, and then
+    substituted for every level."""
     tmp, cfg = project
-    # A top-level dotted key: valid TOML, invisible to the `[factors]` scan.
+    # A top-level dotted key: valid TOML, which a line-based scan once missed.
     cfg.write_text("factors.seed = [1, 2]\n" + CONFIG.replace('"${greeting}"', '"${seed}"'))
-    Answers(monkeypatch, str(tmp / "data"), "7")
-    assert cli.main(["build", str(cfg), f"-Droot={tmp}"]) == 1
-    assert stored(cfg) == {}
+    Answers(monkeypatch, str(tmp / "data"))
+    assert cli.main(["build", str(cfg), f"-Droot={tmp}"]) == 0
+    assert stored(cfg) == {"data": str(tmp / "data")}
 
 
 def test_completion_keeps_slashes_and_marks_directories(tmp_path):

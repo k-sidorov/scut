@@ -80,19 +80,118 @@ re-runs a `done` one.
 - **The systemd user manager is not reachable.** You are probably not in a login
   session on that machine. Tell the user.
 
-## Dependencies
+## Writing a config
 
+A config (`sweep.toml`) describes one experiment: which inputs, which programs, which
+factor levels. `scut build` turns it into one task per input × program × combination of
+levels. Write it so that the arms of the user's comparison differ in exactly what is being
+compared, and so that `scut plan` shows that.
+
+```toml
+experiment_root = "${here}/experiments"      # campaigns go to <root>/1, <root>/2, ...
+
+[input.cases]                                # [input.<name>], one per input set
+arguments = ["dzn", "path|${data}/**/*.dzn"] # a kind, then path|<glob>
+
+[factors]
+seed = [1, 2, 3]                             # a list factor: values
+
+[factors.solver]                             # a table factor: named levels
+cp-sat = ["--solver", "cp-sat"]
+pumpkin = ["--solver", "pumpkin", "--lazy"]
+
+[program.run]
+command  = ["uv", "run", "--frozen", "--project", "${here}", "main.py",
+            "--seed=${seed}", "${solver}", "--input", "${input}"]
+products = ["result.json"]                   # optional
+
+[dependency.main]                            # optional, but see below
+git = "${here}"
+
+[slurm]                                      # required even for local runs
+experiment_name = "solver-cmp"
+partition = "compute"
+account = "my-account"
+
+[resource_limits]                            # per task
+time_limit_minutes = 40
+cpus = 1
+mem_per_cpu = 4000
+```
+
+### Variables
+
+- `${name}` that is not a factor is a variable, filled at build from `-Dname=value`, else
+  from a value the user typed in an earlier build of that config, else a prompt. Use
+  variables for every path on this machine (`${here}`, `${data}`), not literal paths, so
+  the user can rebuild elsewhere.
+- Substitution is textual, before TOML is read. Inside a string, a value is text; outside
+  one, it can supply TOML: `arm = [${arms}]` with `-Darms='"a", "b"'`.
+- Pass `--no-input` so a missing value fails instead of waiting at a prompt (or at the
+  full-screen form people get; it never appears with `--no-input` or without a terminal,
+  and `-i` is for people only). `build` logs
+  `using stored KEY=...` for each remembered value; a remembered value can be one that
+  caused an earlier refusal, so check each against what the user intends.
+
+### Inputs
+
+- Each `[input.<name>]` is `[kind, "path|<glob>"]`. `**` recurses. The kind is passed to the
+  program as `${kind}`.
+- A task's run name is its input's path **relative to the fixed part of the glob** (before
+  the first wildcard), without extension, so `"${data}/*/*.dzn"` keeps the subdirectory in
+  the name. Two files that differ only in extension (`p1.dzn`, `p1.json`) would share a
+  name, and are refused at build: narrow the glob's extension.
+- A glob that matches nothing is a warning, and an empty campaign is an error: read the
+  task count `build` reports.
+
+### Programs and factors
+
+- `command` is a list of tokens. Nothing runs through a shell; for a pipe or a redirect,
+  write a script and run that. Put `${input}` where the program takes its input. Without
+  it, the kind and the path are **appended** to the command.
+- Every program runs with every combination of factor levels. Use **several programs**
+  for different executables. Use **factors** for variations of one: that keeps the
+  variations in one place, where they cannot drift apart.
+- A **list factor** (`seed = [1, 2]`) gives values, which are substituted inside a token
+  (`"--seed=${seed}"`). Levels must be strings, numbers or booleans.
+- A **table factor** (`[factors.<name>]`) names each level and gives the tokens it
+  stands for, possibly none (`off = []`). Its `${name}` must be a token of its own, and is
+  replaced by those tokens. Use it when arms differ in more than one token, or in a flag
+  being present, rather than writing one program per cell: a flag missed in one copy of
+  twelve is a confound `plan` will not show. Level names become run dir names: letters,
+  digits, `_`, `.`, `-`, not starting with `-` or `.`. A level's tokens may use variables,
+  not other factors or `${input}`.
+- Factors combine in file order, **the last one varying fastest**: put the factor being
+  compared last, so that its levels are adjacent in the array, share a submission, and run
+  on the same nodes.
+
+### Products and dependencies
+
+- When the user cares about an output file, list it in `products` (paths relative to the
+  run dir). A task is then `produced` only if it exited 0, was not signalled, and left every
+  product non-empty, which `status` and `collect` report.
 - When you know of a program the campaign relies on that its `command` does not name (a
   solver that `minizinc` finds through its registry, a binary built from another repo, the
   experiment's own Python project), **declare it** in `[dependency.<name>]`: `git` for a
   source work tree, `file` for a compiled binary (with `git` on its repo), `command` for what
   is chosen at run time (`["minizinc", "--solvers-json"]`, paired with `file` on the
-  executable it names). Only declared ones are checked.
+  executable it names). Only declared ones are checked. A Python project run with
+  `uv run --frozen` is its work tree: `git` alone.
 - Do not ask the user for commit hashes: `build` pins each work tree to the commit checked
   out and logs it. Add `expect` only when the user names a version, as they named it (a tag
   or a hash).
-- Check the `dependencies` lines of `scut plan` against what the user intends, and report
-  them: they say which versions the results come from.
+
+### Checking it
+
+- Build it (over a narrow glob first, if inputs are many), then `scut plan TASKS`. Check
+  the task count against inputs × programs × levels, and read the resolved `argv`.
+- Read `scut plan TASKS --index N` for one task of **each level** of each table factor,
+  and check that the tokens are the ones the user meant.
+- Check the `dependencies` lines of `plan` against what the user intends, and report them:
+  they say which versions the results come from.
+
+## Dependency refusals
+
 - A refusal at `build` means a work tree is dirty (changes, or untracked files that are not
   ignored) or not at `expect`. Never pass `--allow-dirty` unless the user explicitly accepts
   a campaign that no commit reproduces.
@@ -106,10 +205,9 @@ re-runs a `done` one.
 
 ## Products, extending, collecting
 
-- A program with `products = [...]` in its config is **`produced`** when it exited 0, was
-  not signalled, and left every product non-empty in its run dir. It is a field next to
-  `status`: `done` alone means only "exit 0". Report `produced` counts from
-  `scut status --json` (`{counts, produced}`) when the user cares about outputs.
+- `produced` is a field next to `status`: `done` alone means only "exit 0". Report
+  `produced` counts from `scut status --json` (`{counts, produced}`) when the user cares
+  about outputs.
 - `scut collect TASKS --product NAME --into DIR [--suffix .ext] --json` places the produced
   files under unique names. Run it as often as you like, including while the campaign
   runs. Report `not_produced`, the inputs that never made it, so the denominator stays
@@ -121,13 +219,8 @@ re-runs a `done` one.
   Do not work around it with a fresh build unless the user wants a separate campaign.
   Never add `--allow-new-arms` without asking: it puts new factor levels on a different
   schedule from the old ones.
-- `build` fills a `${KEY}` you did not pass with `-D` from values the user typed in earlier
-  builds of that config, and logs `using stored KEY=...`. A build that was refused also
-  keeps what the user typed, so a stored value can be the one that caused a refusal: check
-  each against what the user intends. Pass `--no-input` so a missing
-  one fails instead of waiting at a prompt (or at the full-screen form people get; it
-  never appears with `--no-input` or without a terminal, and `-i` is for people only). Pass every `-D` explicitly when
-  you extend, and do not rely on stored values: a stale one changes the tasks.
+- Pass every `-D` explicitly when you extend, and do not rely on stored values: a stale
+  one changes the tasks.
 - On Slurm, `scut submit` moves finished tasks from `submitted` to `done`/`failed` using
   their `outcome.json`. A task whose wrapper was SIGKILLed has none and stays `submitted`.
 - `scut status --json` also says what is happening now, next to the recorded `counts`

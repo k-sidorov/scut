@@ -121,7 +121,7 @@ def preview(
         typed = {v.name: values[v.name] for v in plan.variables if v.source != "define"}
         cfg, _, _ = apply(plan, typed)
         files = sum(c.count or 0 for c in counts)
-        arms = len(cfg.programs) * len(factor_combinations(cfg.factors))
+        arms = len(cfg.programs) * len(factor_combinations(cfg.levels()))
     except (ScutError, Refusal, tomllib.TOMLDecodeError) as e:
         return Preview(tuple(counts), error=str(e).splitlines()[0])
     if cancelled():

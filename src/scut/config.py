@@ -17,10 +17,26 @@ spell ``runwrap.py run --parser ... --redir`` themselves and bury the real
 command inside it.  Still read, so a config written against the old harness
 keeps working (and so the golden test in ``tests/`` can prove the extraction
 changed nothing), but it is not what the README documents.
+
+Substitution is textual, before TOML is parsed, and that is a feature: a
+``-D`` value can supply TOML as well as a string (``arm = [${arms}]`` with
+``-Darms='"a", "b"'``).  So what is read *before* substitution -- which
+``${name}`` are factors -- is read from a parse of the document with every
+placeholder replaced by a neutral value (`declared_factor_names`).
+
+``[factors]`` come in two forms (`model.ListFactor`, `model.TableFactor`).  A
+**list** factor's level is a value substituted inside a token
+(``"--seed=${seed}"``).  A **table** factor (``[factors.<name>]``) names each
+level and maps it to a list of tokens, which replace a token that is exactly
+``${name}``: that is how an arm differing in more than one token, or in a flag
+being absent, is written once rather than as one program per cell.
+`Config.levels` gives level *names* for a table factor, so everything that
+combines, names or counts arms reads one shape whatever the form.
 """
 
 from __future__ import annotations
 
+import re
 import string
 import tomllib
 from collections.abc import Callable
@@ -30,7 +46,16 @@ from typing import Any
 
 from loguru import logger
 
-from .model import Config, DependencySpec, ProgramSpec
+from .model import (
+    Config,
+    DependencySpec,
+    Factor,
+    FactorValue,
+    ListFactor,
+    ProgramSpec,
+    TableFactor,
+    Tokens,
+)
 
 
 class ScutError(Exception):
@@ -59,16 +84,18 @@ def parse_defines(raw_defines: list[str]) -> dict[str, str]:
     return variables
 
 
-def substitute(raw_toml: str, variables: dict[str, str], config_path: Path) -> str:
+def substitute(
+    raw_toml: str, variables: dict[str, str], deferred: list[str], config_path: Path
+) -> str:
     """Resolve ``${name}`` against `variables`.
 
     ``${name}`` rather than ``{name}`` specifically to avoid colliding with
-    TOML's own inline-table syntax.  Factor placeholders are *not* resolved
-    here -- they are resolved per task, after the product is expanded, so they
-    are left alone by pre-seeding them as literals.
+    TOML's own inline-table syntax.  The `deferred` names (see `deferred_names`)
+    are *not* resolved here -- they are resolved per task, after the product is
+    expanded, so they are left alone by pre-seeding them as literals.
     """
     template = string.Template(raw_toml)
-    passthrough = {f: f"${{{f}}}" for f in deferred_names(raw_toml)}
+    passthrough = {f: f"${{{f}}}" for f in deferred}
 
     try:
         return template.substitute(**{**passthrough, **variables})
@@ -98,37 +125,36 @@ def referenced_names(raw_toml: str) -> dict[str, int]:
     return first
 
 
-def deferred_names(raw_toml: str) -> list[str]:
+def deferred_names(factor_names: list[str]) -> list[str]:
     """Per-task placeholders are legitimate ${...} that must survive the config
     pass intact: they are resolved once per task, after the product is
     expanded.  Factor names, plus the built-ins every task carries."""
-    return _declared_factor_names(raw_toml) + list(TASK_PLACEHOLDERS)
+    return factor_names + list(TASK_PLACEHOLDERS)
 
 
-def missing_names(raw_toml: str, variables: dict[str, str]) -> list[str]:
-    """Referenced, not deferred, not supplied -- in order of first appearance."""
-    deferred = set(deferred_names(raw_toml))
-    return [n for n in referenced_names(raw_toml) if n not in deferred and n not in variables]
-
-
-def _declared_factor_names(raw_toml: str) -> list[str]:
-    """The keys of ``[factors]``, read before substitution.
+def declared_factor_names(raw_toml: str, config_path: Path) -> list[str]:
+    """The names of ``[factors]``, read before substitution.
 
     Chicken-and-egg: substitution must leave factor placeholders alone, but the
-    factor names live in the document being substituted.  A line-level scan of
-    the ``[factors]`` table is enough -- the keys are plain identifiers, and
-    getting this wrong fails loudly at substitution rather than silently.
+    factor names live in the document being substituted, which need not be
+    TOML until it is (``arm = [${arms}]``).  So it is parsed with every
+    placeholder replaced by ``0``: a value wherever a value can go, and a valid
+    bare key and string content elsewhere.  The factors are then whatever TOML
+    says they are, however they were written (``[factors]``,
+    ``[factors.<name>]``, ``factors.seed = [...]``).
     """
-    names: list[str] = []
-    in_factors = False
-    for line in raw_toml.splitlines():
-        s = line.strip()
-        if s.startswith("["):
-            in_factors = s in ("[factors]", "[ factors ]")
-            continue
-        if in_factors and "=" in s and not s.startswith("#"):
-            names.append(s.split("=", 1)[0].strip())
-    return names
+
+    def neutral(m: re.Match[str]) -> str:
+        return "0" if m.group("named") or m.group("braced") else m.group()
+
+    try:
+        doc = tomllib.loads(string.Template.pattern.sub(neutral, raw_toml))
+    except tomllib.TOMLDecodeError as e:
+        raise ScutError(
+            f"{config_path} is not valid TOML, even reading each ${{name}} as a value: {e}"
+        ) from None
+    factors = doc.get("factors", {})
+    return list(factors) if isinstance(factors, dict) else []
 
 
 class CannotAsk(Exception):  # noqa: N818 -- names the outcome, read as `except CannotAsk`
@@ -169,6 +195,8 @@ class Plan:
     variables: tuple[Variable, ...]
     #: Every ``-D``, in command-line order, used or not: all of them are recorded.
     defines: dict[str, str]
+    #: Placeholders resolved per task, not here: factor names and the built-ins.
+    deferred: tuple[str, ...]
     #: ``-D`` names the config never mentions: a typo'd placeholder, probably.
     unused_defines: tuple[str, ...]
     #: Stored names the config no longer mentions; left in place.
@@ -207,7 +235,7 @@ def resolve(
     raw = config_path.read_text()
     referenced = referenced_names(raw)
     stored = {k: v for k, v in vars_mod.load_stored(config_path).items() if k not in forget}
-    deferred = set(deferred_names(raw))
+    deferred = deferred_names(declared_factor_names(raw, config_path))
     names = [n for n in referenced if n not in deferred]
     uses = _uses(raw, set(names))
     out = []
@@ -223,6 +251,7 @@ def resolve(
         raw=raw,
         variables=tuple(out),
         defines=defined,
+        deferred=tuple(deferred),
         unused_defines=tuple(sorted(set(defined) - set(referenced))),
         unreferenced_stored=tuple(sorted(set(stored) - set(referenced))),
         store_file=vars_mod.store_path(config_path),
@@ -255,18 +284,17 @@ def apply(plan: Plan, values: dict[str, str]) -> tuple[Config, dict[str, str], d
             + "\nsupply "
             + " ".join(f"-D{v.name}=..." for v in missing)
         )
-    raw_cfg = tomllib.loads(substitute(plan.raw, variables, plan.config_path))
+    raw_cfg = tomllib.loads(substitute(plan.raw, variables, list(plan.deferred), plan.config_path))
     cfg = validate(raw_cfg, plan.config_path)
 
-    # The factor scan in `_declared_factor_names` is line-based; a factor it
-    # misses (dotted key, inline table) would be treated as a config variable,
-    # and its value would replace every level.  Refuse rather than run that.
+    # A -D value for a factor would replace every level: `substitute` lets
+    # `variables` win over the deferred names.  Refuse rather than run that.
     shadowed = sorted(set(variables) & set(cfg.factors))
     if shadowed:
         raise ScutError(
             f"{shadowed} are [factors] in {plan.config_path} but were also given a value "
             f"({', '.join(sources[n] for n in shadowed)}) — that would replace every "
-            f"level; declare factors as plain `name = [...]` lines under [factors]"
+            f"level; drop the -D, or rename the factor"
         )
     return cfg, variables, sources
 
@@ -388,9 +416,8 @@ def validate(cfg: dict[str, Any], config_path: Path | str) -> Config:
                 f'`parser = "..."`; scut runs the wrapper itself.'
             )
 
-    for fname, levels in cfg.get("factors", {}).items():
-        if not isinstance(levels, list) or not levels:
-            raise ScutError(f"[factors].{fname} must be a non-empty list of levels")
+    factors = {name: factor_spec(name, raw) for name, raw in cfg.get("factors", {}).items()}
+    _check_table_references(factors, cfg["program"])
 
     return Config(
         experiment_root=cfg["experiment_root"],
@@ -398,11 +425,123 @@ def validate(cfg: dict[str, Any], config_path: Path | str) -> Config:
         programs={name: program_spec(pcfg) for name, pcfg in cfg["program"].items()},
         slurm=cfg["slurm"],
         resource_limits=cfg["resource_limits"],
-        factors=cfg.get("factors", {}),
+        factors=factors,
         dependencies={
             name: dependency_spec(name, dcfg) for name, dcfg in cfg.get("dependency", {}).items()
         },
     )
+
+
+def factor_spec(fname: str, raw: object) -> Factor:
+    """One entry of ``[factors]``, checked.  TOML gives one of two shapes::
+
+    [factors]
+    seed = [1, 2]               # an array: a ListFactor
+
+    [factors.lifting]           # a table: a TableFactor
+    base = []
+    lift = ["-n", "5"]
+    """
+    match raw:
+        case list() if raw:
+            return list_factor(fname, raw)
+        case dict():
+            return table_factor(fname, raw)
+        case _:
+            raise ScutError(
+                f"[factors].{fname} must be a non-empty list of levels, "
+                f"or a [factors.{fname}] table of named levels"
+            )
+
+
+def list_factor(fname: str, levels: list[object]) -> ListFactor:
+    """``name = [...]``: each level goes into a run dir name, via ``str()``,
+    so it must be a plain value; an array or a table there would name a dir
+    after its Python ``repr``, and a date would not survive ``tasks.json``."""
+    values: list[FactorValue] = []
+    for level in levels:
+        if not isinstance(level, str | int | float | bool):
+            raise ScutError(
+                f"[factors].{fname} level {level!r} must be a string, number or "
+                f"boolean; for a level of several tokens, use a [factors.{fname}] table"
+            )
+        values.append(level)
+    return ListFactor(levels=values)
+
+
+#: A level name becomes a path component of every run dir of its arm.
+LEVEL_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*")
+
+
+def table_factor(fname: str, table: dict[str, object]) -> TableFactor:
+    """``[factors.<name>]``: level name -> the tokens it contributes.
+
+    The name is the level's identity (see `TableFactor`), so it must be safe
+    as a path component; a name starting with ``-`` or ``.`` would read as a
+    flag or hide the dir.
+    """
+    where = f"[factors.{fname}]"
+    if not table:
+        raise ScutError(f"{where} must name at least one level")
+    tokens: dict[str, Tokens] = {}
+    for level, value in table.items():
+        if not LEVEL_NAME.fullmatch(level):
+            raise ScutError(
+                f"{where} level {level!r} is not usable as a run dir name: use letters, "
+                f"digits, `_`, `.` and `-`, not starting with `-` or `.`"
+            )
+        if not (isinstance(value, list) and all(isinstance(t, str) for t in value)):
+            raise ScutError(
+                f"{where}.{level} must be a list of command tokens (strings), possibly empty"
+            )
+        tokens[level] = list(value)
+    return TableFactor(tokens=tokens)
+
+
+def _check_table_references(factors: dict[str, Factor], programs: dict[str, Any]) -> None:
+    """A table factor's level is spliced in as whole tokens, so it may only
+    stand alone in a token; and its own tokens are final.
+
+    Inside a larger token (``"--x=${lifting}"``) there is no single right way
+    to join several tokens into one, and `string.Template` would otherwise
+    substitute the level's *name* there without a word.  A level that refers to
+    a factor or a per-task placeholder is refused to keep one level of
+    indirection: allowing it later is additive, forbidding it later would not be.
+    """
+    per_task = set(factors) | set(TASK_PLACEHOLDERS)
+    tables = {n: f for n, f in factors.items() if isinstance(f, TableFactor)}
+    for fname, table in tables.items():
+        for level, tokens in table.tokens.items():
+            for tok in tokens:
+                used = sorted(set(_placeholders(tok)) & per_task)
+                if used:
+                    raise ScutError(
+                        f"[factors.{fname}].{level} token {tok!r} refers to ${{{used[0]}}}; "
+                        f"a level's tokens are fixed when the config is read, and may "
+                        f"only use -D variables"
+                    )
+    for pname, pcfg in programs.items():
+        tokens = pcfg.get("command") or [pcfg.get("binary"), *pcfg.get("arguments", [])]
+        for tok in tokens:
+            if not isinstance(tok, str):
+                continue
+            for fname in _placeholders(tok):
+                alone = f"${{{fname}}}"
+                if fname in tables and tok not in (alone, f"${fname}"):
+                    raise ScutError(
+                        f"[program.{pname}] token {tok!r} uses the table factor "
+                        f"{alone} inside a larger token; its levels are lists of "
+                        f"tokens, so it must be a token of its own: {alone!r}"
+                    )
+
+
+def _placeholders(token: str) -> list[str]:
+    """The ``${name}``/``$name`` in `token` (not ``$$``-escaped ones)."""
+    return [
+        m.group("named") or m.group("braced")
+        for m in string.Template.pattern.finditer(token)
+        if m.group("named") or m.group("braced")
+    ]
 
 
 DEPENDENCY_KEYS = ("git", "file", "command", "expect")

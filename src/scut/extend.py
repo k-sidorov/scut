@@ -29,7 +29,7 @@ from typing import Any
 
 from . import clock, dependencies
 from .config import Refusal
-from .model import Config, ExtensionRecord, Task, TasksFile
+from .model import Config, ExtensionRecord, FactorValue, Task, TasksFile, Tokens
 from .submit.common import persist, task_lock
 from .tasks import build_tasks
 
@@ -67,7 +67,8 @@ class Extension:
 
     added: list[Task]  # in rebuild order, so still instance-major
     new_arms: int  # how many of `added` are arms of old inputs
-    factors: dict[str, list[Any]]
+    factors: dict[str, list[FactorValue]]
+    level_tokens: dict[str, dict[str, Tokens]]
     variants_per_instance: int
 
 
@@ -131,7 +132,8 @@ def plan_extension(
     return Extension(
         added=added,
         new_arms=len(new_arms),
-        factors=cfg.factors,
+        factors=cfg.levels(),
+        level_tokens=cfg.level_tokens(),
         variants_per_instance=per_instance,
     )
 
@@ -181,6 +183,10 @@ def extend(
 
         data["tasks"].extend(ext.added)
         data["factors"] = ext.factors
+        # As at build: a level added with --allow-new-arms must not run while
+        # the campaign has no record of what its name meant.
+        if ext.level_tokens:
+            data["level_tokens"] = ext.level_tokens
         data["variants_per_instance"] = ext.variants_per_instance
         record: ExtensionRecord = {
             "at": clock.iso(clock.now()),

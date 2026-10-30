@@ -14,7 +14,9 @@ already cost somebody a result.  They are enforced, not documented-and-hoped:
 2. **The rightmost factor varies fastest** (``itertools.product`` semantics),
    so the factor whose levels you want *adjacent in the array* goes last.
    Adjacency is what makes a paired comparison a comparison of neighbours
-   rather than of two separately-scheduled populations.
+   rather than of two separately-scheduled populations.  A table factor
+   (named levels, each a list of tokens) combines like a list factor: its
+   level names are its levels, and only the command splices in their tokens.
 
 3. **Run names are unique by construction**, derived from the input path
    relative to the fixed prefix of its glob.  Naming by stem collapsed
@@ -39,7 +41,7 @@ from typing import Any
 from loguru import logger
 
 from .config import Refusal, ScutError
-from .model import Config, Task, TasksFile, WrapperInvocation
+from .model import Config, Factor, FactorValue, TableFactor, Task, TasksFile, WrapperInvocation
 
 WILDCARD = "*?["
 
@@ -86,7 +88,9 @@ def expand_input_args(raw_args: list[str]) -> Iterator[tuple[str, str, Path]]:
         yield kind, f, run_name(pattern, f)
 
 
-def factor_combinations(factors: dict[str, list[Any]]) -> list[dict[str, Any]]:
+def factor_combinations(
+    factors: dict[str, list[FactorValue]],
+) -> list[dict[str, FactorValue]]:
     """Cartesian product, rightmost factor fastest.  No factors -> one empty combo."""
     if not factors:
         return [{}]
@@ -103,9 +107,18 @@ def variant_slug(combo: dict[str, Any]) -> str:
     return "+".join(f"{k}={v}" for k, v in combo.items())
 
 
-def _resolve(tokens: list[str], values: dict[str, Any]) -> list[str]:
-    out = []
+def _resolve(tokens: list[str], values: dict[str, Any], factors: dict[str, Factor]) -> list[str]:
+    """`tokens` for one task: a token that is exactly ``${f}`` for a table
+    factor `f` becomes that level's tokens (maybe none); every other token is
+    substituted in place.  `config.validate` has refused a table factor inside
+    a larger token, and a level's tokens are final, so they are not substituted."""
+    tables = {n: f for n, f in factors.items() if isinstance(f, TableFactor)}
+    out: list[str] = []
     for tok in tokens:
+        spliced = next((n for n in tables if tok in (f"${{{n}}}", f"${n}")), None)
+        if spliced is not None:
+            out.extend(tables[spliced].tokens[values[spliced]])
+            continue
         try:
             out.append(string.Template(tok).substitute(**values))
         except KeyError as e:
@@ -123,7 +136,7 @@ def build_tasks(cfg: Config, experiments_folder: Path) -> tuple[list[Task], int]
     tasks; ``submit`` keeps array chunks a multiple of it so an input's arms are
     never split across two job arrays.
     """
-    combos = factor_combinations(cfg.factors)
+    combos = factor_combinations(cfg.levels())
     programs = list(cfg.programs.items())
 
     # Globbing sits outside the variant loop: each pattern is expanded once
@@ -151,7 +164,7 @@ def build_tasks(cfg: Config, experiments_folder: Path) -> tuple[list[Task], int]
                     claimed_by[task_id] = fpath
 
                     values = {**combo, "input": fpath, "kind": kind, "name": str(name)}
-                    command = _resolve(spec.command, values)
+                    command = _resolve(spec.command, values, cfg.factors)
                     # An explicit ${input} wins; otherwise the input's kind and
                     # path are appended, which is the contract every existing
                     # experiment program was written against.
