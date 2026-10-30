@@ -11,7 +11,7 @@ import json
 from pathlib import Path
 
 from test_schedule import build_sleeper
-from textual.widgets import DataTable, Static, TextArea
+from textual.widgets import DataTable, Static
 
 from scut.submit import local
 from scut.tui.app import DetailsScreen, ViewApp
@@ -69,8 +69,12 @@ def test_run_mode_filter_and_details(tmp_path):
         assert rows(app) == ["sleep/arm=y/cases/b"]
         screen = app.screen
         assert isinstance(screen, DetailsScreen)
-        body = screen.query_one(TextArea).text
-        assert "exit_code" in body
-        assert "stderr" in body
+        titles = [str(w.border_title) for w in screen.query(Static) if w.border_title]
+        assert titles[:3] == ["command", "outcome.json", "stderr · last 3 lines"]
+        assert screen.shown.outcome is not None
+        assert screen.shown.outcome[0].value == "1"
+        # `c` copied the command, as one line a shell can run.
+        assert "sleeper.py --seconds 0.1 --arm y" in app.clipboard
+        assert "\\" not in app.clipboard
 
-    run_app(tasks_path, ["f", "enter"], check_failed)
+    run_app(tasks_path, ["f", "enter", "c"], check_failed)

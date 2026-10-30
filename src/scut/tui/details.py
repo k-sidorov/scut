@@ -1,5 +1,9 @@
 """What the viewer shows that is not a widget: filtering tasks, and one task in full.
 
+One task in full is a `TaskDetails`: its facts, factors, outcome and events
+already parsed and formatted as strings, so that the screen only chooses how
+to draw them (and a test can check them without drawing anything).
+
 Plain functions over a `Snapshot` and ``tasks.json``, so they are tested
 without a terminal; `scut.tui.app` only lays out what they return.
 """
@@ -8,8 +12,10 @@ from __future__ import annotations
 
 import fnmatch
 import json
+import signal
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from scut.model import Task, TasksFile
@@ -106,63 +112,178 @@ def log_files(task: Task, tasks_path: Path) -> list[Path]:
     return found
 
 
-def details(task: Task, view: TaskView, data: TasksFile, tasks_path: Path) -> list[str]:
-    """Everything about one task, as lines: where, what ran, how it ended, its logs."""
+@dataclass(frozen=True, slots=True)
+class Fact:
+    """One labelled value in the details screen."""
+
+    label: str
+    value: str
+    #: Drawn as a problem: a non-zero exit, a missing product.
+    bad: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class FactorLevel:
+    """One factor of a task, and the level it runs at."""
+
+    name: str
+    level: str
+    #: A table factor's tokens for this level (``[factors.<name>]``); empty otherwise.
+    tokens: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class LogTail:
+    #: ``stderr`` or ``stdout``.
+    name: str
+    lines: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class Event:
+    """One line of the events file, as the screen shows it."""
+
+    type: str
+    #: The event's ``log_time``, if it has one.
+    at: datetime | None
+    #: Everything else, ``key=value``.
+    fields: tuple[Fact, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class TaskDetails:
+    """Everything about one task: where, what ran, how it ended, its logs."""
+
+    id: str
+    view: TaskView
+    #: Where it ran and what it read, in the order the screen lists them.
+    facts: tuple[Fact, ...]
+    factors: tuple[FactorLevel, ...]
+    argv: tuple[str, ...]
+    #: ``outcome.json`` as facts; None until the run has ended.
+    outcome: tuple[Fact, ...] | None
+    logs: tuple[LogTail, ...]
+    #: submitit's logs, listed when the run dir has no stdout/stderr of its own.
+    slurm_logs: tuple[Path, ...]
+    events_file: Path | None
+    events: tuple[Event, ...]
+
+
+def details(task: Task, view: TaskView, data: TasksFile, tasks_path: Path) -> TaskDetails:
+    """One task in full, for `scut.tui.app.DetailsScreen` to lay out."""
     run_dir = Path(task["run_dir"])
-    lines = [
-        task["id"],
-        "",
-        f"state      {view.state}" + (f"  ({view.detail})" if view.detail else ""),
-    ]
+    facts = []
     if view.node or view.elapsed:
-        lines.append(f"node       {view.node or '?'}   elapsed {view.elapsed or '?'}")
+        facts += [Fact("node", view.node or "?"), Fact("elapsed", view.elapsed or "?")]
     if view.job_id:
-        lines.append(f"slurm job  {view.job_id}")
-    lines += [
-        f"run dir    {run_dir}",
-        f"input      {task['kind']} {task['file']}",
+        facts.append(Fact("slurm job", view.job_id))
+    facts += [
+        Fact("run dir", str(run_dir)),
+        Fact("input", f"{task['kind']} {task['file']}"),
+        Fact("parser", task.get("parser") or "(none)"),
     ]
-    if task.get("factors"):
-        lines.append(f"factors    {task['factors']}")
-    lines.append(f"parser     {task.get('parser') or '(none)'}")
     if products := task.get("products"):
-        lines.append(f"products   {', '.join(products)}")
-    lines += ["", "argv", "  " + " ".join(task_argv(task, data))]
+        facts.append(Fact("products", ", ".join(products)))
 
-    return lines + _outcome_lines(run_dir) + _log_lines(task, run_dir, tasks_path)
+    tokens = data.get("level_tokens", {})
+    factors = tuple(
+        FactorLevel(name, str(level), tuple(tokens.get(name, {}).get(str(level), ())))
+        for name, level in task.get("factors", {}).items()
+    )
+    has_own_logs = (run_dir / "stdout").exists() or (run_dir / "stderr").exists()
+    events_file = newest_events(run_dir)
+    return TaskDetails(
+        id=task["id"],
+        view=view,
+        facts=tuple(facts),
+        factors=factors,
+        argv=tuple(task_argv(task, data)),
+        outcome=_outcome(run_dir),
+        logs=tuple(
+            LogTail(name, tuple(got))
+            for name in ("stderr", "stdout")
+            if (got := tail(run_dir / name)) is not None
+        ),
+        slurm_logs=() if has_own_logs else tuple(slurm_logs(tasks_path, task.get("slurm_job_id"))),
+        events_file=events_file,
+        events=_events(events_file) if events_file else (),
+    )
 
 
-def _outcome_lines(run_dir: Path) -> list[str]:
+def _time(epoch: object) -> datetime | None:
+    if not isinstance(epoch, int | float):
+        return None
+    return datetime.fromtimestamp(epoch).astimezone()
+
+
+def duration(seconds: float) -> str:
+    """``0.1 s``, ``42 s``, ``1:02:03``: short, and exact where it is short."""
+    if seconds < 10:  # below this, tenths are worth showing
+        return f"{seconds:.1f} s"
+    if seconds < 60:
+        return f"{seconds:.0f} s"
+    return str(timedelta(seconds=round(seconds)))
+
+
+def _outcome(run_dir: Path) -> tuple[Fact, ...] | None:
+    """``outcome.json`` (written by `scut.wrap`) as facts: times as times, products
+    one per line.  A field this scut does not know is shown as it is."""
     try:
         outcome = json.loads((run_dir / OUTCOME_FILE).read_text())
     except (FileNotFoundError, json.JSONDecodeError):
-        return ["", OUTCOME_FILE, "  (none yet)"]
-    return ["", OUTCOME_FILE] + ["  " + x for x in json.dumps(outcome, indent=2).splitlines()]
+        return None
+    out = []
+    code = outcome.pop("exit_code", None)
+    out.append(Fact("exit code", str(code), bad=code != 0))
+    if (sig := outcome.pop("signal", None)) is not None:
+        try:
+            name = signal.Signals(sig).name
+        except ValueError:
+            name = "?"
+        out.append(Fact("killed by", f"signal {sig} ({name})", bad=True))
+    started, finished = (
+        _time(outcome.pop("started_at", None)),
+        _time(outcome.pop("finished_at", None)),
+    )
+    if started:
+        out.append(Fact("started", f"{started:%Y-%m-%d %H:%M:%S}"))
+    if finished:
+        took = f"  ({duration((finished - started).total_seconds())})" if started else ""
+        out.append(Fact("finished", f"{finished:%Y-%m-%d %H:%M:%S}{took}"))
+    if host := outcome.pop("host", None):
+        out.append(Fact("host", str(host)))
+    if "produced" in outcome:
+        produced = bool(outcome.pop("produced"))
+        out.append(Fact("produced", "yes" if produced else "no", bad=not produced))
+    for name, found in (outcome.pop("products", None) or {}).items():
+        if found is None:
+            out.append(Fact(f"  {name}", "missing", bad=True))
+        else:
+            size = found.get("size")
+            out.append(Fact(f"  {name}", f"{size} bytes", bad=not size))
+    out += [Fact(k, json.dumps(v)) for k, v in outcome.items()]
+    return tuple(out)
 
 
-def _log_lines(task: Task, run_dir: Path, tasks_path: Path) -> list[str]:
-    """The tails of stderr/stdout, or where submitit's logs are; the last events."""
-    lines: list[str] = []
-    for name in ("stderr", "stdout"):
-        got = tail(run_dir / name)
-        if got is not None:
-            lines += ["", f"{name} (last {len(got)} lines)"] + ["  " + x for x in got]
-    if not (run_dir / "stdout").exists() and not (run_dir / "stderr").exists():
-        logs = slurm_logs(tasks_path, task.get("slurm_job_id"))
-        lines += ["", "no stdout/stderr in the run dir (no --redir, or not started)"]
-        lines += [f"  submitit log: {p}" for p in logs]
-
-    if ev := newest_events(run_dir):
-        got = tail(ev, 15) or []
-        shown = []
-        for raw in got:
-            try:
-                event = json.loads(raw)
-            except json.JSONDecodeError:
-                continue
-            kind = str(event.get("type") or "?")
-            # _ts is the wrapper's own stamp on every event: noise at this width.
-            rest = {k: v for k, v in event.items() if k not in ("type", "_ts")}
-            shown.append(f"  {kind:<14s} {json.dumps(rest)[:160]}")
-        lines += ["", f"events ({ev.name}, last {len(shown)})", *shown]
-    return lines
+def _events(path: Path) -> tuple[Event, ...]:
+    out = []
+    for raw in tail(path, 15) or []:
+        try:
+            event = json.loads(raw)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(event, dict):
+            continue
+        out.append(
+            Event(
+                type=str(event.pop("type", None) or "?"),
+                at=_time(event.pop("log_time", None)),
+                # _ts is the wrapper's own stamp on every event: noise here.
+                fields=tuple(
+                    Fact(k, v if isinstance(v, str) else json.dumps(v))
+                    for k, v in event.items()
+                    if k != "_ts"
+                ),
+            )
+        )
+    return tuple(out)

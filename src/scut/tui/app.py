@@ -29,6 +29,9 @@ from collections import Counter
 from pathlib import Path
 from typing import Any, ClassVar
 
+from rich import box
+from rich.console import Group, RenderableType
+from rich.table import Table
 from rich.text import Text
 from textual import work
 from textual.app import App, ComposeResult
@@ -45,13 +48,13 @@ from textual.widgets import (
     Static,
     TabbedContent,
     TabPane,
-    TextArea,
 )
 
 from scut import __version__, clock, host
 from scut.model import Task
 from scut.snapshot import Poller, Snapshot, TaskView
 from scut.tasks import task_argv
+from scut.wrap import OUTCOME_FILE
 
 from . import details, text
 
@@ -108,23 +111,128 @@ class HelpScreen(ModalScreen[None]):
         yield VerticalScroll(Static(self.body), id="dialog")
 
 
+def _fact_grid(facts: tuple[details.Fact, ...]) -> Table:
+    """Labels on the left, dim; values on the right, red when something is wrong."""
+    grid = Table.grid(padding=(0, 2))
+    grid.add_column(style="dim", no_wrap=True)
+    grid.add_column(overflow="fold")
+    for f in facts:
+        grid.add_row(f.label, Text(f.value, style="bold red" if f.bad else ""))
+    return grid
+
+
+def _factor_table(factors: tuple[details.FactorLevel, ...]) -> Table:
+    tokens = any(f.tokens for f in factors)
+    table = Table(
+        box=box.SIMPLE_HEAD, show_edge=False, padding=(0, 1), header_style="dim", pad_edge=False
+    )
+    table.add_column("factor")
+    table.add_column("level", style="bold")
+    if tokens:
+        table.add_column("tokens", overflow="fold")
+    for f in factors:
+        table.add_row(f.name, f.level, *([shlex.join(f.tokens)] if tokens else []))
+    return table
+
+
+def _command(argv: tuple[str, ...]) -> Text:
+    """The argv as a shell line.  The wrapper is dim and the program starts a
+    continuation line of its own, bold: that part is what differs between tasks,
+    and the backslash keeps the whole pastable into a shell."""
+    if "--" not in argv:  # the legacy schema: the command calls its own wrapper
+        return Text(shlex.join(argv), style="bold")
+    split = argv.index("--") + 1
+    out = Text(shlex.join(argv[:split]) + " \\\n", style="dim")
+    out.append("    " + shlex.join(argv[split:]), style="bold")
+    return out
+
+
+def _events_table(events: tuple[details.Event, ...]) -> Table:
+    table = Table(
+        box=box.SIMPLE_HEAD, show_edge=False, padding=(0, 1), header_style="dim", pad_edge=False
+    )
+    table.add_column("time", style="dim", no_wrap=True)
+    table.add_column("type", style="bold", no_wrap=True)
+    table.add_column("fields", overflow="fold")
+    for e in events:
+        fields = Text()
+        for i, f in enumerate(e.fields):
+            fields.append("  " if i else "")
+            fields.append(f"{f.label}=", style="dim")
+            fields.append(f.value)
+        table.add_row(f"{e.at:%H:%M:%S.%f}"[:-3] if e.at else "", e.type, fields)
+    return table
+
+
 class DetailsScreen(ModalScreen[None]):
-    """One task in full; ``l`` pages its log."""
+    """One task in full, a section per thing it has; ``l`` pages its log."""
 
     BINDINGS: ClassVar[list[BindingType]] = [
         Binding("escape,q", "dismiss", "close"),
         Binding("l", "app.page_log", "log in $PAGER"),
+        Binding("c", "copy_command", "copy command"),
     ]
+    DEFAULT_CSS = """
+    DetailsScreen #details { width: 95%; height: 95%; border: thick $primary;
+                             background: $surface; padding: 0 1; }
+    DetailsScreen .section { height: auto; padding: 0 1;
+                             border: round $primary 50%; border-title-color: $text-muted; }
+    """
 
-    def __init__(self, lines: list[str]) -> None:
+    def __init__(self, task: details.TaskDetails) -> None:
         super().__init__()
-        self.lines = lines
+        self.shown = task
 
     def compose(self) -> ComposeResult:
-        # A read-only editor, not a label: it keeps indentation, and the argv
-        # can be selected and copied out to rerun one task by hand.
-        yield TextArea("\n".join(self.lines), read_only=True, soft_wrap=True, id="details")
+        d = self.shown
+        with VerticalScroll(id="details"):
+            yield Static(self._header())
+            yield self._section("command", _command(d.argv))
+            if d.outcome is None:
+                yield self._section(
+                    OUTCOME_FILE, Text("not yet: the run has not ended", style="dim")
+                )
+            else:
+                yield self._section(OUTCOME_FILE, _fact_grid(d.outcome))
+            for log in d.logs:
+                yield self._section(
+                    f"{log.name} · last {len(log.lines)} lines", Text("\n".join(log.lines))
+                )
+            if d.slurm_logs:
+                note = Text(
+                    "no stdout/stderr in the run dir (no --redir, or not started)\n", style="dim"
+                )
+                note.append("\n".join(map(str, d.slurm_logs)))
+                yield self._section("submitit logs", note)
+            if d.events_file:
+                yield self._section(
+                    f"events · {d.events_file.name} · last {len(d.events)}", _events_table(d.events)
+                )
         yield Footer()
+
+    def _header(self) -> RenderableType:
+        d, v = self.shown, self.shown.view
+        title = Text(d.id, style="bold")
+        title.append("  ")
+        title.append(f" {v.state} ", style=f"{STATE_STYLES.get(v.state, '')} reverse")
+        if v.detail:
+            title.append(f"  {v.detail}", style="dim")
+        grid = _fact_grid(d.facts)
+        if d.factors:
+            grid.add_row("factors", _factor_table(d.factors))
+        return Group(title, Text(), grid, Text())
+
+    @staticmethod
+    def _section(title: str, body: RenderableType) -> Static:
+        widget = Static(body, classes="section")
+        widget.border_title = title
+        return widget
+
+    def action_copy_command(self) -> None:
+        # OSC 52: works over SSH and in tmux (with set-clipboard on), which is
+        # where a task gets rerun by hand.
+        self.app.copy_to_clipboard(shlex.join(self.shown.argv))
+        self.notify("command copied to the clipboard")
 
 
 class ConfirmScreen(ModalScreen[bool]):
@@ -292,8 +400,6 @@ class ViewApp(App[int]):
     DataTable { height: 1fr; }
     #dialog { width: 90%; height: auto; max-height: 90%; padding: 1 2;
               border: thick $primary; background: $surface; }
-    #details { width: 95%; height: 95%; border: thick $primary; background: $surface;
-               padding: 0 1; }
     #output { height: 20; }
     .buttons { height: auto; margin-top: 1; }
     ModalScreen { align: center middle; }
@@ -501,8 +607,9 @@ class ViewApp(App[int]):
         if got is None:
             return
         task, view = got
-        lines = details.details(task, view, self.poller.data(), self.tasks_path)
-        self.push_screen(DetailsScreen(lines))
+        self.push_screen(
+            DetailsScreen(details.details(task, view, self.poller.data(), self.tasks_path))
+        )
 
     # --- keys ---------------------------------------------------------------
 

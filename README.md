@@ -681,9 +681,10 @@ scut view                    # experiments/latest/tasks.json
   one under the cursor. `/` filters (`arm=run/seed=1`, `set=hard`, `state=failed`, or
   words of the task id), so checking one task per arm takes a few keys.
 - Once it runs: state, node, run time and Slurm's reason per task; `f` cycles through
-  failed, missing, running, queued, ... Enter shows one task in full: its command, its
-  `outcome.json`, the end of its stdout and stderr, and its last events. `l` opens its log
-  in `$PAGER`.
+  failed, missing, running, queued, ... Enter shows one task in full: where it ran, its
+  factor levels, its command, its `outcome.json`, the end of its stdout and stderr, and
+  its last events. There, `c` copies the command (to rerun the task by hand) and `l` opens
+  its log in `$PAGER`.
 - Tabs (`t`): which node ran how many tasks of each arm, and the campaign's local schedules.
 - `s` runs `scut submit` (or, on your own machine, a local run that carries on after you
   quit), and `c` runs `scut collect`, each after showing you the command.

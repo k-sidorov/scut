@@ -393,6 +393,70 @@ def test_unknown_filter_keys_are_reported():
     assert details.parse_query("color=red x").unknown == ("color",)
 
 
+def _details_of(tasks_path: Path, index: int, **changes: Any) -> details.TaskDetails:
+    data = json.loads(tasks_path.read_text())
+    data.update(changes.pop("data", {}))
+    t = data["tasks"][index]
+    t.update(changes)
+    view = snapshot.TaskView(index=index, id=t["id"], arm="", input="", state="failed")
+    return details.details(t, view, data, tasks_path)
+
+
+def test_details_of_a_failed_run(tmp_path):
+    tasks_path = build_sleeper(tmp_path, seconds=0.1)
+    local.run_local(tasks_path, jobs=2)
+    d = _details_of(tasks_path, 3)  # b.json, arm y: the one that fails
+    assert d.factors == (details.FactorLevel("arm", "y"),)
+    assert d.argv[d.argv.index("--") + 1 :][:2] == ("python3", "-u")
+    assert d.outcome is not None
+    assert d.outcome[0] == details.Fact("exit code", "1", bad=True)
+    assert [f.label for f in d.outcome] == ["exit code", "started", "finished", "host", "produced"]
+    assert [log.name for log in d.logs] == ["stderr", "stdout"]
+    start = next(e for e in d.events if e.type == "start")
+    assert start.at is not None
+    assert details.Fact("arm", "y") in start.fields
+    assert all(f.label != "_ts" for e in d.events for f in e.fields)
+
+
+def test_details_before_a_run_and_a_table_factor_s_tokens(tmp_path):
+    tasks_path = build_sleeper(tmp_path)
+    d = _details_of(tasks_path, 1, data={"level_tokens": {"arm": {"y": ["--fast", "-k", "3"]}}})
+    assert d.factors == (details.FactorLevel("arm", "y", ("--fast", "-k", "3")),)
+    assert (d.outcome, d.logs, d.events_file, d.events) == (None, (), None, ())
+
+
+def test_details_turn_an_outcome_into_facts(tmp_path):
+    tasks_path = build_sleeper(tmp_path)
+    run_dir = tmp_path / "run"
+    (run_dir / "events").mkdir(parents=True)
+    outcome = {
+        "exit_code": -15,
+        "signal": 15,
+        "started_at": 1_800_000_000,
+        "finished_at": 1_800_000_075,
+        "host": "n1",
+        "products": {"a.csv": {"size": 10, "sha256": "x"}, "b.csv": None},
+        "produced": False,
+        "added_later": [1],
+    }
+    (run_dir / "outcome.json").write_text(json.dumps(outcome))
+    d = _details_of(tasks_path, 0, run_dir=str(run_dir))
+    assert d.outcome is not None
+    got = {f.label: (f.value, f.bad) for f in d.outcome}
+    assert got["exit code"] == ("-15", True)
+    assert got["killed by"] == ("signal 15 (SIGTERM)", True)
+    assert got["finished"][0].endswith("(0:01:15)")
+    assert got["produced"] == ("no", True)
+    assert got["  a.csv"] == ("10 bytes", False)
+    assert got["  b.csv"] == ("missing", True)
+    assert got["added_later"] == ("[1]", False), "a field this scut does not know is still shown"
+
+
+@pytest.mark.parametrize(("seconds", "shown"), [(0.14, "0.1 s"), (42.4, "42 s"), (3723, "1:02:03")])
+def test_duration(seconds, shown):
+    assert details.duration(seconds) == shown
+
+
 def test_help_imports_neither_the_snapshot_nor_textual():
     """`scut --help` must not get slower for the viewer: both load only when used."""
     code = (
