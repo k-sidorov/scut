@@ -23,6 +23,18 @@ without runs them only through `scut submit --local`; `scut --help` says which t
 machine is. The other is refused, and the `remedy` says what to do. Do not look for a way around it: on a cluster, smoke-test by
 building over a tiny glob and submitting that, never with a local run on the login node.
 
+On a cluster you are a guest on a shared machine whose staff watch how it is used:
+
+- Start nothing that keeps running on the login node: no servers, no `watch`, no
+  `sleep` loops. Check progress with one `scut status --json` when the user asks or a
+  session starts, not on a timer, and do not poll `squeue`.
+- Many small reads and writes on `/home` or `/scratch` slow the machine for everyone.
+  If a program writes a lot of temporary files, point it at node-local `/tmp`.
+- Compute nodes have no network: a program that downloads anything as it starts fails
+  there.
+- If HPC staff ask the user about their jobs, help answer with facts (`scut nodes`,
+  `scut status`, the run dirs). Never change how jobs are submitted to avoid notice.
+
 ## Running here, now or later
 
 ```
@@ -246,18 +258,20 @@ scut records what happened while nobody was watching as alerts, in a per-user st
   `~/.config/scut/alerts.toml`. It is the user's file: read it to know where alerts go, but
   do not create or edit it without asking. Webhook URLs in it are secrets; never print
   them. After the user changes it, `scut alerts test --json` checks every channel.
+- `scut alerts show ID --json` gives one alert in full, with `means`, what its kind means.
+  `scut alerts kinds --json` gives the table below.
 
-| kind                   | severity            | means                                                        |
-| ---------------------- | ------------------- | ------------------------------------------------------------ |
+| kind                   | severity  | means |
+| ---------------------- | --------- | ----- |
 | `campaign.finished`    | `info`, or `warning` if a task failed or was not produced | nothing is `pending` or `submitted` any more |
 | `array.finished`       | `info`, or `warning` if a task failed | every task of one Slurm array has finished; `detail` counts failures per node (`failed_by_host`) |
-| `campaign.halted`      | `error`             | a dependency changed under a running campaign                |
-| `schedule.done`        | `info`              | a timed local run finished cleanly                           |
-| `schedule.failed`      | `error`             | it ran and tasks failed, or it refused to start (see its `detail.error`) |
-| `schedule.interrupted` | `warning`           | cut off by `--until` or a signal; its tasks are `pending` again |
-| `schedule.halted`      | `error`             | stopped by a dependency change                               |
-| `schedule.missed`      | `warning`           | it started too late and was skipped, or the timer never fired |
-| `schedule.lost`        | `error`             | it started and never recorded an end (reboot, OOM)           |
+| `campaign.halted`      | `error`   | a dependency changed under a running campaign |
+| `schedule.done`        | `info`    | a timed local run finished cleanly |
+| `schedule.failed`      | `error`   | a timed local run ran and tasks failed, or it refused to start (see its `detail.error`) |
+| `schedule.interrupted` | `warning` | a timed local run was cut off by `--until` or a signal; its tasks are `pending` again |
+| `schedule.halted`      | `error`   | a timed local run was stopped by a dependency change |
+| `schedule.missed`      | `warning` | a timed local run started too late and was skipped, or its timer never fired |
+| `schedule.lost`        | `error`   | a timed local run started and never recorded an end (reboot, OOM) |
 
 ## Where things are
 

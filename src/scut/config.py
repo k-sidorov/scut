@@ -40,6 +40,7 @@ import re
 import string
 import tomllib
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -170,6 +171,20 @@ class CannotAsk(Exception):  # noqa: N818 -- names the outcome, read as `except 
 AskFn = Callable[[list[str], dict[str, tuple[str, str]], dict[str, str]], dict[str, str]]
 
 
+@dataclass(frozen=True, slots=True)
+class Loaded:
+    """A config file read, with the variables substituted into it."""
+
+    config: Config
+    #: Each variable's value, as substituted.
+    variables: dict[str, str]
+    #: Where each value came from: ``define``, ``stored`` or ``prompt``.
+    sources: dict[str, str]
+    #: The values `ask` supplied this time, for the caller to store unless the
+    #: build fails with an error; see `scut.variables`.
+    prompted: dict[str, str]
+
+
 def load(
     config_path: Path,
     defines: list[str],
@@ -177,10 +192,8 @@ def load(
     ask: AskFn | None = None,
     forget: tuple[str, ...] = (),
     reprompt: bool = False,
-) -> tuple[Config, dict[str, str], dict[str, str], dict[str, str]]:
-    """-> (the validated config, the variables that produced it, where each came from,
-    the values `ask` supplied this time -- for the caller to store unless the
-    build fails with an error; see `scut.variables`).
+) -> Loaded:
+    """Read `config_path`, substitute its variables, and validate it.
 
     Each variable is resolved ``-D`` -> stored -> `ask` -> error; see
     `scut.variables`.  `ask(names, context, defaults)` gets the missing names in
@@ -260,7 +273,7 @@ def load(
             f"({', '.join(sources[n] for n in shadowed)}) — that would replace every "
             f"level; drop the -D, or rename the factor"
         )
-    return cfg, variables, sources, prompted
+    return Loaded(config=cfg, variables=variables, sources=sources, prompted=prompted)
 
 
 REQUIRED_SECTIONS = ("experiment_root", "input", "program", "slurm", "resource_limits")

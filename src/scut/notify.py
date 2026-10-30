@@ -44,27 +44,19 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Iterator
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from email.header import Header
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from loguru import logger
 
 from . import clock
+from .alerts import Alert, DeliveryFailure, Severity
 from .config import ScutError
-from .model import (
-    Alert,
-    AlertsConfig,
-    AlertSeverity,
-    CommandChannel,
-    DesktopChannel,
-    MailChannel,
-    WebhookChannel,
-)
 
-DEFAULT_SEVERITY: AlertSeverity = "warning"
-SEVERITY_RANK = {"info": 0, "warning": 1, "error": 2}
+DEFAULT_SEVERITY = Severity.WARNING
 WEBHOOK_FORMATS = ("ntfy", "json", "text")
 WEBHOOK_TIMEOUT = 5  # seconds
 COMMAND_TIMEOUT = 10  # seconds, also for `mail` and `notify-send`
@@ -73,6 +65,56 @@ COMMAND_TIMEOUT = 10  # seconds, also for `mail` and `notify-send`
 SLURM_MAIL_TYPES = {"failures": "FAIL", "all": "END,FAIL"}
 RETRY_EVERY = timedelta(minutes=5)
 GIVE_UP_AFTER = timedelta(hours=24)
+
+WebhookFormat = Literal["ntfy", "json", "text"]
+
+
+@dataclass(frozen=True, slots=True)
+class DesktopChannel:
+    """``[desktop]`` in ``alerts.toml``: ``notify-send``."""
+
+    min_severity: Severity
+
+
+@dataclass(frozen=True, slots=True)
+class MailChannel:
+    """``[mail]``: the ``mail`` command (``/bin/mail``), which works on a cluster's nodes."""
+
+    to: str
+    min_severity: Severity
+
+
+@dataclass(frozen=True, slots=True)
+class WebhookChannel:
+    """One ``[[webhook]]``: an HTTP POST."""
+
+    url: str
+    format: WebhookFormat
+    min_severity: Severity
+
+
+@dataclass(frozen=True, slots=True)
+class CommandChannel:
+    """One ``[[command]]``: any program, given the alert as JSON on stdin."""
+
+    argv: list[str]
+    min_severity: Severity
+
+
+SlurmMailMode = Literal["failures", "all"]
+
+
+@dataclass(frozen=True, slots=True)
+class AlertsConfig:
+    """``~/.config/scut/alerts.toml``, validated (see `notify.load`)."""
+
+    desktop: DesktopChannel | None
+    mail: MailChannel | None
+    webhooks: tuple[WebhookChannel, ...]
+    commands: tuple[CommandChannel, ...]
+    #: ``[slurm] mail``: Slurm's own job mail on the work arrays, or None for none.
+    slurm_mail: SlurmMailMode | None = None
+
 
 Channel = DesktopChannel | MailChannel | WebhookChannel | CommandChannel
 
@@ -179,14 +221,13 @@ def _string(table: dict[str, Any], key: str, path: Path, where: str) -> str:
     return value
 
 
-def _severity(table: dict[str, Any], path: Path, where: str) -> AlertSeverity:
-    value = table.get("min_severity", DEFAULT_SEVERITY)
-    if value not in SEVERITY_RANK:
+def _severity(table: dict[str, Any], path: Path, where: str) -> Severity:
+    value = table.get("min_severity", DEFAULT_SEVERITY.label)
+    if value not in [s.label for s in Severity]:
         raise ScutError(
             f"{path}: [{where}] min_severity {value!r} is not one of info, warning, error"
         )
-    severity: AlertSeverity = value
-    return severity
+    return Severity.from_label(value)
 
 
 def channels(cfg: AlertsConfig) -> Iterator[tuple[str, Channel]]:
@@ -208,17 +249,17 @@ def channels(cfg: AlertsConfig) -> Iterator[tuple[str, Channel]]:
 
 def body(alert: Alert) -> str:
     """A few plain lines: what, where, and how to look and to clear it."""
-    lines = [f"{alert['severity']}: {alert['kind']}, noticed {alert['at']} on {alert['host']}"]
-    if "campaign" in alert:
-        lines.append(f"campaign: {alert['campaign']['tasks_path']}")
-    for key, value in alert["detail"].items():
+    lines = [f"{alert.severity.label}: {alert.kind}, noticed {alert.at} on {alert.host}"]
+    if alert.campaign:
+        lines.append(f"campaign: {alert.campaign.tasks_path}")
+    for key, value in alert.detail.items():
         if isinstance(value, dict):
             lines.append(f"{key}: " + ", ".join(f"{k}={v}" for k, v in value.items()))
         elif isinstance(value, list):
             lines += [f"{key}:", *(f"  {v}" for v in value)]
         else:
             lines.append(f"{key}: {value}")
-    lines.append(f"scut alerts ack {alert['id'][:12]}")
+    lines.append(f"scut alerts ack {alert.id[:12]}")
     return "\n".join(lines)
 
 
@@ -263,9 +304,9 @@ def _desktop(alert: Alert) -> None:
     # environment, which has the bus address in a desktop session.
     if not os.environ.get("DBUS_SESSION_BUS_ADDRESS"):
         raise DeliveryError("desktop: no session bus here (DBUS_SESSION_BUS_ADDRESS unset)")
-    urgency = {"info": "low", "warning": "normal", "error": "critical"}[alert["severity"]]
+    urgency = {"info": "low", "warning": "normal", "error": "critical"}[alert.severity.label]
     _run(
-        ["notify-send", "--app-name=scut", f"--urgency={urgency}", alert["subject"], body(alert)],
+        ["notify-send", "--app-name=scut", f"--urgency={urgency}", alert.subject, body(alert)],
         "desktop",
     )
 
@@ -274,11 +315,11 @@ def _mail(channel: MailChannel, alert: Alert) -> None:
     mailer = shutil.which("mail")
     if mailer is None:
         raise DeliveryError("mail: no `mail` command on this machine")
-    _run([mailer, "-s", alert["subject"], channel.to], "mail", body(alert) + "\n")
+    _run([mailer, "-s", alert.subject, channel.to], "mail", body(alert) + "\n")
 
 
 def _command(channel: CommandChannel, alert: Alert) -> None:
-    _run(channel.argv, f"command {channel.argv[0]}", json.dumps(alert))
+    _run(channel.argv, f"command {channel.argv[0]}", json.dumps(alert.to_json()))
 
 
 def _webhook(channel: WebhookChannel, alert: Alert) -> None:
@@ -286,19 +327,19 @@ def _webhook(channel: WebhookChannel, alert: Alert) -> None:
     if channel.format == "ntfy":
         data = body(alert).encode()
         # Header values are latin-1 on the wire; ntfy decodes RFC 2047 for the rest.
-        title = alert["subject"]
+        title = alert.subject
         headers["Title"] = title if title.isascii() else Header(title, "utf-8").encode()
         headers["Priority"] = {"info": "default", "warning": "high", "error": "urgent"}[
-            alert["severity"]
+            alert.severity.label
         ]
         headers["Tags"] = {"info": "white_check_mark", "warning": "warning", "error": "x"}[
-            alert["severity"]
+            alert.severity.label
         ]
     elif channel.format == "text":
-        data = json.dumps({"text": f"{alert['subject']}\n{body(alert)}"}).encode()
+        data = json.dumps({"text": f"{alert.subject}\n{body(alert)}"}).encode()
         headers["Content-Type"] = "application/json"
     else:
-        data = json.dumps(alert).encode()
+        data = json.dumps(alert.to_json()).encode()
         headers["Content-Type"] = "application/json"
     # The scheme is checked to be http(s) when the config is read, not file: or ftp:.
     request = urllib.request.Request(  # noqa: S310 -- see above
@@ -323,9 +364,10 @@ def _webhook(channel: WebhookChannel, alert: Alert) -> None:
 
 def deliver(
     alert: Alert, cfg: AlertsConfig, *, current: datetime | None = None, retrying: bool = False
-) -> bool:
-    """Push `alert` to every channel it is due on.  -> whether its record changed.
+) -> Alert | None:
+    """Push `alert` to every channel it is due on.
 
+    -> the alert with its delivery record updated, or None if nothing was tried.
     Due: its severity is at least the channel's `min_severity`, it has not
     reached the channel yet, and the channel was not given up on.  With
     `retrying`, a channel that failed is tried again only `RETRY_EVERY` after
@@ -333,54 +375,52 @@ def deliver(
     """
     current = current or clock.now()
     changed = False
-    delivered = alert.setdefault("delivered", {})
-    failures = alert.setdefault("failed_deliveries", {})
+    delivered = dict(alert.delivered)
+    failures = dict(alert.failed_deliveries)
     for name, channel in channels(cfg):
-        if SEVERITY_RANK[alert["severity"]] < SEVERITY_RANK[channel.min_severity]:
+        if alert.severity < channel.min_severity:
             continue
         if name in delivered:
             continue
         failed = failures.get(name)
-        if failed and failed["gave_up"]:
+        if failed and failed.gave_up:
             continue
-        if retrying and failed and current - datetime.fromisoformat(failed["last"]) < RETRY_EVERY:
+        if retrying and failed and current - datetime.fromisoformat(failed.last) < RETRY_EVERY:
             continue
         changed = True
         stamp = clock.iso(current)
         try:
             send(channel, alert)
         except DeliveryError as e:
-            logger.warning(f"could not push alert {alert['id'][:12]}: {e}")
-            failures[name] = {
-                "first": failed["first"] if failed else stamp,
-                "last": stamp,
-                "error": str(e),
-                "gave_up": False,
-            }
+            logger.warning(f"could not push alert {alert.id[:12]}: {e}")
+            failures[name] = DeliveryFailure(
+                first=failed.first if failed else stamp, last=stamp, error=str(e)
+            )
             continue
         delivered[name] = stamp
         failures.pop(name, None)
-    if not failures:
-        del alert["failed_deliveries"]
-    if not delivered:
-        del alert["delivered"]
-    return changed
+    if not changed:
+        return None
+    return replace(alert, delivered=delivered, failed_deliveries=failures)
 
 
-def give_up_if_due(alert: Alert, current: datetime) -> bool:
-    """Stop retrying an alert older than `GIVE_UP_AFTER`.  -> whether its record changed."""
-    if current - datetime.fromisoformat(alert["at"]) < GIVE_UP_AFTER:
-        return False
-    changed = False
-    for name, failed in alert.get("failed_deliveries", {}).items():
-        if not failed["gave_up"]:
-            failed["gave_up"] = True
-            changed = True
+def give_up_if_due(alert: Alert, current: datetime) -> Alert | None:
+    """Stop retrying an alert older than `GIVE_UP_AFTER`.
+
+    -> the alert with its failures marked as given up, or None if none changed."""
+    if current - datetime.fromisoformat(alert.at) < GIVE_UP_AFTER:
+        return None
+    failures = dict(alert.failed_deliveries)
+    for name, failed in alert.failed_deliveries.items():
+        if not failed.gave_up:
+            failures[name] = replace(failed, gave_up=True)
             logger.warning(
-                f"gave up pushing alert {alert['id'][:12]} to {name} after "
-                f"{GIVE_UP_AFTER}: {failed['error']}"
+                f"gave up pushing alert {alert.id[:12]} to {name} after "
+                f"{GIVE_UP_AFTER}: {failed.error}"
             )
-    return changed
+    if failures == alert.failed_deliveries:
+        return None
+    return replace(alert, failed_deliveries=failures)
 
 
 def try_all(cfg: AlertsConfig) -> dict[str, str]:
@@ -390,16 +430,17 @@ def try_all(cfg: AlertsConfig) -> dict[str, str]:
     that goes wrong, and an alert you were waiting for is the wrong way to
     find out.  Nothing is recorded in the store.  -> channel -> "ok" or why not.
     """
-    alert: Alert = {
-        "id": "0" * 64,
-        "key": "test",
-        "kind": "test",
-        "severity": "info",
-        "at": clock.iso(clock.now()),
-        "host": os.uname().nodename,
-        "subject": "scut: a test alert (scut alerts test)",
-        "detail": {"note": "if you can read this, this channel works"},
-    }
+    # "test" is not in the catalogue, so the subject is the one given here.
+    alert = Alert(
+        id="0" * 64,
+        key="test",
+        kind="test",
+        severity=Severity.INFO,
+        at=clock.iso(clock.now()),
+        host=os.uname().nodename,
+        detail={"note": "if you can read this, this channel works"},
+        unknown={"subject": "scut: a test alert (scut alerts test)"},
+    )
     out = {}
     for name, channel in channels(cfg):
         try:

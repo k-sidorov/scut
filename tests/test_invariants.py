@@ -197,7 +197,12 @@ def test_duplicate_ids_abort(tmp_path, monkeypatch):
     monkeypatch.setattr(
         tasks_mod,
         "expand_input_args",
-        lambda args: iter([("std", "f.dzn", Path("dup")), ("std", "g.dzn", Path("dup"))]),
+        lambda args: iter(
+            [
+                tasks_mod.InputFile("std", "f.dzn", Path("dup")),
+                tasks_mod.InputFile("std", "g.dzn", Path("dup")),
+            ]
+        ),
     )
     with pytest.raises(config.ScutError):
         tasks_mod.build_tasks(config.validate(cfg, "sweep.toml"), tmp_path / "experiments")
