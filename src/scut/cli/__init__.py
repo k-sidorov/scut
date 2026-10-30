@@ -174,7 +174,9 @@ def _build(
                 **({"dependencies": deps} if deps else {}),
                 "slurm": cfg.slurm,
                 "resource_limits": cfg.resource_limits,
-                "factors": cfg.factors,
+                "factors": cfg.levels(),
+                # What each level name of a table factor meant; only when there is one.
+                **({"level_tokens": cfg.level_tokens()} if cfg.level_tokens() else {}),
                 # Size of one input's block of adjacent tasks.  `submit` keeps array
                 # chunks a multiple of this so an input's arms are never split across
                 # two job arrays -- which would reintroduce the confound the ordering

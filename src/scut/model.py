@@ -15,9 +15,16 @@ Two kinds, deliberately different:
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Literal, NotRequired, TypedDict
+from typing import Literal, NotRequired, TypedDict
 
 TaskStatus = Literal["pending", "submitted", "done", "failed"]
+
+#: One level of a list factor (``seed = [1, 2]``), as TOML typed it.  It is
+#: substituted inside a token as ``str(level)`` and recorded as is.
+FactorValue = str | int | float | bool
+
+#: The command tokens one level of a table factor stands for, possibly none.
+Tokens = list[str]
 
 
 class Task(TypedDict):
@@ -25,7 +32,7 @@ class Task(TypedDict):
 
     id: str
     program: str
-    factors: dict[str, Any]
+    factors: dict[str, FactorValue]
     command: list[str]
     parser: str | None
     kind: str
@@ -168,7 +175,11 @@ class TasksFile(TypedDict):
     wrapper_python_version: NotRequired[str]
     variables: NotRequired[dict[str, str]]
     variable_sources: NotRequired[dict[str, str]]
-    factors: NotRequired[dict[str, list[Any]]]
+    # Factor -> its levels; a table factor's are its level names (`Config.levels`).
+    factors: NotRequired[dict[str, list[FactorValue]]]
+    # Table factor -> level name -> its tokens (`Config.level_tokens`).  Only
+    # present when the config has a table factor.
+    level_tokens: NotRequired[dict[str, dict[str, Tokens]]]
     variants_per_instance: NotRequired[int]
     extensions: NotRequired[list[ExtensionRecord]]
     # Only present when the config declares dependencies; a file without it is
@@ -306,6 +317,36 @@ class DependencySpec:
 
 
 @dataclass(frozen=True, slots=True)
+class ListFactor:
+    """``name = [a, b, ...]`` under ``[factors]``: each level is a value,
+    substituted inside a command token (``"--seed=${seed}"``)."""
+
+    levels: list[FactorValue]
+
+
+@dataclass(frozen=True, slots=True)
+class TableFactor:
+    """``[factors.<name>]``: each level has a name, and stands for a list of
+    tokens that replaces a command token that is exactly ``${name}``.
+
+    The name, not the tokens, is the level's identity: it is what goes into
+    the variant slug, the run dir and ``task["factors"]``.
+    """
+
+    #: Level name -> its tokens, in file order.
+    tokens: dict[str, Tokens]
+
+    @property
+    def levels(self) -> list[str]:
+        """The level names, in file order."""
+        return list(self.tokens)
+
+
+#: One entry of ``[factors]``; see `config.factor_spec` for which TOML is which.
+Factor = ListFactor | TableFactor
+
+
+@dataclass(frozen=True, slots=True)
 class Config:
     """A validated experiment config."""
 
@@ -316,9 +357,21 @@ class Config:
     programs: dict[str, ProgramSpec]
     slurm: SlurmTable
     resource_limits: ResourceLimitsTable
-    factors: dict[str, list[Any]]
+    #: ``[factors]``, in file order, which is the order they combine in.
+    factors: dict[str, Factor]
     #: ``[dependency.<name>]``, in file order; empty when none are declared.
     dependencies: dict[str, DependencySpec]
+
+    def levels(self) -> dict[str, list[FactorValue]]:
+        """Factor -> its levels, a table factor's being its level names: what
+        arms are combined, named and counted by, whichever form a factor has."""
+        # A new list each: a table factor's names are `list[str]`, which a
+        # `list[FactorValue]` cannot be without a copy.
+        return {name: list[FactorValue](f.levels) for name, f in self.factors.items()}
+
+    def level_tokens(self) -> dict[str, dict[str, Tokens]]:
+        """Table factor -> level name -> its tokens; empty without table factors."""
+        return {name: f.tokens for name, f in self.factors.items() if isinstance(f, TableFactor)}
 
 
 @dataclass(frozen=True, slots=True)
