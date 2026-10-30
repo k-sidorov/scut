@@ -58,6 +58,26 @@ mem_per_cpu = 8000
 - If `command` never mentions `${input}`, the input's kind and path are **appended** to it.
 - **The rightmost factor varies fastest**, so put the factor whose levels you want compared
   last: its levels then land adjacent in the array, sharing a submission and a node pool.
+- A level that is **several tokens, or none**, is a table factor: name each level, and give
+  it the tokens it contributes. A token that is exactly `${lifting}` is replaced by them:
+
+  ```toml
+  [factors.lifting]
+  base      = []                                    # flag absent
+  lift      = ["-n", "5"]
+  lift-cp26 = ["-n", "5", "--cp26-lifting-behavior"]
+
+  [program.run]
+  command = ["python3", "${here}/prog.py", "${lifting}", "--seed", "${seed}"]
+  ```
+
+  The level's *name* is what goes into the run dir (`seed=1+lifting=lift-cp26`) and each
+  task's `factors`; `tasks.json` records what each name meant under `level_tokens`. Names
+  are letters, digits, `_`, `.` and `-`, not starting with `-` or `.`. A table factor must
+  be a token of its own (`"--x=${lifting}"` is refused), and its levels may use `-D`
+  variables but not other factors or `${input}`. List and table factors combine alike, in
+  file order. Reach for this before writing one `[program]` per cell: a flag fixed in
+  eleven copies and missed in the twelfth is a confound `scut plan` will not show you.
 - `command` is a token list. `scut` never runs anything through a shell.
 - `products` are paths relative to the run dir (`$EXPERIMENT_RUN_DIR`). A task is
   **`produced`** when it exited 0, was not signalled, and left every product non-empty.
