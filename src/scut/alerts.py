@@ -52,7 +52,7 @@ from loguru import logger
 
 from . import clock
 from .config import Refusal, ScutError
-from .model import TasksFile
+from .model import HaltRecord, TasksFile
 
 if TYPE_CHECKING:
     from .notify import AlertsConfig
@@ -109,6 +109,12 @@ def _schedule_failed(d: dict[str, Any]) -> str:
     return f"timed run failed, {d.get('failed', '?')} of {d.get('ran', '?')} failed"
 
 
+def _changed(changed: list[dict[str, Any]]) -> str:
+    """``solver changed`` or ``solver, scut-wrapper changed``, from a halt's changes."""
+    names = sorted({str(c.get("dependency")) for c in changed})
+    return f"{', '.join(names) or 'a dependency'} changed"
+
+
 def _schedule_interrupted(d: dict[str, Any]) -> str:
     return f"timed run interrupted ({d.get('stop_reason')}), {d.get('pending_left', '?')} pending"
 
@@ -134,10 +140,9 @@ CATALOGUE: dict[str, Kind] = {
         what=_campaign_finished,
         means="nothing is `pending` or `submitted` any more",
     ),
-    # Emitted once dependency checks can halt a campaign (#5).
     "campaign.halted": Kind(
         severity=Severity.ERROR,
-        what=lambda d: "halted, a dependency changed",
+        what=lambda d: f"halted, {_changed(d.get('changed', []))}",
         means="a dependency changed under a running campaign",
     ),
     "schedule.done": Kind(
@@ -157,10 +162,9 @@ CATALOGUE: dict[str, Kind] = {
         means="a timed local run was cut off by `--until` or a signal; "
         "its tasks are `pending` again",
     ),
-    # Emitted once dependency checks can halt a run (#5).
     "schedule.halted": Kind(
         severity=Severity.ERROR,
-        what=lambda d: "timed run halted, a dependency changed",
+        what=lambda d: f"timed run halted, {_changed(d.get('halt', {}).get('changed', []))}",
         means="a timed local run was stopped by a dependency change",
     ),
     "schedule.missed": Kind(
@@ -534,6 +538,7 @@ SCHEDULE_KINDS = {
     "done": "schedule.done",
     "failed": "schedule.failed",
     "interrupted": "schedule.interrupted",
+    "halted": "schedule.halted",
     "missed": "schedule.missed",
     "lost": "schedule.lost",
 }
@@ -559,6 +564,28 @@ def schedule_ended(summary: dict[str, Any], tasks_path: Path) -> Alert | None:
         key=f"{kind}:{summary['id']}",
         detail={k: v for k, v in summary.items() if k != "tasks_path"},
         campaign=campaign,
+    )
+
+
+def campaign_halted(
+    tasks_path: Path, record: HaltRecord, data: TasksFile | None = None
+) -> Alert | None:
+    """``campaign.halted``, for the halt `record` of the campaign at `tasks_path`.
+
+    Keyed by the halt's time and node, which every reader of one ``HALTED.json``
+    sees alike: the node that halted it, the local runner and a later ``scut
+    submit`` converge on one alert, and a halt after a resume is a new one.
+    """
+    detail = record.to_json()
+    key = f"campaign.halted:{tasks_path.resolve()}:{detail['at']}:{record.node}"
+    if (store_dir() / f"{alert_id(key)}.json").exists():
+        # The common case on a draining campaign; spare the store the write.
+        return None
+    return emit(
+        "campaign.halted",
+        key=key,
+        detail=detail,
+        campaign=campaign_ref(tasks_path, data),
     )
 
 

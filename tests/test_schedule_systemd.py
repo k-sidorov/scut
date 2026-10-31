@@ -87,6 +87,10 @@ def state_of(sid: str) -> dict:
     return found[0]
 
 
+#: The states a schedule ends in; the CLI reports them as plain strings.
+TERMINAL = frozenset(s for s in outcome.State if s.is_terminal)
+
+
 def wait_for(sid: str, states: AbstractSet[str], timeout: float = 60) -> tuple[dict, list[str]]:
     seen: list[str] = []
     deadline = time.monotonic() + timeout
@@ -111,7 +115,7 @@ def test_happy_path(tmp_path, exp):
     lead = datetime.fromisoformat(info["scheduled_for"]) - before
     assert timedelta(seconds=4) <= lead <= timedelta(seconds=6)
 
-    s, seen = wait_for(info["id"], outcome.TERMINAL)
+    s, seen = wait_for(info["id"], TERMINAL)
     assert seen[0] == "scheduled", seen
     assert "running" in seen, seen
     assert s["state"] == "failed"  # the fixture's one failing cell
@@ -124,7 +128,7 @@ def test_happy_path(tmp_path, exp):
 def test_deadline_interrupts_and_a_rerun_finishes(tmp_path, exp):
     tasks = build_sleeper(tmp_path, seconds=8, exp=exp)
     info = schedule_at(tasks, "--at", "+3s", "--until", "+3s", "--jobs", "2")
-    s, _ = wait_for(info["id"], outcome.TERMINAL)
+    s, _ = wait_for(info["id"], TERMINAL)
     assert s["state"] == "interrupted"
     ts = tasks_of(tasks)
     assert all(t["status"] == "pending" for t in ts)
@@ -173,7 +177,7 @@ def test_a_locked_task_set_records_locked(tmp_path, exp):
     with common.task_lock(tasks) as held:
         assert held
         info = schedule_at(tasks, "--at", "+3s")
-        s, _ = wait_for(info["id"], outcome.TERMINAL)
+        s, _ = wait_for(info["id"], TERMINAL)
     assert s["state"] == "locked"
     status = systemd._show(f"{info['id']}.service", "ExecMainStatus")
     assert status["ExecMainStatus"] == str(common.LOCKED)

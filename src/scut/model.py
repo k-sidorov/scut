@@ -25,8 +25,11 @@ switches on one of its fields, the value wants a method, and so a dataclass.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from typing import Literal, NotRequired, TypedDict
+from dataclasses import dataclass, field
+from datetime import datetime
+from enum import StrEnum
+from pathlib import Path
+from typing import Any, Literal, NotRequired, TypedDict
 
 TaskStatus = Literal["pending", "submitted", "done", "failed"]
 
@@ -59,12 +62,25 @@ class Task(TypedDict):
     products: NotRequired[list[str]]
     produced: NotRequired[bool]
     # The history of a run, written by the runners.
+    #: When the local runner started and reaped the task's last run (``clock.iso``).
     started_at: NotRequired[str | None]
     finished_at: NotRequired[str | None]
+    #: The exit code of the run that settled the task as ``done`` or ``failed``:
+    #: the wrapper's under the local runner, ``outcome.json``'s under Slurm
+    #: (None there for a run that never exited by itself).
     exit_code: NotRequired[int | None]
+    #: The wrapper's exit code of the last local run that did *not* settle the
+    #: task: one cut off by a stop (``interrupted``) or halted (`scut.halt`),
+    #: whose task went back to ``pending``.  A field apart from `exit_code`, so
+    #: that only a settled task has an `exit_code`.
     last_exit_code: NotRequired[int]
+    #: The last local run was cut off by ``--until`` or a signal; cleared once it settles.
     interrupted: NotRequired[bool]
+    #: The signal ``outcome.json`` says a Slurm run was killed by, if any.
     killed_by: NotRequired[int]
+    #: A run of this task saw a dependency change while it ran, and was put
+    #: back to ``pending``; kept through the rerun, as evidence (see `scut.halt`).
+    dependency_changed: NotRequired[bool]
 
 
 class WrapperInvocation(TypedDict):
@@ -183,6 +199,133 @@ class TasksFile(TypedDict):
     # Only present when the config declares dependencies; a file without it is
     # not checked at submit (see `scut.dependencies`).
     dependencies: NotRequired[dict[str, DependencyRecord]]
+
+
+class HaltPoint(StrEnum):
+    """When in its run a run found a dependency changed."""
+
+    #: Before the program started: nothing ran.
+    START = "start"
+    #: After the program exited: the change happened while it ran.
+    END = "end"
+
+
+@dataclass(frozen=True, slots=True)
+class HaltChange:
+    """One file a run found changed; written by ``wrap.py`` (or ``run_one``)."""
+
+    #: The ``[dependency.<name>]``, or ``scut-wrapper`` / ``scut`` for scut itself.
+    dependency: str
+    path: Path
+    #: The sha256 recorded at build (at submit, for the wrapper and scut).
+    expected: str
+    #: The sha256 found; None when the file was missing or unreadable.
+    found: str | None
+    #: Fields this scut does not know; see `HaltRecord.unknown`.
+    unknown: dict[str, Any] = field(default_factory=dict)
+
+    def to_json(self) -> dict[str, Any]:
+        return {
+            **self.unknown,
+            "dependency": self.dependency,
+            "path": str(self.path),
+            "expected": self.expected,
+            "found": self.found,
+        }
+
+    @classmethod
+    def from_json(cls, record: dict[str, Any]) -> HaltChange:
+        known = {"dependency", "path", "expected", "found"}
+        return cls(
+            dependency=record["dependency"],
+            path=Path(record["path"]),
+            expected=record["expected"],
+            found=record["found"],
+            unknown={k: v for k, v in record.items() if k not in known},
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class HaltRecord:
+    """``<campaign>/HALTED.json``: why the campaign stopped.  Written by the
+    first run to notice, never rewritten; ``scut submit`` archives it under
+    ``halts/`` once the change is undone (see `scut.halt`).
+
+    A dataclass, not a ``TypedDict``: scut only reads it (``wrap.py``, which
+    cannot import scut, writes it), so it is converted once, in `from_json`,
+    and `to_json` gives back the same document for an alert's detail.
+    """
+
+    #: When the change was noticed, as the node's clock had it.
+    at: datetime
+    #: The host of the run that noticed.
+    node: str
+    #: That run's task id; None for a wrapper started by hand.
+    task: str | None
+    run_dir: Path
+    when: HaltPoint
+    changed: list[HaltChange]
+    #: Fields this scut does not know, kept so that an alert made from a record
+    #: a newer wrapper wrote does not drop them.
+    unknown: dict[str, Any] = field(default_factory=dict)
+
+    def describe(self) -> str:
+        """What the halt recorded, for a refusal and ``scut status``: one line per change."""
+        task = f"task {self.task}" if self.task else str(self.run_dir)
+        when = "before its run" if self.when is HaltPoint.START else "after its run"
+        at = self.at.isoformat(timespec="seconds")
+        lines = [f"halted at {at}: {task}, on {self.node}, found {when}:"]
+        for c in self.changed:
+            found = c.found[:12] if c.found else "nothing there"
+            lines.append(
+                f"  {c.dependency}: {c.path} should have sha256 {c.expected[:12]}, had {found}"
+            )
+        return "\n".join(lines)
+
+    def to_json(self) -> dict[str, Any]:
+        return {
+            **self.unknown,
+            # As ``wrap.py`` writes it, so that every reader of one record
+            # renders it alike (an alert's key is made from it).
+            "at": self.at.isoformat(timespec="seconds"),
+            "node": self.node,
+            "task": self.task,
+            "run_dir": str(self.run_dir),
+            "when": str(self.when),
+            "changed": [c.to_json() for c in self.changed],
+        }
+
+    @classmethod
+    def from_json(cls, record: dict[str, Any]) -> HaltRecord:
+        known = {"at", "node", "task", "run_dir", "when", "changed"}
+        return cls(
+            at=datetime.fromisoformat(record["at"]),
+            node=record["node"],
+            task=record["task"],
+            run_dir=Path(record["run_dir"]),
+            when=HaltPoint(record["when"]),
+            changed=[HaltChange.from_json(c) for c in record["changed"]],
+            unknown={k: v for k, v in record.items() if k not in known},
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class ExpectedFile:
+    """A file every run checks before and after it runs; see `scut.halt`."""
+
+    #: The ``[dependency.<name>]`` it was declared as, or ``scut-wrapper``.
+    name: str
+    path: Path
+    sha256: str
+
+
+@dataclass(frozen=True, slots=True)
+class NodeChecks:
+    """What the wrapper is told to check in each run; see `tasks.task_argv`."""
+
+    #: The campaign's ``HALTED.json``, absolute: a node starts the wrapper elsewhere.
+    halt_file: Path
+    expected: list[ExpectedFile]
 
 
 @dataclass(frozen=True, slots=True)

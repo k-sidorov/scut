@@ -19,7 +19,7 @@ from pathlib import Path
 import pytest
 
 from scut import __version__, agent_help, cli, clock, host, systemd
-from scut.config import Refusal
+from scut.config import Refusal, ScutError
 from scut.submit import common, local, outcome
 
 SLEEPER = Path(__file__).parent / "fixtures" / "sleeper"
@@ -177,6 +177,18 @@ def test_make_id_differs_per_tasks_json():
 )
 def test_derive_state(recorded, service, timer, state):
     assert outcome.derive_state(recorded, service, timer) == state
+
+
+def test_a_state_is_terminal_unless_scheduled_or_running():
+    assert [s for s in outcome.State if not s.is_terminal] == [
+        outcome.State.SCHEDULED,
+        outcome.State.RUNNING,
+    ]
+
+
+def test_an_outcome_file_with_an_unknown_state_is_refused():
+    with pytest.raises(ScutError, match="unknown schedule state 'exploded'"):
+        outcome.derive_state({"outcome": "exploded"}, {}, {})
 
 
 class FakeSystemd:
@@ -443,7 +455,7 @@ def test_a_locked_task_set_is_not_run(tmp_path):
 
 def test_agent_help_documents_every_state():
     text = agent_help.text()
-    missing = [s for s in outcome.STATES if f"`{s}`" not in text]
+    missing = [s for s in outcome.State if f"`{s}`" not in text]
     assert not missing, f"agent_help.md does not document state(s) {missing}"
 
 

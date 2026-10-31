@@ -137,6 +137,26 @@ records `failed`, with the reason. There is no override: restore what was record
 `scut build` a new campaign. A rebuild is cheap and never overwrites, and one campaign
 should mean one set of dependencies.
 
+**And while it runs.** A Slurm campaign can wait in the queue for days after `submit`, and a
+dependency rebuilt in that time would make its remaining tasks run something else: half the
+campaign on one version, half on another, and nothing to say which half is which. So every
+run hashes each `file` dependency, and the wrapper itself, again: before the program starts,
+and after it exits, since a program may start the dependency minutes into its run. On Slurm,
+the node also checks that the scut it imported is the one that submitted. The first run to
+find a change **halts the campaign**: it writes `HALTED.json` next to `tasks.json`, saying
+what changed, on which node, when, and both hashes, and exits with code 75. Every later run
+finds that file and exits at once, starting nothing; on Slurm, the queued tasks drain within
+seconds each. You hear of it through a `campaign.halted` alert and `scut status`.
+
+Halted tasks go back to `pending`, since nothing ran, or what ran ran against something else.
+A run that saw the change happen is not `produced`, and its task keeps
+`dependency_changed: true` through the rerun, as evidence. Restore what changed, and the
+next `scut submit` (or `--local`) checks it, moves `HALTED.json` to `halts/<time>.json`
+and carries on; if it is still changed, `submit` refuses and says what the halt recorded.
+If the change was intended, `scut build` a new campaign; the old one stays halted. Each
+run's `outcome.json` records the hashes it ran with. `git` and `command` dependencies are
+checked at `submit` only: a compute node may have neither git nor the tools.
+
 Each kind answers one question:
 
 - **`git`: is the source the same?** `build` records the full hash of the commit checked out,
@@ -246,6 +266,8 @@ experiments/
   latest -> 3
   3/
     tasks.json                     the whole campaign: every command, factor, status, job id
+    HALTED.json                    only while halted: which dependency changed, where, when
+    halts/<time>.json              earlier halts, archived when the campaign resumed
     slurmlogs/
     experiments/run/seed=1+solver=cbc/instances/setA/p1/
         stdout  stderr  argv.json  events/events-<ts>.jsonl  outcome.json
@@ -253,9 +275,15 @@ experiments/
 
 `outcome.json` is each run's sentinel. The wrapper deletes it (and the declared products)
 when the run starts, and writes it last and atomically once the run has exited: exit code,
-forwarded signal, each product's size and sha256, and `produced`. A file left behind by a
+forwarded signal, each product's size and sha256, `produced`, and the dependency hashes the
+run was checked against (or `halted`, or `dependency_changed`). A file left behind by a
 killed run therefore never counts, so a program needs no write-to-temp-then-rename of its
 own. On Slurm, `scut submit` reads these back and moves finished tasks out of `submitted`.
+It also has four times, as integer nanoseconds since the Unix epoch: `started_at_ns` (the
+wrapper started), `program_started_at_ns`, `program_exited_at_ns` and `finished_at_ns` (the
+outcome was written).
+The program's own time is the middle span; the outer two are the wrapper's, mostly hashing
+the dependencies before and after the run, and Slurm's elapsed time counts them too.
 
 Run directories are named by their factors and their input path, so you can find a cell by
 `ls` and a `grep`, without decoding a positional index.
@@ -549,8 +577,9 @@ scut alerts kinds      # every kind of alert, its severity, and what it means
 - **Warnings and errors stay until you acknowledge them.** A campaign that finished with
   nothing failed is `info`: shown once, then acknowledged by itself.
 - **What is recorded:** `campaign.finished` (by `scut submit` on Slurm once the last task has
-  reported, by the local runner otherwise), and for a timed local run `schedule.done`,
-  `failed`, `interrupted` and `missed`. A run that died without recording an end
+  reported, by the local runner otherwise), `campaign.halted` (by the node or local run
+  that halted it), and for a timed local run `schedule.done`, `failed`, `interrupted`,
+  `halted` and `missed`. A run that died without recording an end
   (`schedule.lost`), or a timer that never fired, is noticed by the next scut command on
   that machine. `scut alerts kinds` lists the full catalogue.
 - **Each event is one alert**, however many processes notice it: an alert's file is named

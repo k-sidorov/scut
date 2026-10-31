@@ -16,6 +16,13 @@ quietly corrupting a comparison:
   fingerprinted again, under the lock, and compared with the build's record
   (see `scut.dependencies`): a campaign submitted in rounds over days must not
   run its later rounds against another build.
+* **Nor does anything run against them later.**  Each run checks the ``file``
+  dependencies and the wrapper again, before and after it runs, and
+  `run_one` checks the scut that the node imported against the one that
+  submitted; a change halts the campaign (`scut.halt`).  A halted run raises
+  in `run_one`, so Slurm records it ``FAILED``; ``reconcile`` puts its task
+  back to ``pending``, and a halted campaign is resumed here, once what
+  halted it is restored, or refused.
 * **A finished campaign is noticed here**: once ``reconcile`` has settled the
   last ``submitted`` task, ``campaign.finished`` is emitted (`scut.alerts`).
 * **The quota is read, not assumed.**  Submitting past ``MaxSubmitPU`` fails the
@@ -32,11 +39,12 @@ from pathlib import Path
 
 from loguru import logger
 
-from scut import alerts, dependencies
+from scut import alerts, halt
 from scut.config import Refusal, ScutError
 from scut.model import ResourceLimits, SlurmSpec, TasksFile, WrapperInvocation
-from scut.products import reconcile
+from scut.products import read_outcome, reconcile
 from scut.tasks import task_argv
+from scut.wrap import HALT_EXIT
 
 from .common import LOCKED, check_wrapper_python, pending_tasks, persist, start_one, task_lock
 
@@ -132,9 +140,48 @@ def slurm_spec(data: TasksFile, tasks_path: Path) -> tuple[SlurmSpec, ResourceLi
     )
 
 
-def run_one(argv: list[str], run_dir: str) -> int:
-    """Executed on the compute node.  Must stay picklable and dependency-light."""
-    return start_one(argv, run_dir).wait()
+class CampaignHaltedError(Exception):
+    """Raised by `run_one` for a halted run, so that Slurm records the task
+    ``FAILED`` rather than ``COMPLETED``; the next ``scut submit`` puts it back
+    to ``pending`` from its ``outcome.json``."""
+
+
+def run_one(
+    argv: list[str],
+    run_dir: str,
+    scut_sha256: str | None = None,
+    tasks_path: str | None = None,
+    task_id: str | None = None,
+) -> int:
+    """Executed on the compute node.  Must stay picklable and dependency-light.
+
+    First, the scut the node imported must be the one that submitted
+    (`halt.scut_fingerprint`); otherwise the campaign halts and the wrapper is
+    not started.  The extra arguments are plain strings, not a dataclass: a
+    class would have to exist under the same name in whatever scut the node
+    imports, days later, for the job to unpickle at all.  A job queued by an
+    older scut passes none of them, and is not checked.
+    """
+    tasks = Path(tasks_path) if tasks_path is not None else None
+    if tasks is not None and scut_sha256 is not None:
+        found = halt.scut_fingerprint()
+        if found != scut_sha256:
+            halt.halt_for_scut(tasks, scut_sha256, found, task_id=task_id, run_dir=run_dir)
+            _alert_halt(tasks, run_dir)
+            raise CampaignHaltedError(f"scut changed since this task was submitted: {tasks}")
+    code = start_one(argv, run_dir).wait()
+    if tasks is not None and code == HALT_EXIT and halt.halted_outcome(read_outcome(run_dir)):
+        _alert_halt(tasks, run_dir)
+        raise CampaignHaltedError(f"the campaign is halted: {halt.path(tasks)}")
+    return code
+
+
+def _alert_halt(tasks_path: Path, run_dir: str) -> None:
+    """``campaign.halted``, from the run that halted the campaign.  The rest of a
+    draining array leave it be: it exists, and the store is on a shared disk."""
+    record = halt.read(tasks_path)
+    if record is not None and record.run_dir == Path(run_dir):
+        alerts.campaign_halted(tasks_path, record)
 
 
 def submit(tasks_path: Path, *, limit: int | None = None) -> int:
@@ -164,7 +211,7 @@ def _submit(tasks_path: Path, *, limit: int | None = None) -> int:
         logger.info("nothing submitted this run (no pending tasks)")
         return 0
     check_wrapper_python(data, remaining)
-    dependencies.check(data, tasks_path)
+    halt.check(data, tasks_path)
     slurm_cfg, limits = slurm_spec(data, tasks_path)
 
     quota = get_submit_quota()
@@ -196,6 +243,9 @@ def _submit(tasks_path: Path, *, limit: int | None = None) -> int:
             name=slurm_cfg.experiment_name,
         )
 
+        checks = halt.node_checks(data, tasks_path)
+        scut_sha256 = halt.scut_fingerprint()
+        campaign = str(tasks_path.resolve())
         submitted = 0
         while remaining and budget > 0:
             batch_size = min(CHUNK, budget, len(remaining))
@@ -209,7 +259,15 @@ def _submit(tasks_path: Path, *, limit: int | None = None) -> int:
 
             with executor.batch():
                 jobs = [
-                    executor.submit(run_one, task_argv(t, wrapper), t["run_dir"]) for t in chunk
+                    executor.submit(
+                        run_one,
+                        task_argv(t, wrapper, checks),
+                        t["run_dir"],
+                        scut_sha256,
+                        campaign,
+                        t["id"],
+                    )
+                    for t in chunk
                 ]
             for t, job in zip(chunk, jobs, strict=True):
                 t["status"], t["slurm_job_id"] = "submitted", job.job_id
