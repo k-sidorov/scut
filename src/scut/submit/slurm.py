@@ -16,6 +16,13 @@ quietly corrupting a comparison:
   fingerprinted again, under the lock, and compared with the build's record
   (see `scut.dependencies`): a campaign submitted in rounds over days must not
   run its later rounds against another build.
+* **Nor does anything run against them later.**  Each run checks the ``file``
+  dependencies and the wrapper again, before and after it runs, and
+  `run_one` checks the scut that the node imported against the one that
+  submitted; a change halts the campaign (`scut.halt`).  A halted run raises
+  in `run_one`, so Slurm records it ``FAILED``; ``reconcile`` puts its task
+  back to ``pending``, and a halted campaign is resumed here, once what
+  halted it is restored, or refused.
 * **A finished campaign is noticed here**: once ``reconcile`` has settled the
   last ``submitted`` task, ``campaign.finished`` is emitted (`scut.alerts`).
 * **Each array is named after its campaign and its range of tasks**, and mails
@@ -41,11 +48,12 @@ from pathlib import Path
 
 from loguru import logger
 
-from scut import alerts, dependencies
+from scut import alerts, halt
 from scut.config import Refusal, ScutError
 from scut.model import ResourceLimits, SlurmSpec, TaskRef, TasksFile, WrapperInvocation
-from scut.products import reconcile
+from scut.products import read_outcome, reconcile
 from scut.tasks import task_argv
+from scut.wrap import HALT_EXIT
 
 from .common import LOCKED, check_wrapper_python, pending_tasks, persist, start_one, task_lock
 
@@ -159,22 +167,57 @@ class RunFailedError(Exception):
         return f"the run's wrapper exited {self.exit_code}; see its run dir's stderr"
 
 
-def run_one(argv: list[str], run_dir: str, ref: TaskRef | None = None) -> int:
+class CampaignHaltedError(Exception):
+    """Raised by `run_one` for a halted run, so that Slurm records the task
+    ``FAILED`` rather than ``COMPLETED``; the next ``scut submit`` puts it back
+    to ``pending`` from its ``outcome.json``."""
+
+
+def run_one(
+    argv: list[str], run_dir: str, ref: TaskRef | None = None, scut_sha256: str | None = None
+) -> int:
     """Executed on the compute node.  Must stay picklable and dependency-light.
 
-    With `ref`, reports the run's end (`report_end`) so the last task of an
-    array, or of the campaign, can say so.  `ref` has a default because jobs
-    queued by an older scut are unpickled and called by this one.
+    With `ref` and `scut_sha256`, the scut the node imported must first be the
+    one that submitted (`halt.scut_fingerprint`); otherwise the campaign halts
+    and the wrapper is not started.  Both are plain values, not dataclasses: a
+    class would have to exist under the same name in whatever scut the node
+    imports, days later, for the job to unpickle at all.  Both have defaults
+    because jobs queued by an older scut are unpickled and called by this one;
+    those are not checked, and do not report their end.
 
-    Raises `RunFailedError` on a nonzero exit, after the wrapper has finished and
-    written its ``outcome.json``, which stays the record of what happened.
+    A halted run raises `CampaignHaltedError` and takes no tally tickets: its
+    task goes back to ``pending`` and runs again.  Any other run reports its
+    end (`report_end`), so the last task of an array, or of the campaign, can
+    say so, and then raises `RunFailedError` on a nonzero exit.  The wrapper
+    has finished and written its ``outcome.json`` by then, which stays the
+    record of what happened.
     """
+    tasks = Path(ref["tasks_path"]) if ref is not None else None
+    task_id = ref["task_id"] if ref is not None else None
+    if tasks is not None and scut_sha256 is not None:
+        found = halt.scut_fingerprint()
+        if found != scut_sha256:
+            halt.halt_for_scut(tasks, scut_sha256, found, task_id=task_id, run_dir=run_dir)
+            _alert_halt(tasks, run_dir)
+            raise CampaignHaltedError(f"scut changed since this task was submitted: {tasks}")
     code = start_one(argv, run_dir).wait()
+    if tasks is not None and code == HALT_EXIT and halt.halted_outcome(read_outcome(run_dir)):
+        _alert_halt(tasks, run_dir)
+        raise CampaignHaltedError(f"the campaign is halted: {halt.path(tasks)}")
     if ref is not None:
         report_end(ref, run_dir, code)
     if code != 0:
         raise RunFailedError(code)
     return code
+
+
+def _alert_halt(tasks_path: Path, run_dir: str) -> None:
+    """``campaign.halted``, from the run that halted the campaign.  The rest of a
+    draining array leave it be: it exists, and the store is on a shared disk."""
+    record = halt.read(tasks_path)
+    if record is not None and record.run_dir == Path(run_dir):
+        alerts.campaign_halted(tasks_path, record)
 
 
 def report_end(ref: TaskRef, run_dir: str, code: int) -> None:
@@ -273,7 +316,7 @@ def _submit(tasks_path: Path, *, limit: int | None = None, no_alerts: bool = Fal
         logger.info("nothing submitted this run (no pending tasks)")
         return 0
     check_wrapper_python(data, remaining)
-    dependencies.check(data, tasks_path)
+    halt.check(data, tasks_path)
     slurm_cfg, limits = slurm_spec(data, tasks_path)
 
     quota = get_submit_quota()
@@ -309,6 +352,9 @@ def _submit(tasks_path: Path, *, limit: int | None = None, no_alerts: bool = Fal
         )
         position = {t["id"]: i for i, t in enumerate(tasks, 1)}
 
+        checks = halt.node_checks(data, tasks_path)
+        scut_sha256 = halt.scut_fingerprint()
+        campaign = str(tasks_path.resolve())
         submitted = 0
         while remaining and budget > 0:
             batch_size = min(CHUNK, budget, len(remaining))
@@ -333,13 +379,15 @@ def _submit(tasks_path: Path, *, limit: int | None = None, no_alerts: bool = Fal
                 jobs = [
                     executor.submit(
                         run_one,
-                        task_argv(t, wrapper),
+                        task_argv(t, wrapper, checks),
                         t["run_dir"],
                         TaskRef(
-                            tasks_path=str(tasks_path.resolve()),
+                            tasks_path=campaign,
+                            task_id=t["id"],
                             position=position[t["id"]],
                             total=len(tasks),
                         ),
+                        scut_sha256,
                     )
                     for t in chunk
                 ]

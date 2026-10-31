@@ -42,7 +42,16 @@ from typing import Any
 from loguru import logger
 
 from .config import Refusal, ScutError
-from .model import Config, Factor, FactorValue, TableFactor, Task, TasksFile, WrapperInvocation
+from .model import (
+    Config,
+    Factor,
+    FactorValue,
+    NodeChecks,
+    TableFactor,
+    Task,
+    TasksFile,
+    WrapperInvocation,
+)
 
 WILDCARD = "*?["
 
@@ -298,8 +307,11 @@ def _system_python3() -> str:
     return sys.executable
 
 
-def task_argv(task: Task, wrapper: WrapperInvocation | TasksFile) -> list[str]:
-    """The exact argv the array runs for `task`."""
+def task_argv(
+    task: Task, wrapper: WrapperInvocation | TasksFile, checks: NodeChecks | None = None
+) -> list[str]:
+    """The exact argv the array runs for `task`; with `checks`, the wrapper
+    halts the campaign when an expected file changed (see `scut.halt`)."""
     if not task.get("wrapped", True):
         return list(task["command"])  # legacy: already a wrapper invocation
     argv = [wrapper["wrapper_python"], wrapper["wrapper_path"], "run"]
@@ -312,6 +324,10 @@ def task_argv(task: Task, wrapper: WrapperInvocation | TasksFile) -> list[str]:
         argv += ["--output-envs"]
     for product in task.get("products", []):
         argv += ["--product", product]
+    if checks is not None:
+        argv += ["--halt-file", str(checks.halt_file), "--task-id", task["id"]]
+        for e in checks.expected:
+            argv += ["--expect-file", e.name, str(e.path), e.sha256]
     return [*argv, "--", *list(task["command"])]
 
 
@@ -323,9 +339,10 @@ def status_counts(data: TasksFile) -> dict[str, int]:
 
 
 def status(tasks_path: Path, json_out: bool = False) -> int:
-    from . import products
+    from . import halt, products
 
     data: TasksFile = json.loads(tasks_path.read_text())
+    halted = halt.read(tasks_path)
     # Read-only: a finished Slurm task shows as finished here, but only
     # `submit` (under the lock) writes that back.
     products.reconcile(data)
@@ -341,6 +358,7 @@ def status(tasks_path: Path, json_out: bool = False) -> int:
                     "total": total,
                     "counts": counts,
                     "produced": produced,
+                    "halted": halted.to_json() if halted else None,
                 },
                 indent=2,
             )
@@ -354,4 +372,7 @@ def status(tasks_path: Path, json_out: bool = False) -> int:
         print(f"  {k:12s} {counts[k]:6d}")
     if declares:
         print(f"  {'produced':12s} {produced:6d}")
+    if halted is not None:
+        print(f"\n{tasks_path.parent.name} is {halted.describe()}")
+        print(f"  remedy: {halt.REMEDY}")
     return 0

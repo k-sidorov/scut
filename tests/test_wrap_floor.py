@@ -7,6 +7,7 @@ whatever ``uv python find`` reports for the floor; skipped if neither exists.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
@@ -113,3 +114,51 @@ def test_replay_runs_under_the_floor_python(floor_python, tmp_path):
     assert r.returncode == 0, r.stderr
     [events_file] = (run_dir / "events").glob("*.jsonl")
     assert '"level": "WARNING"' in events_file.read_text()
+
+
+def _wrap_checked(floor_python: str, tmp_path: Path, program: str) -> subprocess.CompletedProcess:
+    """A run that expects ``solver.bin`` to hold b"v1", and may halt the campaign."""
+    dep = tmp_path / "solver.bin"
+    return subprocess.run(
+        [
+            floor_python,
+            "-I",
+            str(SRC / "wrap.py"),
+            "run",
+            "--run-dir",
+            str(tmp_path / "run"),
+            "--halt-file",
+            str(tmp_path / "HALTED.json"),
+            "--task-id",
+            "t0",
+            "--expect-file",
+            "solver",
+            str(dep),
+            hashlib.sha256(b"v1").hexdigest(),
+            "--",
+            sys.executable,
+            "-c",
+            program,
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def test_the_halt_checks_run_under_the_floor_python(floor_python, tmp_path):
+    dep = tmp_path / "solver.bin"
+    dep.write_bytes(b"v2")
+    started = tmp_path / "started"
+    r = _wrap_checked(floor_python, tmp_path, f"open({str(started)!r}, 'w')")
+    assert r.returncode == 75, r.stderr
+    assert not started.exists()
+    assert json.loads((tmp_path / "HALTED.json").read_text())["task"] == "t0"
+
+    (tmp_path / "HALTED.json").unlink()
+    dep.write_bytes(b"v1")
+    r = _wrap_checked(floor_python, tmp_path, f"open({str(dep)!r}, 'wb').write(b'v3')")
+    assert r.returncode == 75, r.stderr
+    outcome = json.loads((tmp_path / "run" / "outcome.json").read_text())
+    assert outcome["dependency_changed"][0]["dependency"] == "solver"
+    assert json.loads((tmp_path / "HALTED.json").read_text())["when"] == "end"

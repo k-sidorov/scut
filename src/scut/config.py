@@ -450,11 +450,17 @@ def _placeholders(token: str) -> list[str]:
 
 
 DEPENDENCY_KEYS = ("git", "file", "command", "expect")
+#: What a halt record calls scut's own files: the wrapper, and the code
+#: ``run_one`` runs on a node (`scut.halt`).  A declared dependency of the same
+#: name would make a halt ambiguous.
+SCUT_WRAPPER, SCUT_ITSELF = "scut-wrapper", "scut"
 
 
 def dependency_spec(name: str, dcfg: Any) -> DependencySpec:
     """One ``[dependency.<name>]``, checked; see `scut.dependencies` for what each key records."""
     where = f"[dependency.{name}]"
+    if name in (SCUT_WRAPPER, SCUT_ITSELF):
+        raise ScutError(f"{where}: {name!r} is what scut calls its own files; choose another name")
     if not isinstance(dcfg, dict):
         raise ScutError(f"{where} must be a table with `git`, `file` and/or `command`")
     unknown = sorted(set(dcfg) - set(DEPENDENCY_KEYS))
