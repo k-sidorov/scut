@@ -93,7 +93,9 @@ def run_task(
     monkeypatch.setenv("SLURM_ARRAY_JOB_ID", array)
     monkeypatch.setenv("SLURM_ARRAY_TASK_COUNT", str(size))
     t = data["tasks"][position - 1]
-    ref = TaskRef(tasks_path=str(tasks), position=position, total=len(data["tasks"]))
+    ref = TaskRef(
+        tasks_path=str(tasks), task_id=t["id"], position=position, total=len(data["tasks"])
+    )
     try:
         return slurm.run_one(task_argv(t, data), t["run_dir"], ref)
     except slurm.RunFailedError as e:
@@ -153,7 +155,8 @@ def test_no_campaign_finished_while_tasks_are_pending(campaign, monkeypatch):
     tasks.write_text(json.dumps(pending))
     for position in (2, 3, 4):
         run_task(monkeypatch, tasks, data, position, "900", 3)
-    ref = TaskRef(tasks_path=str(tasks), position=1, total=3)  # the old total: 3 of 3 "done"
+    # The old total: 3 of 3 "done".
+    ref = TaskRef(tasks_path=str(tasks), task_id=data["tasks"][0]["id"], position=1, total=3)
     t = data["tasks"][1]
     monkeypatch.setenv("SLURM_ARRAY_JOB_ID", "902")
     monkeypatch.setenv("SLURM_ARRAY_TASK_COUNT", "1")

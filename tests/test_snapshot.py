@@ -410,7 +410,15 @@ def test_details_of_a_failed_run(tmp_path):
     assert d.argv[d.argv.index("--") + 1 :][:2] == ("python3", "-u")
     assert d.outcome is not None
     assert d.outcome[0] == details.Fact("exit code", "1", bad=True)
-    assert [f.label for f in d.outcome] == ["exit code", "started", "finished", "host", "produced"]
+    # `dependencies` (the hashes the run was checked against) is shown as it is.
+    assert [f.label for f in d.outcome] == [
+        "exit code",
+        "started",
+        "finished",
+        "host",
+        "produced",
+        "dependencies",
+    ]
     assert [log.name for log in d.logs] == ["stderr", "stdout"]
     start = next(e for e in d.events if e.type == "start")
     assert start.at is not None
@@ -432,8 +440,10 @@ def test_details_turn_an_outcome_into_facts(tmp_path):
     outcome = {
         "exit_code": -15,
         "signal": 15,
-        "started_at": 1_800_000_000,
-        "finished_at": 1_800_000_075,
+        "started_at_ns": 1_799_999_999_000_000_000,
+        "program_started_at_ns": 1_800_000_000_000_000_000,
+        "program_exited_at_ns": 1_800_000_075_000_000_000,
+        "finished_at_ns": 1_800_000_076_000_000_000,
         "host": "n1",
         "products": {"a.csv": {"size": 10, "sha256": "x"}, "b.csv": None},
         "produced": False,

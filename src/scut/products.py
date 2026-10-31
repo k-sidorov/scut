@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from .config import Refusal
+from .halt import halted_outcome, put_back
 from .model import Task, TasksFile
 from .tasks import variant_slug
 from .wrap import OUTCOME_FILE
@@ -56,8 +57,9 @@ def reconcile(data: TasksFile) -> bool:
     """Settle ``submitted`` tasks whose wrapper has written its outcome.
 
     Slurm runs never report back into ``tasks.json``; their ``outcome.json``
-    does.  Changes `data` in place; the caller decides whether to persist (only
-    ``submit``, which holds the lock, does).  -> whether anything changed.
+    does.  A halted run goes back to ``pending`` (`scut.halt`).  Changes `data`
+    in place; the caller decides whether to persist (only ``submit``, which
+    holds the lock, does).  -> whether anything changed.
     """
     changed = False
     for t in data["tasks"]:
@@ -65,6 +67,10 @@ def reconcile(data: TasksFile) -> bool:
             continue
         out = read_outcome(t["run_dir"])
         if out is None:
+            continue
+        if halted_outcome(out):
+            put_back(t, out)
+            changed = True
             continue
         code = out.get("exit_code")
         t["status"] = "done" if code == 0 and out.get("signal") is None else "failed"

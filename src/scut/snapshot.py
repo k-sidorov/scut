@@ -323,8 +323,12 @@ def _settled(task: Task, out: Mapping[str, Any] | None) -> TaskView | None:
     node, elapsed = "", ""
     if out is not None:
         node = short_host(str(out.get("host") or ""))
-        if out.get("started_at") and out.get("finished_at"):
-            elapsed = format_seconds(out["finished_at"] - out["started_at"])
+        # The program's own time: the wrapper's checks before and after it are
+        # scut's, not the run's (see ``wrap.write_outcome``).
+        if out.get("program_started_at_ns") and out.get("program_exited_at_ns"):
+            elapsed = format_seconds(
+                (out["program_exited_at_ns"] - out["program_started_at_ns"]) / 1e9
+            )
     return TaskView(
         index=-1,
         id=task["id"],

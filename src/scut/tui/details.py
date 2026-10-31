@@ -216,6 +216,13 @@ def _time(epoch: object) -> datetime | None:
     return datetime.fromtimestamp(epoch).astimezone()
 
 
+def _time_ns(epoch_ns: object) -> datetime | None:
+    """An ``outcome.json`` time, in integer nanoseconds, as a local time."""
+    if not isinstance(epoch_ns, int):
+        return None
+    return datetime.fromtimestamp(epoch_ns / 1e9).astimezone()
+
+
 def duration(seconds: float) -> str:
     """``0.1 s``, ``42 s``, ``1:02:03``: short, and exact where it is short."""
     if seconds < 10:  # below this, tenths are worth showing
@@ -241,10 +248,14 @@ def _outcome(run_dir: Path) -> tuple[Fact, ...] | None:
         except ValueError:
             name = "?"
         out.append(Fact("killed by", f"signal {sig} ({name})", bad=True))
+    # The program's own span; the wrapper's times around it (its checks) are
+    # popped too, so they are not listed again below as unknown fields.
     started, finished = (
-        _time(outcome.pop("started_at", None)),
-        _time(outcome.pop("finished_at", None)),
+        _time_ns(outcome.pop("program_started_at_ns", None)),
+        _time_ns(outcome.pop("program_exited_at_ns", None)),
     )
+    outcome.pop("started_at_ns", None)
+    outcome.pop("finished_at_ns", None)
     if started:
         out.append(Fact("started", f"{started:%Y-%m-%d %H:%M:%S}"))
     if finished:

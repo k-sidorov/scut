@@ -16,6 +16,7 @@ from scut.config import Refusal
 from scut.model import Task, TasksFile
 
 LOCKED = 3  # exit code: another scut run holds this task set
+HALTED = 75  # exit code: a local run stopped because the campaign halted (`scut.halt`)
 
 
 @contextmanager

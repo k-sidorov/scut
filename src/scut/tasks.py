@@ -42,7 +42,16 @@ from typing import Any
 from loguru import logger
 
 from .config import Refusal, ScutError
-from .model import Config, Factor, FactorValue, TableFactor, Task, TasksFile, WrapperInvocation
+from .model import (
+    Config,
+    Factor,
+    FactorValue,
+    NodeChecks,
+    TableFactor,
+    Task,
+    TasksFile,
+    WrapperInvocation,
+)
 
 WILDCARD = "*?["
 
@@ -298,8 +307,11 @@ def _system_python3() -> str:
     return sys.executable
 
 
-def task_argv(task: Task, wrapper: WrapperInvocation | TasksFile) -> list[str]:
-    """The exact argv the array runs for `task`."""
+def task_argv(
+    task: Task, wrapper: WrapperInvocation | TasksFile, checks: NodeChecks | None = None
+) -> list[str]:
+    """The exact argv the array runs for `task`; with `checks`, the wrapper
+    halts the campaign when an expected file changed (see `scut.halt`)."""
     if not task.get("wrapped", True):
         return list(task["command"])  # legacy: already a wrapper invocation
     argv = [wrapper["wrapper_python"], wrapper["wrapper_path"], "run"]
@@ -312,6 +324,10 @@ def task_argv(task: Task, wrapper: WrapperInvocation | TasksFile) -> list[str]:
         argv += ["--output-envs"]
     for product in task.get("products", []):
         argv += ["--product", product]
+    if checks is not None:
+        argv += ["--halt-file", str(checks.halt_file), "--task-id", task["id"]]
+        for e in checks.expected:
+            argv += ["--expect-file", e.name, str(e.path), e.sha256]
     return [*argv, "--", *list(task["command"])]
 
 
@@ -331,9 +347,10 @@ def status(
 ) -> int:
     """`live`/`live_lines`: what `scut.snapshot` adds, to the JSON and to the text.
     The JSON keys this has always printed come first and keep their meaning."""
-    from . import products
+    from . import halt, products
 
     data: TasksFile = json.loads(tasks_path.read_text())
+    halted = halt.read(tasks_path)
     # Read-only: a finished Slurm task shows as finished here, but only
     # `submit` (under the lock) writes that back.
     products.reconcile(data)
@@ -349,6 +366,7 @@ def status(
                     "total": total,
                     "counts": counts,
                     "produced": produced,
+                    "halted": halted.to_json() if halted else None,
                     **(live or {}),
                 },
                 indent=2,
@@ -367,4 +385,7 @@ def status(
         print("now:")
         for line in live_lines:
             print(f"  {line}")
+    if halted is not None:
+        print(f"\n{tasks_path.parent.name} is {halted.describe()}")
+        print(f"  remedy: {halt.REMEDY}")
     return 0

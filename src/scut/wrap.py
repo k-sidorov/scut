@@ -29,6 +29,29 @@ finished", and its ``produced`` field means "exited 0, unsignalled, and left
 every declared ``--product`` non-empty in the run dir".  A killed run is never
 ``produced``, whatever it left lying around, which is why programs need no
 write-to-temp-then-rename of their own.
+
+**Halting.**  A campaign can wait in a Slurm queue for days, and a dependency
+rebuilt in that time would make its remaining runs run something else, with
+nothing to say which runs did.  So ``scut submit`` passes the sha256 of every
+declared ``file`` dependency, and of this file, as ``--expect-file``, and the
+campaign's ``HALTED.json`` as ``--halt-file``:
+
+* before anything else, a run whose ``--halt-file`` exists starts nothing;
+* before the program starts, every expected file is hashed again, and a
+  mismatch (a missing file included) creates the halt file;
+* after the program exits, they are hashed again: a file can change while a
+  run is in its first minutes, before the program even opens it.  A mismatch
+  creates the halt file if it is absent, and the run is not ``produced``.
+
+Each case exits `HALT_EXIT` and says so in ``outcome.json`` (``halted``, or
+``dependency_changed``), and the runner puts the task back to ``pending``.
+The halt file is published by hard link, which is atomic on NFS and fails if
+the name is taken, so the first run to notice wins and its record stays.
+Each file is opened afresh for every check: on DelftBlue a fresh open saw a
+file replaced on another host within about five seconds, so one mismatch is
+taken at its word rather than confirmed by a second.  ``git`` and ``command``
+dependencies are not checked here: a node may have neither git nor the tools,
+and has no network.
 """
 
 from __future__ import annotations
@@ -46,11 +69,30 @@ import subprocess
 import sys
 import time
 from collections.abc import Iterable
+from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 from types import FrameType, ModuleType
 from typing import IO, Any, Protocol
 
 OUTCOME_FILE = "outcome.json"
+#: The campaign file whose presence stops every later run; see the module docstring.
+HALT_FILE = "HALTED.json"
+#: The exit code of a halted run: ``EX_TEMPFAIL``, "the task is fine, its
+#: environment is not; retry later".  A runner trusts it only together with
+#: an outcome that says ``halted`` or ``dependency_changed``, since a program
+#: may exit 75 by itself.
+HALT_EXIT = 75
+
+
+@dataclass(frozen=True)
+class Expected:
+    """A file a run must find unchanged: a declared ``file`` dependency, or the wrapper."""
+
+    #: The ``[dependency.<name>]`` it was declared as, or ``scut-wrapper``.
+    name: str
+    path: str
+    sha256: str
 
 
 class Context:
@@ -69,6 +111,10 @@ class Context:
         # the module would leak from one run into the next.
         self.state: Any = None
         self.killed_by: int | None = None  # the signal forwarded to the child, if any
+        # When `run_live` started the program and got it back, in nanoseconds
+        # (``time.time_ns()``), for ``outcome.json``; None until it does.
+        self.program_started_at_ns: int | None = None
+        self.program_exited_at_ns: int | None = None
 
     def _init_events_file(self) -> IO[str]:
         events_dir = self.run_dir / "events"
@@ -306,39 +352,152 @@ def _sha256(path: Path) -> str:
     return h.hexdigest()
 
 
+def changed_files(expected: Iterable[Expected]) -> list[dict[str, Any]]:
+    """The expected files whose content differs now; a missing or unreadable
+    one counts, with ``found`` None.  One entry per file, as ``HALTED.json``
+    lists them."""
+    changed = []
+    for e in expected:
+        try:
+            found: str | None = _sha256(Path(e.path))
+        except OSError:
+            found = None
+        if found != e.sha256:
+            changed.append(
+                {"dependency": e.name, "path": e.path, "expected": e.sha256, "found": found}
+            )
+    return changed
+
+
+def create_halt(
+    halt_file: Path,
+    changed: list[dict[str, Any]],
+    *,
+    when: str,
+    task_id: str | None,
+    run_dir: Path,
+) -> bool:
+    """Halt the campaign, unless another run already has.  -> whether this one did.
+
+    `when` is ``start`` (nothing ran) or ``end`` (it changed during the run).
+    The record is complete before it has its name, so a reader never sees half
+    of it, and the hard link fails if the name is taken: the first run to
+    notice wins, on NFS too.
+    """
+    node = socket.gethostname()
+    record = {
+        "at": datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds"),
+        "node": node,
+        "task": task_id,
+        "run_dir": str(run_dir),
+        "when": when,
+        "changed": changed,
+    }
+    tmp = halt_file.with_name(f".{halt_file.name}.{node}.{os.getpid()}.tmp")
+    tmp.write_text(json.dumps(record, indent=2))
+    try:
+        os.link(tmp, halt_file)
+    except FileExistsError:
+        return False
+    finally:
+        tmp.unlink()
+    return True
+
+
+def _report_changed(changed: list[dict[str, Any]], halt_file: Path | None) -> None:
+    for c in changed:
+        print(
+            f"scut-wrap: {c['dependency']} changed: {c['path']} should have sha256 "
+            f"{c['expected'][:12]}, has {(c['found'] or 'nothing')[:12]}",
+            file=sys.stderr,
+        )
+    if halt_file is not None:
+        print(f"scut-wrap: halting the campaign ({halt_file})", file=sys.stderr)
+
+
+def _publish_outcome(run_dir: Path, outcome: dict[str, Any]) -> None:
+    tmp = run_dir / (OUTCOME_FILE + ".tmp")
+    tmp.write_text(json.dumps(outcome, indent=2))
+    tmp.replace(run_dir / OUTCOME_FILE)
+
+
 def write_outcome(
     run_dir: Path,
     code: int,
     killed_by: int | None,
     products: Iterable[str],
-    started_at: float | None = None,
+    *,
+    checked: Iterable[Expected] = (),
+    changed: list[dict[str, Any]] | None = None,
+    started_at_ns: int | None = None,
+    program: Context | None = None,
 ) -> dict[str, Any]:
     """Check the products and write ``outcome.json``, last and atomically.
 
-    ``host`` and ``started_at`` say where and for how long it ran, so a viewer
-    can show both (and which inputs ran every arm on one node) without asking
+    `checked` are the files found unchanged at the start, recorded as the
+    fingerprints the run ran with; `changed`, those that differed at the end,
+    which make the run not ``produced``.
+
+    `started_at_ns` is when the wrapper started, and `program` says when the
+    program started and exited.  Slurm's elapsed time covers the wrapper, and
+    the wrapper hashes every expected file before and after the program; these
+    keep that time apart from the program's, which is what an experiment
+    measures.  All four times are integer nanoseconds, not float seconds: a
+    JSON reader may parse a float into less precision than was written, an
+    integer it keeps exact.
+
+    ``host`` and the times say where and for how long it ran, so a viewer can
+    show both (and which inputs ran every arm on one node) without asking
     ``sacct`` about every finished task.
     """
+    finished_ns = time.time_ns()
     found: dict[str, dict[str, Any] | None] = {}
     for name in products:
         p = run_dir / name
         found[name] = {"size": p.stat().st_size, "sha256": _sha256(p)} if p.is_file() else None
-    outcome = {
+    outcome: dict[str, Any] = {
         "exit_code": code,
         "signal": killed_by,
-        "started_at": started_at,
-        "finished_at": time.time(),
+        "finished_at_ns": finished_ns,
         "host": socket.gethostname(),
         "products": found,
         "produced": (
             code == 0
             and killed_by is None
+            and not changed
             and all(v is not None and v["size"] > 0 for v in found.values())
         ),
     }
-    tmp = run_dir / (OUTCOME_FILE + ".tmp")
-    tmp.write_text(json.dumps(outcome, indent=2))
-    tmp.replace(run_dir / OUTCOME_FILE)
+    if started_at_ns is not None:
+        outcome["started_at_ns"] = started_at_ns
+    if program is not None:
+        outcome["program_started_at_ns"] = program.program_started_at_ns
+        outcome["program_exited_at_ns"] = program.program_exited_at_ns
+    dependencies = {e.name: {"path": e.path, "sha256": e.sha256} for e in checked}
+    if dependencies:
+        outcome["dependencies"] = dependencies
+    if changed:
+        outcome["dependency_changed"] = changed
+    _publish_outcome(run_dir, outcome)
+    return outcome
+
+
+def write_halted_outcome(run_dir: Path, started_at_ns: int | None = None) -> dict[str, Any]:
+    """``outcome.json`` for a run that did not start because of a halt; the
+    times as in `write_outcome`."""
+    finished_ns = time.time_ns()
+    outcome: dict[str, Any] = {
+        "exit_code": None,
+        "signal": None,
+        "finished_at_ns": finished_ns,
+        "products": {},
+        "produced": False,
+        "halted": True,
+    }
+    if started_at_ns is not None:
+        outcome["started_at_ns"] = started_at_ns
+    run_dir.mkdir(parents=True, exist_ok=True)
+    _publish_outcome(run_dir, outcome)
     return outcome
 
 
@@ -358,6 +517,17 @@ def build_argparser() -> argparse.ArgumentParser:
         default=[],
         help="a file the run must leave in its run dir (repeatable)",
     )
+    run_p.add_argument(
+        "--expect-file",
+        dest="expect_files",
+        nargs=3,
+        action="append",
+        default=[],
+        metavar=("NAME", "PATH", "SHA256"),
+        help="halt unless PATH has this sha256, before and after the run (repeatable)",
+    )
+    run_p.add_argument("--halt-file", help="the campaign's HALTED.json; see the module docstring")
+    run_p.add_argument("--task-id", help="the task's id, for the halt record")
     run_p.add_argument("cmd", nargs=argparse.REMAINDER)
 
     replay_p = sub.add_parser("replay")
@@ -377,19 +547,52 @@ def main(argv: list[str] | None = None) -> int:
         if not cmd:
             print("scut-wrap: no command given", file=sys.stderr)
             return 2
+        started_at_ns = time.time_ns()
         run_dir = Path(args.run_dir or os.environ.get("EXPERIMENT_RUN_DIR", Path.cwd()))
         run_dir.mkdir(parents=True, exist_ok=True)
         clear_outcome(run_dir, args.products)
+        expected = [Expected(*e) for e in args.expect_files]
+        halt_file = Path(args.halt_file) if args.halt_file else None
+
+        # Before anything else, and before the program: see "Halting" above.
+        if halt_file is not None and halt_file.exists():
+            print(f"scut-wrap: the campaign is halted ({halt_file}); not starting", file=sys.stderr)
+            write_halted_outcome(run_dir, started_at_ns)
+            return HALT_EXIT
+        changed = changed_files(expected)
+        if changed:
+            _report_changed(changed, halt_file)
+            if halt_file is not None:
+                create_halt(halt_file, changed, when="start", task_id=args.task_id, run_dir=run_dir)
+            write_halted_outcome(run_dir, started_at_ns)
+            return HALT_EXIT
+
         ctx = Context(run_dir, cmd)
         dump_metadata(ctx, output_envs=args.output_envs)
         parser_mod = load_parser(args.parser) if args.parser else None
+        ctx.program_started_at_ns = time.time_ns()
         try:
             code = run_live(ctx, parser_mod, cmd, redir=args.redir)
         finally:
+            ctx.program_exited_at_ns = time.time_ns()
             ctx.close()
+        changed = changed_files(expected)
+        if changed:
+            _report_changed(changed, halt_file)
+            if halt_file is not None:
+                create_halt(halt_file, changed, when="end", task_id=args.task_id, run_dir=run_dir)
         # After everything else is closed: the sentinel is the last write.
-        write_outcome(run_dir, code, ctx.killed_by, args.products, ctx.start_time)
-        return code
+        write_outcome(
+            run_dir,
+            code,
+            ctx.killed_by,
+            args.products,
+            checked=expected,
+            changed=changed,
+            started_at_ns=started_at_ns,
+            program=ctx,
+        )
+        return HALT_EXIT if changed else code
 
     parser_mod = load_parser(args.parser)
     if args.root:

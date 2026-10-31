@@ -71,6 +71,7 @@ src/scut/
   version.py         numbered campaign dirs and the `latest` symlink
   extend.py          `build --extend`: append new inputs to an existing campaign
   dependencies.py    [dependency.*]: fingerprinted at build, checked before anything runs
+  halt.py            HALTED.json: what each run checks, the scut fingerprint, resuming
   alerts.py          the per-user alert store, the catalogue, the banner
   notify.py          ~/.config/scut/alerts.toml and pushing: desktop, mail, webhook, command
   tally.py           numbered tickets on a shared filesystem: which node's task finished last

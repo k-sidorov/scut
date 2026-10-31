@@ -36,7 +36,7 @@ from typing import TYPE_CHECKING, Any, TypeAlias
 
 from loguru import logger
 
-from scut import __version__, clock, config, dependencies, host, nodes, version
+from scut import __version__, clock, config, dependencies, halt, host, nodes, version
 from scut import tasks as tasks_mod
 from scut import variables as variables_mod
 from scut.config import Refusal, ScutError
@@ -308,7 +308,8 @@ def cmd_plan(args: argparse.Namespace) -> int:
     print(f"    parser    {t.get('parser') or '(none)'}")
     if t.get("output_envs"):
         print("    env.txt   yes")
-    print("    argv      " + " ".join(tasks_mod.task_argv(t, wrapper)))
+    checks = halt.node_checks(data, path)
+    print("    argv      " + " ".join(tasks_mod.task_argv(t, wrapper, checks)))
     return 0
 
 

@@ -68,6 +68,7 @@ ready-made `next` commands. `state` is one of:
 | `failed`      | it finished, some tasks exited non-zero                         | inspect those run dirs' `stderr`; report      |
 | `missed`      | its time passed and it never started (machine off, asleep, late) | ask the user, then reschedule                 |
 | `interrupted` | stopped by `--until` or a signal; cut-off tasks are `pending` again | reschedule to finish the rest              |
+| `halted`      | a dependency changed while it ran; the campaign is halted       | see "Halted campaigns"; report, do not reschedule |
 | `locked`      | another scut run held the same tasks.json                       | find the other run; reschedule after it       |
 | `lost`        | started, then died without recording an outcome (reboot, OOM)   | check `log`; reschedule                       |
 
@@ -215,6 +216,27 @@ mem_per_cpu = 4000
 - A scheduled run that refused when it fired is `failed`, with the reason in its outcome's
   `error`.
 
+## Halted campaigns
+
+Every run checks the declared `file` dependencies and scut's own wrapper again, before and
+after it runs; on Slurm the node also checks that scut itself is the one that submitted.
+The first run to find a change writes `HALTED.json` next to the `tasks.json`, and every
+run after it exits at once with code **75**, starting nothing. Halted tasks go back to
+`pending` (nothing ran, or what ran ran against something else); one that saw the change
+during its run is also flagged `dependency_changed: true` in `tasks.json`.
+
+- You see it as a `campaign.halted` alert, `"halted": {...}` in `scut status --json`
+  (`null` when not halted), a local run that exits 75 with outcome `halted`, and Slurm
+  tasks that `FAILED`. A halted Slurm campaign's queued tasks drain within seconds each;
+  that is intended, do not `scancel` them.
+- **Tell the user** what the halt recorded: which dependency, its path, both hashes, the
+  node and the time. Do not restore, rebuild or reinstall anything yourself, and never
+  delete or move `HALTED.json`.
+- To resume, the user restores what changed; then `scut submit` (or `--local`) checks it,
+  moves `HALTED.json` to `halts/<time>.json` and goes on with the `pending` tasks. If it
+  is still changed, `submit` refuses and says what. If the change was intended, the
+  answer is a new campaign, `scut build`; the old one stays halted.
+
 ## Products, extending, collecting
 
 - `produced` is a field next to `status`: `done` alone means only "exit 0". Report
@@ -292,4 +314,11 @@ scut records what happened while nobody was watching as alerts, in a per-user st
 - Its log: `<version_dir>/schedules/<id>.log`
 - Per-task state and timestamps: `tasks.json`
 - Per-run output: `run_dir/{stdout,stderr,events/}`
-- Per-run outcome (exit code, signal, products, `produced`): `run_dir/outcome.json`
+- Per-run outcome (exit code, signal, products, `produced`, the dependency hashes it ran
+  with, and `halted` or `dependency_changed`): `run_dir/outcome.json`. Its times, as integer
+  nanoseconds since the Unix epoch: `started_at_ns` (wrapper), `program_started_at_ns`,
+  `program_exited_at_ns`, `finished_at_ns`;
+  time a program by the middle two, not by Slurm's elapsed time, which includes the
+  wrapper's dependency checks
+- Why a campaign is halted: `<version_dir>/HALTED.json`; earlier, resumed halts:
+  `<version_dir>/halts/`

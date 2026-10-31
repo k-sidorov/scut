@@ -105,7 +105,7 @@ enable_error_code = [
 # tests/ is not a package (pytest puts it on sys.path), so its modules are
 # top-level; mypy patterns only glob after a dot, hence the list.
 module = [
-    "test_alerts", "test_dependencies", "test_factors", "test_form", "test_golden",
+    "test_alerts", "test_dependencies", "test_factors", "test_form", "test_golden", "test_halt",
     "test_invariants", "test_nodes", "test_notify", "test_parsers", "test_products",
     "test_schedule", "test_schedule_systemd", "test_snapshot", "test_submit", "test_tally",
     "test_toolchain", "test_variables", "test_view", "test_wrap_floor",
