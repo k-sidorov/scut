@@ -70,7 +70,9 @@ def test_run_mode_filter_and_details(tmp_path):
         screen = app.screen
         assert isinstance(screen, DetailsScreen)
         titles = [str(w.border_title) for w in screen.query(Static) if w.border_title]
-        assert titles[:3] == ["command", "outcome.json", "stderr · last 3 lines"]
+        assert titles[0] == "command"
+        assert titles[1].startswith("events · ")  # the program's account, before scut's
+        assert titles[2:4] == ["outcome.json", "stderr · last 3 lines"]
         assert screen.shown.outcome is not None
         assert screen.shown.outcome[0].value == "1"
         # `c` copied the command, as one line a shell can run.

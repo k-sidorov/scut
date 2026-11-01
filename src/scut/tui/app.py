@@ -188,6 +188,12 @@ class DetailsScreen(ModalScreen[None]):
         with VerticalScroll(id="details"):
             yield Static(self._header())
             yield self._section("command", _command(d.argv))
+            # Events first: the program's own account of the run, in the shape
+            # its author chose, is what one opens a task to read.
+            if d.events_file:
+                yield self._section(
+                    f"events · {d.events_file.name} · last {len(d.events)}", _events_table(d.events)
+                )
             if d.outcome is None:
                 yield self._section(
                     OUTCOME_FILE, Text("not yet: the run has not ended", style="dim")
@@ -204,10 +210,6 @@ class DetailsScreen(ModalScreen[None]):
                 )
                 note.append("\n".join(map(str, d.slurm_logs)))
                 yield self._section("submitit logs", note)
-            if d.events_file:
-                yield self._section(
-                    f"events · {d.events_file.name} · last {len(d.events)}", _events_table(d.events)
-                )
         yield Footer()
 
     def _header(self) -> RenderableType:
