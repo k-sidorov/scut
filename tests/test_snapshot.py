@@ -410,15 +410,10 @@ def test_details_of_a_failed_run(tmp_path):
     assert d.argv[d.argv.index("--") + 1 :][:2] == ("python3", "-u")
     assert d.outcome is not None
     assert d.outcome[0] == details.Fact("exit code", "1", bad=True)
-    # `dependencies` (the hashes the run was checked against) is shown as it is.
-    assert [f.label for f in d.outcome] == [
-        "exit code",
-        "started",
-        "finished",
-        "host",
-        "produced",
-        "dependencies",
-    ]
+    # `dependencies` (the hashes the run was checked against) are rows of their
+    # own, not a fact: they say the same in every healthy run.
+    assert [f.label for f in d.outcome] == ["exit code", "started", "finished", "host", "produced"]
+    assert [(dep.name, dep.changed) for dep in d.dependencies] == [("scut-wrapper", False)]
     assert [log.name for log in d.logs] == ["stderr", "stdout"]
     start = next(e for e in d.events if e.type == "start")
     assert start.at is not None
@@ -430,7 +425,7 @@ def test_details_before_a_run_and_a_table_factor_s_tokens(tmp_path):
     tasks_path = build_sleeper(tmp_path)
     d = _details_of(tasks_path, 1, data={"level_tokens": {"arm": {"y": ["--fast", "-k", "3"]}}})
     assert d.factors == (details.FactorLevel("arm", "y", ("--fast", "-k", "3")),)
-    assert (d.outcome, d.logs, d.events_file, d.events) == (None, (), None, ())
+    assert (d.outcome, d.dependencies, d.logs, d.events_file, d.events) == (None, (), (), None, ())
 
 
 def test_details_turn_an_outcome_into_facts(tmp_path):

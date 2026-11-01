@@ -40,6 +40,7 @@ from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen
 from textual.widgets import (
     Button,
+    Collapsible,
     DataTable,
     Footer,
     Input,
@@ -164,6 +165,42 @@ def _events_table(events: tuple[details.Event, ...]) -> Table:
     return table
 
 
+def _dependency_table(deps: tuple[details.Dependency, ...]) -> Table:
+    """One row per checked file.  The sha256 is cut to 12 characters, as scut's
+    messages cut it; a changed file gets a ``found`` column, in red."""
+    changed = any(d.changed for d in deps)
+    table = Table(
+        box=box.SIMPLE_HEAD, show_edge=False, padding=(0, 1), header_style="dim", pad_edge=False
+    )
+    table.add_column("dependency", no_wrap=True)
+    table.add_column("path", overflow="fold")
+    table.add_column("sha256", no_wrap=True)
+    if changed:
+        table.add_column("found", no_wrap=True)
+    for d in deps:
+        style = "bold red" if d.changed else ""
+        found = (d.found or "missing")[:12] if d.changed else ""
+        table.add_row(
+            Text(d.name, style=style),
+            d.path,
+            d.sha256[:12],
+            *([Text(found, style=style)] if changed else []),
+        )
+    return table
+
+
+def _dependencies(deps: tuple[details.Dependency, ...]) -> Collapsible:
+    """Collapsed while every file is as expected: then it says the same in every
+    run.  Open when one changed, since that is why the run ended."""
+    changed = sum(d.changed for d in deps)
+    state = f"{changed} changed" if changed else "unchanged"
+    return Collapsible(
+        Static(_dependency_table(deps)),
+        title=f"dependencies · {len(deps)}, {state}",
+        collapsed=not changed,
+    )
+
+
 class DetailsScreen(ModalScreen[None]):
     """One task in full, a section per thing it has; ``l`` pages its log."""
 
@@ -177,6 +214,9 @@ class DetailsScreen(ModalScreen[None]):
                              background: $surface; padding: 0 1; }
     DetailsScreen .section { height: auto; padding: 0 1;
                              border: round $primary 50%; border-title-color: $text-muted; }
+    DetailsScreen Collapsible { border-top: none; padding: 0; margin-top: 1;
+                                background: transparent; }
+    DetailsScreen Collapsible Contents { padding: 0 0 0 2; }
     """
 
     def __init__(self, task: details.TaskDetails) -> None:
@@ -198,6 +238,11 @@ class DetailsScreen(ModalScreen[None]):
                 yield self._section(
                     OUTCOME_FILE, Text("not yet: the run has not ended", style="dim")
                 )
+            elif d.dependencies:
+                with Vertical(classes="section") as section:
+                    section.border_title = OUTCOME_FILE
+                    yield Static(_fact_grid(d.outcome))
+                    yield _dependencies(d.dependencies)
             else:
                 yield self._section(OUTCOME_FILE, _fact_grid(d.outcome))
             for log in d.logs:

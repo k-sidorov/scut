@@ -1,8 +1,9 @@
 """What the viewer shows that is not a widget: filtering tasks, and one task in full.
 
-One task in full is a `TaskDetails`: its facts, factors, outcome and events
-already parsed and formatted as strings, so that the screen only chooses how
-to draw them (and a test can check them without drawing anything).
+One task in full is a `TaskDetails`: its facts, factors, outcome, the
+dependencies its run checked, and its events, already parsed and formatted as
+strings, so that the screen only chooses how to draw them (and a test can
+check them without drawing anything).
 
 Plain functions over a `Snapshot` and ``tasks.json``, so they are tested
 without a terminal; `scut.tui.app` only lays out what they return.
@@ -13,7 +14,7 @@ from __future__ import annotations
 import fnmatch
 import json
 import signal
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -151,6 +152,19 @@ class Event:
 
 
 @dataclass(frozen=True, slots=True)
+class Dependency:
+    """One file a run checked before it started (``outcome.json``'s ``dependencies``)."""
+
+    name: str
+    path: str
+    sha256: str
+    #: Its sha256 when the run found it different (``dependency_changed``); None
+    #: if it was missing or unreadable.  Meaningful only when `changed`.
+    found: str | None = None
+    changed: bool = False
+
+
+@dataclass(frozen=True, slots=True)
 class TaskDetails:
     """Everything about one task: where, what ran, how it ended, its logs."""
 
@@ -162,6 +176,9 @@ class TaskDetails:
     argv: tuple[str, ...]
     #: ``outcome.json`` as facts; None until the run has ended.
     outcome: tuple[Fact, ...] | None
+    #: The files the run checked, from ``outcome.json``: kept out of `outcome`
+    #: because they are the same in every healthy run, and drawn as a table.
+    dependencies: tuple[Dependency, ...]
     logs: tuple[LogTail, ...]
     #: submitit's logs, listed when the run dir has no stdout/stderr of its own.
     slurm_logs: tuple[Path, ...]
@@ -192,13 +209,15 @@ def details(task: Task, view: TaskView, data: TasksFile, tasks_path: Path) -> Ta
     )
     has_own_logs = (run_dir / "stdout").exists() or (run_dir / "stderr").exists()
     events_file = newest_events(run_dir)
+    outcome = _read_outcome(run_dir)
     return TaskDetails(
         id=task["id"],
         view=view,
         facts=tuple(facts),
         factors=factors,
         argv=tuple(task_argv(task, data)),
-        outcome=_outcome(run_dir),
+        outcome=None if outcome is None else _outcome(outcome),
+        dependencies=() if outcome is None else _dependencies(outcome),
         logs=tuple(
             LogTail(name, tuple(got))
             for name in ("stderr", "stdout")
@@ -232,19 +251,68 @@ def duration(seconds: float) -> str:
     return str(timedelta(seconds=round(seconds)))
 
 
-def _outcome(run_dir: Path) -> tuple[Fact, ...] | None:
-    """``outcome.json`` (written by `scut.wrap`) as facts: times as times, products
-    one per line.  A field this scut does not know is shown as it is."""
+def _read_outcome(run_dir: Path) -> dict[str, object] | None:
+    """``outcome.json`` (written by `scut.wrap`), or None until the run has ended."""
     try:
         outcome = json.loads((run_dir / OUTCOME_FILE).read_text())
     except (FileNotFoundError, json.JSONDecodeError):
         return None
+    return outcome if isinstance(outcome, dict) else None
+
+
+def _dependencies(outcome: Mapping[str, object]) -> tuple[Dependency, ...]:
+    """``dependencies`` and ``dependency_changed`` as one row per file.
+
+    A changed file normally appears in both; one that is only in
+    ``dependency_changed`` is listed all the same, so a halt is never hidden.
+    """
+    declared = outcome.get("dependencies")
+    changed_list = outcome.get("dependency_changed")
+    changed = {
+        str(c.get("dependency")): c
+        for c in (changed_list if isinstance(changed_list, list) else [])
+        if isinstance(c, dict)
+    }
+    out = []
+    for name, rec in (declared if isinstance(declared, dict) else {}).items():
+        if not isinstance(rec, dict):
+            continue
+        c = changed.pop(name, None)
+        out.append(
+            Dependency(
+                name=name,
+                path=str(rec.get("path", "?")),
+                sha256=str(rec.get("sha256", "?")),
+                found=None if c is None or c.get("found") is None else str(c["found"]),
+                changed=c is not None,
+            )
+        )
+    out += [
+        Dependency(
+            name=name,
+            path=str(c.get("path", "?")),
+            sha256=str(c.get("expected", "?")),
+            found=None if c.get("found") is None else str(c["found"]),
+            changed=True,
+        )
+        for name, c in changed.items()
+    ]
+    return tuple(out)
+
+
+def _outcome(raw: Mapping[str, object]) -> tuple[Fact, ...]:
+    """``outcome.json`` as facts: times as times, products one per line.  A field
+    this scut does not know is shown as it is; the dependencies are left to
+    `_dependencies`."""
+    outcome = dict(raw)
+    outcome.pop("dependencies", None)
+    outcome.pop("dependency_changed", None)
     out = []
     code = outcome.pop("exit_code", None)
     out.append(Fact("exit code", str(code), bad=code != 0))
     if (sig := outcome.pop("signal", None)) is not None:
         try:
-            name = signal.Signals(sig).name
+            name = signal.Signals(sig).name if isinstance(sig, int) else "?"
         except ValueError:
             name = "?"
         out.append(Fact("killed by", f"signal {sig} ({name})", bad=True))
@@ -266,8 +334,9 @@ def _outcome(run_dir: Path) -> tuple[Fact, ...] | None:
     if "produced" in outcome:
         produced = bool(outcome.pop("produced"))
         out.append(Fact("produced", "yes" if produced else "no", bad=not produced))
-    for name, found in (outcome.pop("products", None) or {}).items():
-        if found is None:
+    products = outcome.pop("products", None)
+    for name, found in (products if isinstance(products, dict) else {}).items():
+        if not isinstance(found, dict):
             out.append(Fact(f"  {name}", "missing", bad=True))
         else:
             size = found.get("size")

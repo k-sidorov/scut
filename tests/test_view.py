@@ -11,9 +11,10 @@ import json
 from pathlib import Path
 
 from test_schedule import build_sleeper
-from textual.widgets import DataTable, Static
+from textual.widgets import Collapsible, DataTable, Static
 
 from scut.submit import local
+from scut.tui import details
 from scut.tui.app import DetailsScreen, ViewApp
 
 
@@ -69,14 +70,52 @@ def test_run_mode_filter_and_details(tmp_path):
         assert rows(app) == ["sleep/arm=y/cases/b"]
         screen = app.screen
         assert isinstance(screen, DetailsScreen)
-        titles = [str(w.border_title) for w in screen.query(Static) if w.border_title]
+        titles = [str(w.border_title) for w in screen.query(".section")]
         assert titles[0] == "command"
         assert titles[1].startswith("events · ")  # the program's account, before scut's
         assert titles[2:4] == ["outcome.json", "stderr · last 3 lines"]
         assert screen.shown.outcome is not None
         assert screen.shown.outcome[0].value == "1"
+        # The wrapper checks itself: a dependency, in its table, collapsed.
+        deps = screen.shown.dependencies
+        assert [d.name for d in deps] == ["scut-wrapper"]
+        assert not any(f.label == "dependencies" for f in screen.shown.outcome)
+        assert screen.query_one(Collapsible).collapsed
         # `c` copied the command, as one line a shell can run.
         assert "sleeper.py --seconds 0.1 --arm y" in app.clipboard
         assert "\\" not in app.clipboard
 
     run_app(tasks_path, ["f", "enter", "c"], check_failed)
+
+
+def test_dependencies_as_rows_with_the_changed_ones_marked():
+    sha = {"a": "1" * 64, "b": "2" * 64, "c": "3" * 64}
+    outcome = {
+        "exit_code": None,
+        "dependencies": {
+            "a": {"path": "/x/a", "sha256": sha["a"]},
+            "b": {"path": "/x/b", "sha256": sha["b"]},
+        },
+        "dependency_changed": [
+            {"dependency": "b", "path": "/x/b", "expected": sha["b"], "found": None},
+            # Not in `dependencies`: still listed, so a halt is never hidden.
+            {"dependency": "c", "path": "/x/c", "expected": sha["c"], "found": "f" * 64},
+        ],
+    }
+    assert details._dependencies(outcome) == (
+        details.Dependency("a", "/x/a", sha["a"]),
+        details.Dependency("b", "/x/b", sha["b"], found=None, changed=True),
+        details.Dependency("c", "/x/c", sha["c"], found="f" * 64, changed=True),
+    )
+    facts = details._outcome(outcome)
+    assert not any(f.label.startswith("dependenc") for f in facts)
+
+
+def test_dependencies_open_only_when_one_changed():
+    from scut.tui.app import _dependencies
+
+    same = details.Dependency("a", "/x/a", "1" * 64)
+    assert _dependencies((same,)).collapsed
+    assert not _dependencies(
+        (same, details.Dependency("b", "/x/b", "2" * 64, changed=True))
+    ).collapsed
