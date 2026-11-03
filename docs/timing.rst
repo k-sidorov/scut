@@ -54,9 +54,12 @@ Choose
    .. tab-item:: Monash M3
       :sync: m3
 
-      Node features include CPU vendor and model (e.g. ``amd,EPYC9534,r9``),
-      and ``--constraint`` selects them. Whether ``comp`` itself is mixed is
-      not stated in the documentation: check ``scut doctor``.
+      M3 has Intel and AMD nodes, and node features name CPU vendor and model
+      (e.g. ``amd,EPYC9534,r9``), which ``--constraint`` selects. The
+      documentation does not say whether ``comp`` itself mixes them: check
+      the partition's features in ``scut doctor`` before a campaign, and the
+      ``features`` column of ``scut nodes`` after one; pin a type with
+      ``constraint`` if they differ.
 
 ``scut nodes`` reads each node's features at report time, with one ``sinfo``
 call. Run it on the cluster soon after the campaign, while the nodes are

@@ -144,7 +144,7 @@ def _recording_submitit(monkeypatch) -> dict:
 
 
 def test_constraint_and_qos_reach_sbatch(tmp_path, monkeypatch):
-    """A mixed partition (M3's `comp`: Intel and AMD) needs a CPU type pinned,
+    """A partition with Intel and AMD nodes (M3 has both) needs a CPU type pinned,
     and a site with many QOS may need one named."""
     config = MINIMAL_CONFIG.replace(
         'account = "a"\n', 'account = "a"\nconstraint = "amd"\nqos = "normal"\n'

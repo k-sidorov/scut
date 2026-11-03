@@ -20,7 +20,8 @@ those.
 .. _M3 dirs: https://docs.erc.monash.edu/Compute/HPC/M3/Files/KeyDirectories/
 .. _M3 python: https://docs.erc.monash.edu/Compute/HPC/M3/Software/Python/
 .. _M3 batch: https://docs.erc.monash.edu/Compute/HPC/M3/RunningJobsOnM3/BatchJobs/
-.. _M3 ssh: https://docs.erc.monash.edu/Compute/HPC/M3/ConnectingToM3/SSH/
+.. _M3 how: https://docs.erc.monash.edu/Compute/HPC/M3/GettingStarted/HowM3Works/
+.. _M3 overquota: https://docs.erc.monash.edu/Compute/HPC/M3/Files/RunOverQuota/
 
 .. list-table::
    :header-rows: 1
@@ -36,10 +37,10 @@ those.
        also ``m3i``, ``m3j``, ``m3m``, ``short``, ...
    * - CPU types within a partition
      - one kind per partition (phase 1 / phase 2 nodes) (`DB slurm`_)
-     - **Unconfirmed.** Node features include ``amd,EPYC9534,r9`` on a
-       ``comp`` node; ``cascadelake,Xeon-Gold-5220R`` appears on a node of
-       another partition (`M3 resources`_). Whether ``comp`` mixes them: run
-       ``scut doctor``
+     - **Unconfirmed.** M3 has both: a sample lists a ``comp`` node with
+       ``amd,EPYC9534,r9`` and a ``peach`` node with
+       ``cascadelake,r9,Xeon-Gold-5220R,intel`` (`M3 resources`_). The docs do
+       not show ``comp`` itself mixing vendors: run ``scut doctor``
    * - Selecting a CPU type
      - not needed
      - ``--constraint``, e.g. ``intel``; Intel-built binaries can fail on
@@ -90,11 +91,14 @@ those.
    * - Per-job local disk
      - (not stated)
      - ``/tmp`` in a job is a larger local filesystem, deleted when the job
-       ends; the docs name ``TEMPDIR`` (not ``TMPDIR``) for redirecting temp
-       files (`M3 dirs`_). **Unconfirmed** which one jobs set
+       ends (`M3 dirs`_). The docs name both variables for redirecting temp
+       files: ``TEMPDIR`` (`M3 dirs`_) and ``TMPDIR``, whose example uses the
+       retired ``/scratch`` (`M3 overquota`_). **Unconfirmed** which one jobs
+       get
    * - Login nodes
      - "only for setting up and starting your jobs" (`DB root`_)
-     - "please don't put a heavy load on the login nodes" (`M3 ssh`_)
+     - "We will kill any heavyweight processes that we find on the login node
+       and notify you when this happens" (`M3 how`_)
    * - Compute-node network
      - none (measured)
      - **unconfirmed**

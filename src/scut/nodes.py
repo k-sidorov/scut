@@ -12,8 +12,8 @@ the fact, so it works on campaigns already in flight or long finished.
 
 Each node's **features** (``sinfo``'s ``%f``: CPU vendor and model, on sites
 that label them) come from one ``sinfo`` call at report time, not from a
-per-task record: a partition that mixes CPU types (Monash M3's ``comp`` mixes
-Intel and AMD) can put two inputs on different hardware even when each
+per-task record: a partition that mixes CPU types (Monash M3 has both Intel
+and AMD nodes) can put two inputs on different hardware even when each
 input's arms share a node, and the analysis has to be able to see that.  They
 are the node's features *now*, which is right unless a node was relabelled
 since the run.  A saved sacct may come from another cluster, so with
