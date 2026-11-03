@@ -39,6 +39,7 @@ it is.
    :maxdepth: 2
    :caption: Reference
 
+   slurm
    cli
    agents
    design

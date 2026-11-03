@@ -20,7 +20,7 @@ Anywhere
 ``scut submit`` submits nothing: "no quota headroom"
    Your queued and running jobs already fill the quota: the submit limit
    that applies to your jobs (``scut doctor`` shows it and where it comes
-   from; `Slurm's limit hierarchy <https://slurm.schedmd.com/resource_limits.html>`__). Run ``scut submit`` again once some finish.
+   from; :doc:`slurm`). Run ``scut submit`` again once some finish.
 
 "account ... runs 1 task at a time" (a warning at submit, or in ``scut doctor``)
    The account's association limits will make a large campaign slow. It

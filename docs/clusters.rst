@@ -2,7 +2,9 @@
 Cluster facts
 =============
 
-What scut depends on, for each cluster it has been used on. Every cell names
+What scut depends on, for each cluster it has been used on: facts only.
+How scut uses each of them is in :doc:`slurm`, so a new cluster needs only a
+column here. Every cell names
 its source: a documentation page (read on 2026-11-03), or someone who checked
 on the machine. **Unconfirmed** marks what the documentation does not state,
 or states inconsistently; ``scut doctor`` on the machine answers most of
@@ -77,7 +79,7 @@ those.
        innovation runs "no more than 4 jobs running simultaneously" (`DB
        accounts`_): the live limit is stricter. Education: 8 running, 100
        queued (`DB accounts`_). Which of these apply follows Slurm's
-       hierarchy (`Slurm's limit hierarchy <https://slurm.schedmd.com/resource_limits.html>`__): QOS ``normal``'s 10000 submitted overrides
+       hierarchy (:doc:`slurm`): QOS ``normal``'s 10000 submitted overrides
        the association's MaxSubmit, so the submit quota is 10000 on both
        accounts; running jobs and wall time come from the association.
        ``scut doctor`` shows yours, with the level each came from
@@ -113,8 +115,27 @@ those.
      - "only for setting up and starting your jobs" (`DB root`_)
      - "We will kill any heavyweight processes that we find on the login node
        and notify you when this happens" (`M3 how`_)
+   * - Partition QOS
+     - none on ``compute-p2`` (``QoS=N/A``; Konstantin, 2026-11-03)
+     - **unconfirmed**: run ``scut doctor``
+   * - QOS flags
+     - every QOS has ``DenyOnLimit``: a job over a QOS limit is rejected at
+       submission, not left pending (``sacctmgr``; Konstantin, 2026-11-03)
+     - **unconfirmed**
+   * - sbatch requirements
+     - ``--ntasks`` must be given (measured, issue #10, 2026-10-27); scut
+       always passes ``--ntasks=1``
+     - (not stated)
+   * - Slurm mail
+     - ``--mail-user`` is rejected: "Mail is always sent to the mailbox
+       coupled to your TU Delft NetID account". An array sends one "Slurm
+       Array Summary" mail, under the job name given at submission (renaming
+       a running job does not change it). ``MailProg`` is ``/bin/mail``, and a
+       compute node can send mail with it, from your own address (measured,
+       issue #10, 2026-10-27)
+     - (not checked)
    * - Compute-node network
-     - none (measured)
+     - none (measured, issue #10, 2026-10-27)
      - **unconfirmed**
    * - Accounting tools
      - ``sacct``
