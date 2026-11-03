@@ -34,7 +34,7 @@ from __future__ import annotations
 
 import json
 import subprocess
-from dataclasses import fields
+from dataclasses import dataclass, fields
 from pathlib import Path
 
 from loguru import logger
@@ -52,27 +52,45 @@ CHUNK = 1000  # per-sbatch-array cap (MaxArraySize), not a per-run cap
 FALLBACK_QUOTA = 500
 
 
-def get_submit_quota() -> int | None:
-    """``sacctmgr show qos format=MaxSubmitPU``, first non-blank value.
+@dataclass(frozen=True)
+class SubmitQuota:
+    """A ``MaxSubmitPU`` and the QOS it was read from (`scut doctor` shows both)."""
+
+    #: The QOS whose row held the value.
+    qos: str
+    #: Its ``MaxSubmitPU``: how many jobs of ours may be queued or running at once.
+    max_submit: int
+
+
+#: ``sacctmgr``'s query for the quota; one row per QOS, ``name|MaxSubmitPU``.
+QOS_QUERY = ["sacctmgr", "show", "qos", "format=Name,MaxSubmitPU", "--parsable2", "--noheader"]
+
+
+def parse_submit_quota(stdout: str) -> SubmitQuota | None:
+    """The first QOS row of `QOS_QUERY`'s output with a ``MaxSubmitPU`` set.
 
     Fragile by construction (it breaks if a second QOS ever sets this field),
-    but this is the actual mechanism, and it matches what is observed working.
+    but this is the actual mechanism, and it matches what is observed working
+    on DelftBlue.  On a site with several QOS it can pick the wrong one, which
+    is why `scut doctor` names the QOS it picked.
     """
+    for line in stdout.splitlines():
+        name, _, value = line.strip().partition("|")
+        try:
+            return SubmitQuota(qos=name, max_submit=int(value))
+        except ValueError:
+            continue
+    return None
+
+
+def get_submit_quota() -> int | None:
+    """``MaxSubmitPU``, as `parse_submit_quota` picks it; None if no QOS sets one."""
     try:
-        r = subprocess.run(
-            ["sacctmgr", "show", "qos", "format=MaxSubmitPU", "--parsable2", "--noheader"],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        for token in r.stdout.split():
-            try:
-                return int(token)
-            except ValueError:
-                continue
+        r = subprocess.run(QOS_QUERY, capture_output=True, text=True, check=False)
     except FileNotFoundError:
         raise ScutError("sacctmgr not found; please check your Slurm configuration") from None
-    return None
+    quota = parse_submit_quota(r.stdout)
+    return quota.max_submit if quota else None
 
 
 def _array_task_count(job_id: str) -> int:

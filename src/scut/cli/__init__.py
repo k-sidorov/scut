@@ -15,6 +15,7 @@ Verbs, in the order a campaign uses them::
     scut schedule list                           # what is scheduled, and how it went
     scut alerts                                  # what happened while nobody watched
     scut agent-help                              # the operating manual for agents
+    scut doctor                                  # what scut infers about this machine
 
 ``plan``/``submit``/``status``/``nodes``/``collect`` default to
 ``<experiment_root>/latest/tasks.json`` when given no path, because that is the
@@ -528,6 +529,12 @@ def cmd_replay(args: argparse.Namespace) -> int:
     return wrap.main(argv)
 
 
+def cmd_doctor(args: argparse.Namespace) -> int:
+    from scut import doctor
+
+    return doctor.main(json_out=args.json)
+
+
 def _here() -> str:
     """For ``--help`` of a command that only some machines may run."""
     return f"Here: {host.describe()}."
@@ -782,6 +789,15 @@ def _add_replay_parser(sub: Subcommands) -> None:
     rp.set_defaults(func=cmd_replay)
 
 
+def _add_doctor_parser(sub: Subcommands) -> None:
+    d = sub.add_parser(
+        "doctor",
+        help="what scut infers about this machine (read-only; paste it when asking for help)",
+    )
+    d.add_argument("--json", action="store_true")
+    d.set_defaults(func=cmd_doctor)
+
+
 _SUBCOMMANDS = (
     _add_build_parser,
     _add_plan_parser,
@@ -794,6 +810,7 @@ _SUBCOMMANDS = (
     _add_nodes_parser,
     _add_run_parser,
     _add_replay_parser,
+    _add_doctor_parser,
 )
 
 

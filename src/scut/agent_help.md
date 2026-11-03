@@ -23,6 +23,11 @@ without runs them only through `scut submit --local`; `scut --help` says which t
 machine is. The other is refused, and the `remedy` says what to do. Do not look for a way around it: on a cluster, smoke-test by
 building over a tiny glob and submitting that, never with a local run on the login node.
 
+On a cluster you have not used scut on before, run `scut doctor --json` once first: it
+reports what scut infers about the machine (wrapper `python3`, submit quota and the QOS it
+came from, `MaxArraySize`, partitions and node features, the user's accounts) and changes
+nothing. Show the user any `warn` or `unknown` finding before submitting.
+
 On a cluster you are a guest on a shared machine whose staff watch how it is used:
 
 - Start nothing that keeps running on the login node: no servers, no `watch`, no
