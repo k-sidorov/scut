@@ -276,6 +276,7 @@ experiments/
     HALTED.json                    only while halted: which dependency changed, where, when
     halts/<time>.json              earlier halts, archived when the campaign resumed
     slurmlogs/
+    nodes.tsv                      from `scut nodes`: each task's node, state, elapsed, features
     experiments/run/seed=1+solver=cbc/instances/setA/p1/
         stdout  stderr  argv.json  events/events-<ts>.jsonl  outcome.json
 ```
@@ -291,6 +292,11 @@ wrapper started), `program_started_at_us`, `program_exited_at_us` and `finished_
 outcome was written).
 The program's own time is the middle span; the outer two are the wrapper's, mostly hashing
 the dependencies before and after the run, and Slurm's elapsed time counts them too.
+
+`scut nodes` adds each node's features (CPU vendor and model, on sites that label nodes)
+from one `sinfo` call, and warns when the campaign ran on more than one kind. It asks
+`sinfo` only when it asked `sacct`: a saved sacct (`--sacct-file`) may be another
+cluster's, so its features come from `--sinfo-file`, a saved `sinfo -N -h -o '%N|%f'`.
 
 Run directories are named by their factors and their input path, so you can find a cell by
 `ls` and a `grep`, without decoding a positional index.

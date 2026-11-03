@@ -185,7 +185,8 @@ mem_per_cpu = 4000
 - If timings matter and `scut doctor` shows a partition whose nodes have different CPU
   features (e.g. Intel and AMD), set `[slurm] constraint` to one of them, and tell the
   user: a mixed partition can put two inputs on different CPU types even when each
-  input's arms share a node pool.
+  input's arms share a node pool. After a run, `scut nodes` writes each task's node
+  features to `nodes.tsv` and warns if more than one kind was used.
 
 ### Products and dependencies
 
