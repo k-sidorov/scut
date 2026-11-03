@@ -109,7 +109,7 @@ def test_a_missing_slurm_key_is_refused_at_submit_not_at_build(tmp_path, monkeyp
     partial = MINIMAL_CONFIG.replace('account = "a"\n', "").replace("cpus = 1\n", "")
     tasks = _built(tmp_path, partial)
     calls = _fake_squeue(monkeypatch)
-    monkeypatch.setattr(slurm, "get_submit_quota", lambda: pytest.fail("asked for the quota"))
+    monkeypatch.setattr(slurm, "get_submit_quota", lambda _spec: pytest.fail("asked for the quota"))
     with pytest.raises(Refusal) as e:
         slurm.submit(tasks)
     assert "[slurm].account" in e.value.message
@@ -138,7 +138,7 @@ def _recording_submitit(monkeypatch) -> dict:
             return SimpleNamespace(job_id="9_0")
 
     monkeypatch.setitem(sys.modules, "submitit", SimpleNamespace(AutoExecutor=Executor))
-    monkeypatch.setattr(slurm, "get_submit_quota", lambda: 100)
+    monkeypatch.setattr(slurm, "get_submit_quota", lambda _spec: 100)
     monkeypatch.setattr(slurm, "current_submitted_count", lambda: 0)
     return params
 
@@ -173,3 +173,63 @@ def test_a_constraint_that_is_not_a_string_is_refused(tmp_path):
     tasks = _built(tmp_path, config)
     with pytest.raises(Refusal, match=r"\[slurm\]\.constraint"):
         slurm.slurm_spec(json.loads(tasks.read_text()), tasks)
+
+
+QOS_FIXTURES = Path(__file__).parent / "fixtures" / "qos"
+
+
+def _fake_sacctmgr(monkeypatch, cluster: str, *, assoc_missing: bool = False) -> list:
+    """`sacctmgr` answering from tests/fixtures/qos/<cluster>.{qos,assoc}."""
+    calls = []
+
+    def fake_run(argv, **kwargs):
+        calls.append(argv)
+        kind = argv[2]  # sacctmgr show <qos|assoc>
+        if kind == "assoc" and assoc_missing:
+            return subprocess.CompletedProcess(argv, 1, "", "permission denied\n")
+        out = (QOS_FIXTURES / f"{cluster}.{kind}").read_text()
+        return subprocess.CompletedProcess(argv, 0, out, "")
+
+    monkeypatch.setattr("scut.submit.slurm.subprocess.run", fake_run)
+    return calls
+
+
+SPEC = SlurmSpec(experiment_name="t", partition="p", account="nq46")
+
+
+@pytest.mark.parametrize(
+    ("cluster", "spec", "expected"),
+    [
+        # One QOS sets it: same answer as the old first-non-blank rule.
+        ("single-qos", SPEC, slurm.SubmitQuota("normal", 500, "your default QOS")),
+        # Several do: the user's default QOS, not the first row.
+        ("many-qos", SPEC, slurm.SubmitQuota("medium", 300, "your default QOS")),
+        # [slurm].qos names the one sbatch will use.
+        (
+            "many-qos",
+            SlurmSpec("t", "p", "nq46", qos="short"),
+            slurm.SubmitQuota("short", 200, "[slurm].qos"),
+        ),
+    ],
+)
+def test_quota_comes_from_the_qos_that_applies(monkeypatch, cluster, spec, expected):
+    _fake_sacctmgr(monkeypatch, cluster)
+    assert slurm.read_submit_quota(spec) == expected
+
+
+def test_quota_falls_back_to_the_first_qos_without_an_association(monkeypatch):
+    """No association to read: today's rule, unchanged."""
+    _fake_sacctmgr(monkeypatch, "many-qos", assoc_missing=True)
+    quota = slurm.read_submit_quota(SPEC)
+    assert quota == slurm.SubmitQuota("normal", 1000, "the first QOS that sets one")
+
+
+def test_quota_falls_back_when_the_applicable_qos_sets_none(monkeypatch):
+    _fake_sacctmgr(monkeypatch, "many-qos")
+    quota = slurm.read_submit_quota(SlurmSpec("t", "p", "nq46", qos="gpu"))
+    assert quota == slurm.SubmitQuota("normal", 1000, "the first QOS that sets one")
+
+
+def test_get_submit_quota_is_the_number(monkeypatch):
+    _fake_sacctmgr(monkeypatch, "many-qos")
+    assert slurm.get_submit_quota(SPEC) == 300

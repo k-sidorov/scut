@@ -27,11 +27,15 @@ quietly corrupting a comparison:
   last ``submitted`` task, ``campaign.finished`` is emitted (`scut.alerts`).
 * **The quota is read, not assumed.**  Submitting past ``MaxSubmitPU`` fails the
   whole ``sbatch``, so ``scut submit`` is designed to be run repeatedly: each
-  run drains as much of the backlog as the quota allows.
+  run drains as much of the backlog as the quota allows.  It is the limit of
+  the QOS the jobs will run under (``[slurm].qos``, else the association's
+  default), falling back to the first QOS that sets one, which is all scut
+  did before a site with several QOS per user showed it to be a guess.
 """
 
 from __future__ import annotations
 
+import getpass
 import json
 import subprocess
 from dataclasses import MISSING, dataclass, fields
@@ -52,44 +56,113 @@ CHUNK = 1000  # per-sbatch-array cap (MaxArraySize), not a per-run cap
 FALLBACK_QUOTA = 500
 
 
+#: Why a quota came from the first QOS row: the old rule, kept as the fallback.
+FIRST_QOS = "the first QOS that sets one"
+
+
 @dataclass(frozen=True)
 class SubmitQuota:
-    """A ``MaxSubmitPU`` and the QOS it was read from (`scut doctor` shows both)."""
+    """A ``MaxSubmitPU``, the QOS it was read from, and why that QOS
+    (`scut doctor` shows all three)."""
 
     #: The QOS whose row held the value.
     qos: str
     #: Its ``MaxSubmitPU``: how many jobs of ours may be queued or running at once.
     max_submit: int
+    #: Why this QOS: ``[slurm].qos``, ``your default QOS``, ...
+    how: str = FIRST_QOS
 
 
 #: ``sacctmgr``'s query for the quota; one row per QOS, ``name|MaxSubmitPU``.
 QOS_QUERY = ["sacctmgr", "show", "qos", "format=Name,MaxSubmitPU", "--parsable2", "--noheader"]
 
 
-def parse_submit_quota(stdout: str) -> SubmitQuota | None:
-    """The first QOS row of `QOS_QUERY`'s output with a ``MaxSubmitPU`` set.
+def assoc_query(user: str) -> list[str]:
+    """``sacctmgr``'s query for `user`'s associations: ``account|qos,qos|default``."""
+    return [
+        "sacctmgr",
+        "show",
+        "assoc",
+        f"user={user}",
+        "format=Account,QOS,DefaultQOS",
+        "--parsable2",
+        "--noheader",
+    ]
 
-    Fragile by construction (it breaks if a second QOS ever sets this field),
-    but this is the actual mechanism, and it matches what is observed working
-    on DelftBlue.  On a site with several QOS it can pick the wrong one, which
-    is why `scut doctor` names the QOS it picked.
+
+@dataclass(frozen=True)
+class ApplicableQos:
+    """The QOS a job of ours will run under, as far as scut can tell."""
+
+    name: str
+    #: Why scut thinks so; becomes `SubmitQuota.how`.
+    how: str
+
+
+def applicable_qos(assoc_stdout: str, account: str | None, qos: str | None) -> ApplicableQos | None:
+    """The QOS sbatch will use: `qos` if the config names one, else the
+    association's default QOS, else the only QOS it allows; None if unclear.
+
+    Rows of `account` are preferred, since that is what the job is charged
+    to; a user with one association needs no account to be named.
     """
-    for line in stdout.splitlines():
-        name, _, value = line.strip().partition("|")
-        try:
-            return SubmitQuota(qos=name, max_submit=int(value))
-        except ValueError:
-            continue
+    if qos:
+        return ApplicableQos(qos, "[slurm].qos")
+    rows = []
+    for line in assoc_stdout.splitlines():
+        if line.strip():
+            cells = [c.strip() for c in line.split("|")]
+            rows.append([*cells, "", "", ""][:3])  # account, qos list, default qos
+    rows = [r for r in rows if r[0] == account] or rows
+    defaults = {r[2] for r in rows if r[2]}
+    if len(defaults) == 1:
+        return ApplicableQos(defaults.pop(), "your default QOS")
+    allowed = {q for r in rows for q in r[1].split(",") if q}
+    if len(allowed) == 1:
+        return ApplicableQos(allowed.pop(), "the only QOS you may use")
     return None
 
 
-def get_submit_quota() -> int | None:
-    """``MaxSubmitPU``, as `parse_submit_quota` picks it; None if no QOS sets one."""
+def choose_submit_quota(qos_stdout: str, applicable: ApplicableQos | None) -> SubmitQuota | None:
+    """``MaxSubmitPU`` of the `applicable` QOS, from `QOS_QUERY`'s output.
+
+    When it is unknown or sets none, the first QOS row that sets one: the
+    rule scut always had, which matches what is observed on DelftBlue but
+    can pick the wrong QOS on a site with several (Monash M3 gives each user
+    about six).  Falling back to it, rather than to `FALLBACK_QUOTA`, keeps
+    every site where the new rule finds nothing exactly as it was.
+    """
+    rows = [line.strip().partition("|") for line in qos_stdout.splitlines()]
+    values = {name: value for name, _, value in rows if value.strip().isdigit()}
+    if applicable and applicable.name in values:
+        return SubmitQuota(applicable.name, int(values[applicable.name]), applicable.how)
+    if not values:
+        return None
+    first = next(iter(values))  # dicts keep sacctmgr's row order
+    return SubmitQuota(first, int(values[first]))
+
+
+def _sacctmgr(argv: list[str]) -> str:
     try:
-        r = subprocess.run(QOS_QUERY, capture_output=True, text=True, check=False)
+        r = subprocess.run(argv, capture_output=True, text=True, check=False)
     except FileNotFoundError:
         raise ScutError("sacctmgr not found; please check your Slurm configuration") from None
-    quota = parse_submit_quota(r.stdout)
+    if r.returncode != 0:
+        logger.debug(f"{' '.join(argv)} exited {r.returncode}: {r.stderr.strip()}")
+    return r.stdout
+
+
+def read_submit_quota(spec: SlurmSpec) -> SubmitQuota | None:
+    """The quota for a submission under `spec`; see `choose_submit_quota`."""
+    applicable = applicable_qos(_sacctmgr(assoc_query(getpass.getuser())), spec.account, spec.qos)
+    return choose_submit_quota(_sacctmgr(QOS_QUERY), applicable)
+
+
+def get_submit_quota(spec: SlurmSpec) -> int | None:
+    """``MaxSubmitPU`` for `spec`'s jobs; None if no QOS sets one."""
+    quota = read_submit_quota(spec)
+    if quota:
+        logger.debug(f"MaxSubmitPU {quota.max_submit} from QOS {quota.qos} ({quota.how})")
     return quota.max_submit if quota else None
 
 
@@ -245,7 +318,7 @@ def _submit(tasks_path: Path, *, limit: int | None = None) -> int:
     halt.check(data, tasks_path)
     slurm_cfg, limits = slurm_spec(data, tasks_path)
 
-    quota = get_submit_quota()
+    quota = get_submit_quota(slurm_cfg)
     if quota is None:
         logger.warning(f"MaxSubmitJobsPU not found — using fallback of {FALLBACK_QUOTA}")
         quota = FALLBACK_QUOTA

@@ -1,0 +1,8 @@
+`sacctmgr` outputs for the submit-quota tests (test_submit.py), one cluster each:
+
+  <cluster>.qos     sacctmgr show qos format=Name,MaxSubmitPU --parsable2 --noheader
+  <cluster>.assoc   sacctmgr show assoc user=$USER format=Account,QOS,DefaultQOS --parsable2 --noheader
+
+single-qos and many-qos are synthetic: the shape of a site with one QOS that
+sets MaxSubmitPU, and one where several do and the user's default is not the
+first. Replace or add real outputs (from `scut doctor --json`) as they arrive.

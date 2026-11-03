@@ -73,7 +73,7 @@ def test_reports_what_scut_infers_on_a_slurm_host(monkeypatch, capsys):
     assert _finding(report, "slurm version")["value"] == "slurm 23.02.7"
     quota = _finding(report, "submit quota")
     assert (quota["value"], quota["verdict"]) == ("500", "ok")
-    assert "`normal`" in quota["note"]
+    assert quota["note"] == "from QOS `normal`: your default QOS"
     assert _finding(report, "MaxArraySize")["verdict"] == "ok"
     assert _finding(report, "sacct")["value"] == "answers"
     assert "Python 3.11.4" in _finding(report, "wrapper python3")["value"]
@@ -101,14 +101,35 @@ def test_text_report_has_the_tables(monkeypatch, capsys):
     assert "research-eemcs-st" in out
 
 
-def test_quota_names_the_qos_it_came_from_when_several_set_one(monkeypatch, capsys):
-    """On a site with many QOS, scut's first-non-blank rule can pick the wrong
-    one; doctor says which it picked and that others exist."""
-    _fake(monkeypatch, {**ANSWERS, ("sacctmgr", "show", "qos"): "normal|1000|||\nshort|200|||\n"})
+MANY_QOS = "normal|1000|||\nshort|200|||\n"
+
+
+def test_quota_comes_from_your_default_qos_when_several_set_one(monkeypatch, capsys):
+    _fake(
+        monkeypatch,
+        {
+            **ANSWERS,
+            ("sacctmgr", "show", "qos"): MANY_QOS,
+            ("sacctmgr", "show", "assoc"): "nq46|normal,short|short\n",
+        },
+    )
     quota = _finding(_report(capsys), "submit quota")
+    assert (quota["value"], quota["verdict"]) == ("200", "ok")
+    assert quota["note"] == "from QOS `short`: your default QOS"
+
+
+def test_a_guessed_quota_names_its_qos_and_the_others(monkeypatch, capsys):
+    """Nothing says which QOS applies: scut's old first-row rule, flagged."""
+    _fake(
+        monkeypatch,
+        {**ANSWERS, ("sacctmgr", "show", "qos"): MANY_QOS, ("sacctmgr", "show", "assoc"): ""},
+    )
+    report = _report(capsys)
+    quota = _finding(report, "submit quota")
     assert (quota["value"], quota["verdict"]) == ("1000", "warn")
     assert "`normal`" in quota["note"]
     assert "short" in quota["note"]
+    assert _finding(report, "associations")["verdict"] == "warn"
 
 
 def test_no_maxsubmitpu_anywhere_reports_the_fallback(monkeypatch, capsys):
@@ -181,29 +202,3 @@ def test_doctor_writes_nothing_here(tmp_path, monkeypatch, capsys):
     monkeypatch.chdir(tmp_path)
     _report(capsys)
     assert list(tmp_path.iterdir()) == []
-
-
-@pytest.mark.parametrize(
-    ("stdout", "expected"),
-    [
-        ("normal|500\n", slurm.SubmitQuota("normal", 500)),
-        ("normal|\nlong|200\n", slurm.SubmitQuota("long", 200)),
-        ("normal|\n", None),
-        ("", None),
-    ],
-)
-def test_parse_submit_quota_takes_the_first_qos_that_sets_one(stdout, expected):
-    """Today's rule, unchanged: the first non-blank MaxSubmitPU."""
-    assert slurm.parse_submit_quota(stdout) == expected
-
-
-def test_get_submit_quota_reads_the_number(monkeypatch):
-    seen = []
-
-    def fake_run(argv, **kwargs):
-        seen.append(argv)
-        return subprocess.CompletedProcess(argv, 0, "normal||\nlong|300\n", "")
-
-    monkeypatch.setattr("scut.submit.slurm.subprocess.run", fake_run)
-    assert slurm.get_submit_quota() == 300
-    assert seen == [slurm.QOS_QUERY]

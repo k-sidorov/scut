@@ -34,7 +34,8 @@ from pathlib import Path
 
 from scut import host, tasks
 from scut._version import __version__
-from scut.submit.slurm import CHUNK, FALLBACK_QUOTA, parse_submit_quota
+from scut.submit import slurm
+from scut.submit.slurm import CHUNK, FALLBACK_QUOTA
 
 #: Seconds any one command may take.  Generous for a busy controller, short
 #: enough that a hung one does not hang the report.
@@ -200,8 +201,12 @@ def _tmpdirs() -> Finding:
     return Finding("temporary dirs", shown, INFO, "as seen here; a job may get its own")
 
 
-def _quota(qos: list[Qos]) -> Finding:
-    picked = parse_submit_quota("\n".join(f"{q.name}|{q.max_submit_pu}" for q in qos))
+def _quota(qos: list[Qos], assoc_text: str) -> Finding:
+    """The quota as `scut submit` would read it for a config that names no
+    QOS; the account is not known here, so every association counts."""
+    applicable = slurm.applicable_qos(assoc_text, account=None, qos=None)
+    projected = "\n".join(f"{q.name}|{q.max_submit_pu}" for q in qos)
+    picked = slurm.choose_submit_quota(projected, applicable)
     if picked is None:
         return Finding(
             "submit quota",
@@ -209,11 +214,13 @@ def _quota(qos: list[Qos]) -> Finding:
             WARN,
             "no QOS sets MaxSubmitPU, so `scut submit` assumes the fallback",
         )
+    note = f"from QOS `{picked.qos}`: {picked.how}"
     others = [q.name for q in qos if q.max_submit_pu and q.name != picked.qos]
-    note = f"from QOS `{picked.qos}`, the first that sets MaxSubmitPU (scut's rule)"
-    if others:
-        note += f"; also set by {', '.join(others)}: check which applies to you"
-    return Finding("submit quota", str(picked.max_submit), WARN if others else OK, note)
+    # Only a guess is worth a warning: a QOS sacctmgr says applies to you is not.
+    guessed = picked.how == slurm.FIRST_QOS and bool(others)
+    if guessed:
+        note += f"; also set by {', '.join(others)}: set [slurm].qos to the one you use"
+    return Finding("submit quota", str(picked.max_submit), WARN if guessed else OK, note)
 
 
 def _max_array_size(config: Output) -> Finding:
@@ -248,6 +255,14 @@ def _sacct() -> Finding:
 def _slurm() -> Report:
     findings: list[Finding] = []
 
+    user = getpass.getuser()
+    assoc_out = run(slurm.assoc_query(user))
+    associations = [Association(*row) for row in _rows(assoc_out.text or "", 3)]
+    if assoc_out.text is None:
+        findings.append(Finding("associations", "unknown", UNKNOWN, assoc_out.why))
+    elif not associations:
+        findings.append(Finding("associations", f"none for {user}", WARN, "see your HPC docs"))
+
     qos_out = run(
         [
             "sacctmgr",
@@ -260,30 +275,12 @@ def _slurm() -> Report:
     )
     qos = [Qos(*row) for row in _rows(qos_out.text or "", 5)]
     findings.append(
-        _quota(qos)
+        _quota(qos, assoc_out.text or "")
         if qos_out.text is not None
         else Finding("submit quota", "unknown", UNKNOWN, qos_out.why)
     )
 
     findings.append(_max_array_size(run(["scontrol", "show", "config"])))
-
-    user = getpass.getuser()
-    assoc_out = run(
-        [
-            "sacctmgr",
-            "show",
-            "assoc",
-            f"user={user}",
-            "format=Account,QOS,DefaultQOS",
-            "--parsable2",
-            "--noheader",
-        ]
-    )
-    associations = [Association(*row) for row in _rows(assoc_out.text or "", 3)]
-    if assoc_out.text is None:
-        findings.append(Finding("associations", "unknown", UNKNOWN, assoc_out.why))
-    elif not associations:
-        findings.append(Finding("associations", f"none for {user}", WARN, "see your HPC docs"))
 
     sinfo = run(["sinfo", "-h", "-o", "%P|%D|%l|%f"])
     partitions = [Partition(*row) for row in _rows(sinfo.text or "", 4)]
