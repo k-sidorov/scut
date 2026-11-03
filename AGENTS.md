@@ -16,7 +16,7 @@ change must still be reviewable by **a student who knows Python but not this
 toolchain**. Prefer the plain construct to the clever one, and say *why* in a
 comment when the reason isn't visible in the code.
 
-The `README.md` explains the design for humans; read its "four things it
+`docs/design.rst` explains the design for humans; read its "four things it
 refuses to get wrong" before touching `tasks.py`, `submit/` or `wrap.py`.
 
 ## Where it has to work
@@ -85,12 +85,13 @@ src/scut/
   events.py          emit_event, for experiment programs to import
   agent_help.md      the manual for agents *using* scut
 tests/
-  test_invariants.py the README's four invariants, one test each (or more)
+  test_invariants.py the four invariants (docs/design.rst), one test each (or more)
   test_golden.py     a legacy config must expand exactly as the old scripts did
   test_toolchain.py  checks on the repo itself: versioning, stdlib-only, host rules
   test_wrap_floor.py the wrapper under a real Python 3.9
   conftest.py        pins every test to "no Slurm on this machine"
   fixtures/          sleeper (a test program), products, a legacy config
+docs/                the Sphinx site, reStructuredText only; conf.py pins the host
 docs/specs/          design specs; pedantic-toolchain.md explains the tooling
 ```
 
@@ -122,7 +123,8 @@ Also keep in mind, though nothing checks them:
   acknowledges `info` ones), never a campaign's files.
 - **No new runtime dependencies without asking**, and no validation frameworks
   (pydantic, attrs, ...): dataclasses and `TypedDict` are the house style.
-- **Docs move with behaviour.** A change visible to users updates the README; a change
+- **Docs move with behaviour.** A change visible to users updates the README (the
+  config reference) or the `docs/` page it belongs to; a change
   visible to agents operating scut updates `agent_help.md` (which also changes its hash,
   so installed skills report themselves stale; that is intended).
 

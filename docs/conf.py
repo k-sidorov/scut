@@ -1,0 +1,42 @@
+"""Sphinx configuration for scut's documentation.
+
+reStructuredText only, deliberately: no Markdown plugin, so one markup is used
+throughout the site and the docstrings.  ``agent_help.md`` is the exception that
+proves it: it ships inside the package for agents, and is included here as a
+literal block, never parsed.
+"""
+
+from __future__ import annotations
+
+from scut import host
+from scut._version import __version__
+
+# The CLI reference is generated from `cli.build_argparser()`, whose help marks
+# what *this* machine refuses (see `scut.host`).  The docs must not depend on
+# the machine that builds them, so the host is pinned, as tests/conftest.py
+# pins it for the tests, and described in words that hold on either kind of
+# machine.
+# "Refused here" marks would describe that pinned machine, not the reader's.
+host.has_slurm = lambda: True
+host.refused_here = lambda *, needs_slurm: None
+host.describe = lambda: (
+    "on a machine with Slurm (`sbatch` on PATH), tasks run through `scut submit`; "
+    "on one without, through `scut submit --local`"
+)
+
+project = "scut"
+author = "Konstantin Sidorov"
+copyright = "Konstantin Sidorov"  # noqa: A001 -- the name Sphinx reads
+release = __version__
+version = ".".join(__version__.split(".")[:2])
+
+extensions = ["sphinx_design", "sphinxarg.ext"]
+
+# docs/specs and docs/evaluations are local working notes, excluded from git.
+exclude_patterns = ["_build", "specs", "evaluations"]
+
+html_theme = "furo"
+html_title = "scut"
+
+# Double backticks are literals throughout, as in the docstrings.
+default_role = "literal"

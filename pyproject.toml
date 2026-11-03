@@ -21,6 +21,12 @@ dev = [
     "ruff>=0.13",
     "prek>=0.4",
 ]
+docs = [
+    "furo>=2025.12.19",
+    "sphinx>=9.0.4",
+    "sphinx-argparse>=0.6.1",
+    "sphinx-design>=0.7.0",
+]
 # Exact versions live in uv.lock; the floors above are only for humans.
 
 [build-system]
