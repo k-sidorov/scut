@@ -183,6 +183,8 @@ def _build(
                 # two job arrays -- which would reintroduce the confound the ordering
                 # exists to remove.
                 "variants_per_instance": per_instance,
+                # As run_dir strings begin with it, so a copy can be re-rooted.
+                "campaign_dir": str(version_dir),
                 **wrapper,
                 "tasks": task_list,
             },

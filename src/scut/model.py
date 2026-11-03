@@ -203,6 +203,10 @@ class TasksFile(TypedDict):
     # Only present when the config declares dependencies; a file without it is
     # not checked at submit (see `scut.dependencies`).
     dependencies: NotRequired[dict[str, DependencyRecord]]
+    # The numbered dir this was built in, as written into every run_dir.  A
+    # reader of a campaign copied elsewhere (`products.read_campaign`) puts
+    # run dirs back under wherever tasks.json now is.  Older files lack it.
+    campaign_dir: NotRequired[str]
 
 
 class HaltPoint(StrEnum):

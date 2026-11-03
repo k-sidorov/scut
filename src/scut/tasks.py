@@ -347,7 +347,7 @@ def status_counts(data: TasksFile) -> dict[str, int]:
 def status(tasks_path: Path, json_out: bool = False) -> int:
     from . import halt, products
 
-    data: TasksFile = json.loads(tasks_path.read_text())
+    data = products.read_campaign(tasks_path)
     halted = halt.read(tasks_path)
     # Read-only: a finished Slurm task shows as finished here, but only
     # `submit` (under the lock) writes that back.

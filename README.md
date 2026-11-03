@@ -298,6 +298,10 @@ from one `sinfo` call, and warns when the campaign ran on more than one kind. It
 `sinfo` only when it asked `sacct`: a saved sacct (`--sacct-file`) may be another
 cluster's, so its features come from `--sinfo-file`, a saved `sinfo -N -h -o '%N|%f'`.
 
+A numbered campaign dir can be copied to another machine and read there: `status`,
+`collect` and `nodes --sacct-file` find the run dirs under wherever `tasks.json` now is
+(for campaigns built since `tasks.json` records `campaign_dir`).
+
 Run directories are named by their factors and their input path, so you can find a cell by
 `ls` and a `grep`, without decoding a positional index.
 

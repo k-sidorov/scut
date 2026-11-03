@@ -142,10 +142,34 @@ class Collection:
     names: dict[str, str]  # task id -> collected name, see `run_names`
 
 
+def read_campaign(tasks_path: Path) -> TasksFile:
+    """``tasks.json`` for reading, with run dirs under wherever it is now.
+
+    A campaign run at one site is often analysed at another: the numbered dir
+    is copied over, and the paths it recorded (``run_dir``) point into a
+    machine that is not this one.  Every run dir lies under the numbered dir
+    it was built in (``campaign_dir``), so it is found again relative to
+    `tasks_path`.  In memory only: for readers (``status``, ``collect``),
+    never for a writer, which must keep the paths its runs write to.
+    """
+    data: TasksFile = json.loads(tasks_path.read_text())
+    built_in = data.get("campaign_dir")
+    here = tasks_path.parent
+    if built_in is None or (Path(built_in).is_dir() and Path(built_in).samefile(here)):
+        return data
+    for t in data["tasks"]:
+        try:
+            rel = Path(t["run_dir"]).relative_to(built_in)
+        except ValueError:  # not under it: leave it as recorded
+            continue
+        t["run_dir"] = str(here / rel)
+    return data
+
+
 def prepare_collection(tasks_path: Path, product: str | None = None) -> Collection:
     """Read the campaign and settle which product to collect.  Read-only: the
     reconciliation stays in memory.  Raises `CollectRefused`."""
-    data: TasksFile = json.loads(tasks_path.read_text())
+    data = read_campaign(tasks_path)
     reconcile(data)
     tasks = data["tasks"]
     declared = sorted({p for t in tasks for p in t.get("products", [])})
