@@ -34,7 +34,7 @@ from __future__ import annotations
 
 import json
 import subprocess
-from dataclasses import dataclass, fields
+from dataclasses import MISSING, dataclass, fields
 from pathlib import Path
 
 from loguru import logger
@@ -136,7 +136,8 @@ def slurm_spec(data: TasksFile, tasks_path: Path) -> tuple[SlurmSpec, ResourceLi
     """
     where = data.get("source_config", str(tasks_path))
     slurm, limits = data["slurm"], data["resource_limits"]
-    missing = [f"[slurm].{f.name}" for f in fields(SlurmSpec) if f.name not in slurm] + [
+    required = [f for f in fields(SlurmSpec) if f.default is MISSING]
+    missing = [f"[slurm].{f.name}" for f in required if f.name not in slurm] + [
         f"[resource_limits].{f.name}" for f in fields(ResourceLimits) if f.name not in limits
     ]
     if missing:
@@ -144,11 +145,23 @@ def slurm_spec(data: TasksFile, tasks_path: Path) -> tuple[SlurmSpec, ResourceLi
             f"{tasks_path} cannot be submitted to Slurm: {where} has no {', '.join(missing)}",
             f"add {'them' if len(missing) > 1 else 'it'} to {where} and run `scut build` again",
         )
+    # Optional, and newer than most campaigns.  A non-string would reach sbatch
+    # as Python's repr of it, so it is refused rather than passed on.
+    optional = {key: slurm.get(key) for key in ("constraint", "qos")}
+    for key, value in optional.items():
+        if value is not None and not isinstance(value, str):
+            raise Refusal(
+                f"{where}: [slurm].{key} must be a string, as sbatch takes it",
+                f'e.g. {key} = "{"amd" if key == "constraint" else "normal"}", '
+                f"then run `scut build` again",
+            )
     return (
         SlurmSpec(
             experiment_name=slurm["experiment_name"],
             partition=slurm["partition"],
             account=slurm["account"],
+            constraint=slurm.get("constraint"),
+            qos=slurm.get("qos"),
         ),
         ResourceLimits(
             time_limit_minutes=limits["time_limit_minutes"],
@@ -252,6 +265,11 @@ def _submit(tasks_path: Path, *, limit: int | None = None) -> int:
         import submitit
 
         executor = submitit.AutoExecutor(folder=str(tasks_path.parent / "slurmlogs"))
+        # Only when set, so a campaign without them gets the sbatch it always did.
+        if slurm_cfg.constraint is not None:
+            executor.update_parameters(slurm_constraint=slurm_cfg.constraint)
+        if slurm_cfg.qos is not None:
+            executor.update_parameters(slurm_qos=slurm_cfg.qos)
         executor.update_parameters(
             slurm_partition=slurm_cfg.partition,
             slurm_account=slurm_cfg.account,

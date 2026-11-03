@@ -43,6 +43,8 @@ products    = ["result.json"]             # optional: files the run must leave i
 experiment_name = "demo"
 partition = "compute"
 account = "my-account"
+constraint = "amd"        # optional: sbatch --constraint, e.g. one CPU type on a mixed partition
+qos = "normal"            # optional: sbatch --qos, where the default QOS is not the one to use
 
 [resource_limits]
 time_limit_minutes = 40

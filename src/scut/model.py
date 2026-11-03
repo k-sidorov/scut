@@ -103,6 +103,10 @@ class SlurmTable(TypedDict, total=False):
     experiment_name: str
     partition: str
     account: str
+    #: ``sbatch --constraint``: node features, e.g. a CPU type on a mixed partition.
+    constraint: str
+    #: ``sbatch --qos``, for a site where the default QOS is not the one to use.
+    qos: str
 
 
 class ResourceLimitsTable(TypedDict, total=False):
@@ -421,6 +425,9 @@ class SlurmSpec:
     experiment_name: str
     partition: str
     account: str
+    #: Passed to sbatch only when set: campaigns without them submit as before.
+    constraint: str | None = None
+    qos: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

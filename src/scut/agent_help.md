@@ -130,6 +130,8 @@ git = "${here}"
 experiment_name = "solver-cmp"
 partition = "compute"
 account = "my-account"
+constraint = "amd"                           # optional: sbatch --constraint (node features)
+qos = "normal"                               # optional: sbatch --qos
 
 [resource_limits]                            # per task
 time_limit_minutes = 40
@@ -180,6 +182,10 @@ mem_per_cpu = 4000
 - Factors combine in file order, **the last one varying fastest**: put the factor being
   compared last, so that its levels are adjacent in the array, share a submission, and run
   on the same nodes.
+- If timings matter and `scut doctor` shows a partition whose nodes have different CPU
+  features (e.g. Intel and AMD), set `[slurm] constraint` to one of them, and tell the
+  user: a mixed partition can put two inputs on different CPU types even when each
+  input's arms share a node pool.
 
 ### Products and dependencies
 

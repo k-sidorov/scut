@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import json
 import subprocess
+import sys
+from contextlib import contextmanager
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from test_toolchain import MINIMAL_CONFIG
@@ -114,3 +117,59 @@ def test_a_missing_slurm_key_is_refused_at_submit_not_at_build(tmp_path, monkeyp
     assert str(tmp_path / "sweep.toml") in e.value.message
     assert calls == []
     assert {t["status"] for t in json.loads(tasks.read_text())["tasks"]} == {"pending"}
+
+
+def _recording_submitit(monkeypatch) -> dict:
+    """A submitit that records the executor's parameters and submits nothing."""
+    params: dict = {}
+
+    class Executor:
+        def __init__(self, folder: str) -> None:
+            pass
+
+        def update_parameters(self, **kw) -> None:
+            params.update(kw)
+
+        @contextmanager
+        def batch(self):
+            yield
+
+        def submit(self, fn, *args):
+            return SimpleNamespace(job_id="9_0")
+
+    monkeypatch.setitem(sys.modules, "submitit", SimpleNamespace(AutoExecutor=Executor))
+    monkeypatch.setattr(slurm, "get_submit_quota", lambda: 100)
+    monkeypatch.setattr(slurm, "current_submitted_count", lambda: 0)
+    return params
+
+
+def test_constraint_and_qos_reach_sbatch(tmp_path, monkeypatch):
+    """A mixed partition (M3's `comp`: Intel and AMD) needs a CPU type pinned,
+    and a site with many QOS may need one named."""
+    config = MINIMAL_CONFIG.replace(
+        'account = "a"\n', 'account = "a"\nconstraint = "amd"\nqos = "normal"\n'
+    )
+    tasks = _built(tmp_path, config)
+    spec, _ = slurm.slurm_spec(json.loads(tasks.read_text()), tasks)
+    assert (spec.constraint, spec.qos) == ("amd", "normal")
+
+    params = _recording_submitit(monkeypatch)
+    assert slurm.submit(tasks) == 0
+    assert params["slurm_constraint"] == "amd"
+    assert params["slurm_qos"] == "normal"
+
+
+def test_without_constraint_or_qos_sbatch_gets_neither(tmp_path, monkeypatch):
+    """Campaigns that never set them submit exactly as before."""
+    tasks = _built(tmp_path, MINIMAL_CONFIG)
+    params = _recording_submitit(monkeypatch)
+    assert slurm.submit(tasks) == 0
+    assert "slurm_constraint" not in params
+    assert "slurm_qos" not in params
+
+
+def test_a_constraint_that_is_not_a_string_is_refused(tmp_path):
+    config = MINIMAL_CONFIG.replace('account = "a"\n', 'account = "a"\nconstraint = ["amd"]\n')
+    tasks = _built(tmp_path, config)
+    with pytest.raises(Refusal, match=r"\[slurm\]\.constraint"):
+        slurm.slurm_spec(json.loads(tasks.read_text()), tasks)
