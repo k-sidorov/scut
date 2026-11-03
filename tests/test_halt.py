@@ -386,6 +386,7 @@ def fake_slurm(monkeypatch):
     monkeypatch.setitem(sys.modules, "submitit", SimpleNamespace(AutoExecutor=Executor))
     monkeypatch.setattr(slurm, "get_submit_quota", lambda *_a, **_k: 100)
     monkeypatch.setattr(slurm, "current_submitted_count", lambda: 0)
+    monkeypatch.setattr(slurm, "array_cap", lambda: slurm.CHUNK)
     return sent
 
 

@@ -62,7 +62,9 @@ those.
        requested through the Self Service Portal (TOPdesk) (`DB accounts`_).
        Set ``[slurm] account``: see the limits below
      - **Unconfirmed.** The account is the project (e.g. ``nq46``)
-       (`M3 mon_qos`_); the sample batch script names none (`M3 batch`_)
+       (`M3 mon_qos`_); the sample batch script names none (`M3 batch`_).
+       scut does not need one: without ``[slurm] account`` the default is
+       charged, and ``scut doctor`` shows which it is
    * - QOS
      - Jobs run under ``normal`` (``MaxSubmitPU`` 10000, flag
        ``DenyOnLimit``): no account has a default QOS, and jobs without
@@ -86,8 +88,8 @@ those.
      - sample ``normal`` QOS: ``MaxJobsPU`` 1000, ``MaxTRESPU`` cpu=250
        (`M3 mon_qos`_); ``MaxSubmitPU`` **unconfirmed**
    * - ``MaxArraySize``
-     - (not stated): run ``scut doctor``
-     - (not stated): run ``scut doctor``
+     - (not stated): run ``scut doctor``; scut caps its arrays at it
+     - (not stated): run ``scut doctor``; scut caps its arrays at it
    * - System ``python3``
      - 3.6.8, too old for the wrapper; ``module load 2026 cpu python`` gives
        3.13 (`DB python`_)

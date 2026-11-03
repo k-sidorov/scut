@@ -265,24 +265,28 @@ def _limits_for(
 
 def _max_array_size(config: Output) -> Finding:
     if config.text is None:
-        return Finding("MaxArraySize", "unknown", UNKNOWN, config.why)
-    for line in config.text.splitlines():
-        key, _, value = line.partition("=")
-        if key.strip() == "MaxArraySize":
-            try:
-                size = int(value.strip())
-            except ValueError:
-                break
-            # Array indices run 0..MaxArraySize-1, and scut numbers each array from 0.
-            if size < CHUNK:
-                return Finding(
-                    "MaxArraySize",
-                    str(size),
-                    WARN,
-                    f"scut submits arrays of up to {CHUNK}; Slurm will reject the larger ones",
-                )
-            return Finding("MaxArraySize", str(size), OK, f"scut's arrays are at most {CHUNK}")
-    return Finding("MaxArraySize", "unknown", UNKNOWN, "not in `scontrol show config`")
+        return Finding(
+            "MaxArraySize", "unknown", UNKNOWN, f"{config.why}; scut caps arrays at {CHUNK}"
+        )
+    size = limits.parse_max_array_size(config.text)
+    if size is None:
+        return Finding("MaxArraySize", "unknown", UNKNOWN, "not in `scontrol show config`")
+    if size < CHUNK:
+        return Finding("MaxArraySize", str(size), INFO, f"scut caps its arrays at {size}")
+    return Finding("MaxArraySize", str(size), OK, f"scut's arrays are at most {CHUNK}")
+
+
+def _default_account(user: str) -> Finding:
+    out = run(limits.default_account_query(user))
+    account = limits.parse_default_account(out.text or "")
+    if account is None:
+        return Finding("default account", "unknown", UNKNOWN, out.why or "none set")
+    return Finding(
+        "default account",
+        account,
+        INFO,
+        "what a config without [slurm] account is charged to",
+    )
 
 
 def _sacct() -> Finding:
@@ -317,7 +321,8 @@ def _slurm() -> Report:
     else:
         findings.append(Finding("submit quota", "unknown", UNKNOWN, qos_out.why))
 
-    findings.append(_max_array_size(run(["scontrol", "show", "config"])))
+    findings.append(_max_array_size(run(limits.CONFIG_QUERY)))
+    findings.append(_default_account(user))
 
     sinfo = run(["sinfo", "-h", "-o", "%P|%D|%l|%f"])
     partitions = [Partition(*row) for row in _rows(sinfo.text or "", 4)]

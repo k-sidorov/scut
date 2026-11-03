@@ -31,8 +31,8 @@ The mapping
        quota left is smaller than one block (then the batch is cut where the
        quota ends, rather than submitting nothing).
    * - a batch
-     - one ``sbatch --array``, of at most ``CHUNK`` (1000) tasks, which must
-       fit the cluster's ``MaxArraySize`` (``scut doctor`` checks).
+     - one ``sbatch --array``, of at most 1000 tasks, or the cluster's
+       ``MaxArraySize`` (from ``scontrol show config``) if that is smaller.
    * - the quota, and the budget of one ``scut submit``
      - the submit limit that applies to your jobs (below), minus your jobs
        already pending or running, counted from ``squeue --me``, with a
@@ -42,9 +42,10 @@ The mapping
      - ``--time`` (``time_limit_minutes``), ``--cpus-per-task`` (``cpus``),
        ``--mem-per-cpu`` (``mem_per_cpu``), and always ``--ntasks=1``.
    * - ``[slurm]``
-     - ``partition`` → ``--partition``, ``account`` → ``--account``,
-       ``experiment_name`` → ``--job-name``; when set, ``qos`` → ``--qos`` and
-       ``constraint`` → ``--constraint``.
+     - ``partition`` → ``--partition``, ``experiment_name`` → ``--job-name``;
+       when set, ``account`` → ``--account``, ``qos`` → ``--qos`` and
+       ``constraint`` → ``--constraint``. Without ``account``, Slurm charges
+       your default account, and scut reads that account's limits.
    * - task status ``submitted``
      - the array task is pending, running, or finished but not yet seen:
        a finished task moves to ``done`` or ``failed`` at the next ``scut

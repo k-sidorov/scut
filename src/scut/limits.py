@@ -63,6 +63,30 @@ def account_limits_query(user: str) -> list[str]:
     ]
 
 
+def default_account_query(user: str) -> list[str]:
+    """The account Slurm charges `user`'s jobs to when they name none."""
+    return ["sacctmgr", "show", "user", user, "format=DefaultAccount", "--parsable2", "--noheader"]
+
+
+def parse_default_account(text: str) -> str | None:
+    first = next((line for line in text.splitlines() if line.strip()), "")
+    return _fields(first, 1)[0] or None
+
+
+#: The cluster's configuration; scut reads only ``MaxArraySize`` from it.
+CONFIG_QUERY = ["scontrol", "show", "config"]
+
+
+def parse_max_array_size(text: str) -> int | None:
+    """``MaxArraySize`` from `CONFIG_QUERY`'s ``Key = value`` lines.  An array
+    may have at most this many tasks: indices run 0..MaxArraySize-1."""
+    for line in text.splitlines():
+        key, _, value = line.partition("=")
+        if key.strip() == "MaxArraySize":
+            return _count(value)
+    return None
+
+
 def partition_query(partition: str | None) -> list[str]:
     """``scontrol show partition``: one partition's, or (None) every one's."""
     return ["scontrol", "show", "partition", *([partition] if partition else [])]

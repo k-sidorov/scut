@@ -30,6 +30,7 @@ ANSWERS = {
         "show",
         "partition",
     ): "PartitionName=compute\n   Default=YES QoS=N/A MaxTime=2-00:00:00\n",
+    ("sacctmgr", "show", "user"): "innovation\n",
     ("sinfo",): SINFO,
     ("sacct",): "",
 }
@@ -161,10 +162,17 @@ def test_no_maxsubmit_anywhere_reports_the_fallback(monkeypatch, capsys):
     assert quota["verdict"] == "warn"
 
 
-def test_small_max_array_size_is_flagged(monkeypatch, capsys):
+def test_a_small_max_array_size_caps_the_arrays(monkeypatch, capsys):
     _fake(monkeypatch, {**ANSWERS, ("scontrol", "show", "config"): "MaxArraySize = 501\n"})
     found = _finding(_report(capsys), "MaxArraySize")
-    assert (found["value"], found["verdict"]) == ("501", "warn")
+    assert (found["value"], found["verdict"]) == ("501", "info")
+    assert found["note"] == "scut caps its arrays at 501"
+
+
+def test_the_default_account_is_reported(monkeypatch, capsys):
+    _fake(monkeypatch)
+    found = _finding(_report(capsys), "default account")
+    assert found["value"] == "innovation"
 
 
 @pytest.mark.parametrize(

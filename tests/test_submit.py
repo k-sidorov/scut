@@ -107,7 +107,7 @@ def test_slurm_spec_reads_what_was_written(tmp_path):
 def test_a_missing_slurm_key_is_refused_at_submit_not_at_build(tmp_path, monkeypatch):
     """Build accepts a partial [slurm] (a local-only campaign needs none of it);
     submitting it names every missing key, before asking Slurm for anything."""
-    partial = MINIMAL_CONFIG.replace('account = "a"\n', "").replace("cpus = 1\n", "")
+    partial = MINIMAL_CONFIG.replace('experiment_name = "t"\n', "").replace("cpus = 1\n", "")
     tasks = _built(tmp_path, partial)
     calls = _fake_squeue(monkeypatch)
     monkeypatch.setattr(
@@ -115,7 +115,7 @@ def test_a_missing_slurm_key_is_refused_at_submit_not_at_build(tmp_path, monkeyp
     )
     with pytest.raises(Refusal) as e:
         slurm.submit(tasks)
-    assert "[slurm].account" in e.value.message
+    assert "[slurm].experiment_name" in e.value.message
     assert "[resource_limits].cpus" in e.value.message
     assert str(tmp_path / "sweep.toml") in e.value.message
     assert calls == []
@@ -136,15 +136,19 @@ def _recording_submitit(monkeypatch, *, fake_quota: bool = True) -> dict:
 
         @contextmanager
         def batch(self):
+            params.setdefault("batches", []).append(0)
             yield
 
         def submit(self, fn, *args):
+            if "batches" in params:
+                params["batches"][-1] += 1
             return SimpleNamespace(job_id="9_0")
 
     monkeypatch.setitem(sys.modules, "submitit", SimpleNamespace(AutoExecutor=Executor))
     if fake_quota:
         monkeypatch.setattr(slurm, "get_submit_quota", lambda *_a, **_k: 100)
         monkeypatch.setattr(slurm, "current_submitted_count", lambda: 0)
+        monkeypatch.setattr(slurm, "array_cap", lambda: slurm.CHUNK)
     return params
 
 
@@ -193,7 +197,7 @@ def _fake_slurm_queries(monkeypatch, cluster: str) -> list:
         if argv[0] == "squeue":  # nothing of ours queued yet
             return subprocess.CompletedProcess(argv, 0, "", "")
         if argv[0] == "scontrol":
-            kind = "partition"
+            kind = argv[2]  # scontrol show <partition|config>
         elif "withassoc" in argv:
             kind = "limits"
         else:
@@ -244,3 +248,45 @@ def test_submit_stops_at_the_limit(tmp_path, monkeypatch):
     statuses = [t["status"] for t in json.loads(tasks.read_text())["tasks"]]
     assert (statuses.count("submitted"), statuses.count("pending")) == (10, 5)
     assert params["slurm_account"] == "nq46"
+
+
+def _campaign_of(tmp_path, n: int, config: str = MINIMAL_CONFIG) -> Path:
+    inputs = tmp_path / "inputs"
+    inputs.mkdir()
+    for i in range(n):
+        (inputs / f"i{i:02d}.dzn").write_text("x")
+    cfg = tmp_path / "sweep.toml"
+    cfg.write_text(config)
+    assert cli.main(["build", str(cfg), f"-Droot={tmp_path}"]) == 0
+    return (tmp_path / "experiments" / "latest" / "tasks.json").resolve()
+
+
+def test_arrays_are_capped_at_max_array_size(tmp_path, monkeypatch):
+    """A cluster whose MaxArraySize is below scut's 1000 gets smaller arrays,
+    rather than an sbatch that Slurm rejects."""
+    tasks = _campaign_of(tmp_path, 10, MINIMAL_CONFIG.replace('account = "a"', 'account = "nq46"'))
+    params = _recording_submitit(monkeypatch, fake_quota=False)
+    _fake_slurm_queries(monkeypatch, "tiny")  # tiny.config: MaxArraySize = 4
+    assert slurm.submit(tasks) == 0
+    assert params["batches"] == [4, 4, 2]
+
+
+def test_max_array_size_unknown_keeps_chunk(monkeypatch):
+    _fake_slurm_queries(monkeypatch, "delftblue")  # no .config: scontrol prints nothing
+    assert slurm.array_cap() == slurm.CHUNK
+
+
+def test_account_is_optional_and_the_default_accounts_limits_apply(tmp_path, monkeypatch):
+    """No [slurm] account: sbatch gets none, Slurm charges the default account,
+    and scut reads that account's limits (DelftBlue: innovation, 1 at a time)."""
+    tasks = _campaign_of(tmp_path, 3, MINIMAL_CONFIG.replace('account = "a"\n', ""))
+    params = _recording_submitit(monkeypatch, fake_quota=False)
+    _fake_slurm_queries(monkeypatch, "delftblue")
+    messages: list[str] = []
+    sink = logger.add(messages.append, format="{message}")
+    try:
+        assert slurm.submit(tasks) == 0
+    finally:
+        logger.remove(sink)
+    assert "slurm_account" not in params
+    assert any("account innovation runs 1 task at a time" in m for m in messages), messages
