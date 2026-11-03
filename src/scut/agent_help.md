@@ -26,7 +26,10 @@ building over a tiny glob and submitting that, never with a local run on the log
 On a cluster you have not used scut on before, run `scut doctor --json` once first: it
 reports what scut infers about the machine (wrapper `python3`, submit quota and the QOS it
 came from, `MaxArraySize`, partitions and node features, the user's accounts) and changes
-nothing. Show the user any `warn` or `unknown` finding before submitting.
+nothing. Show the user any `warn` or `unknown` finding before submitting, in particular
+a `running at once` warning: a default account (DelftBlue's `innovation` runs 1 task at a
+time) makes a campaign crawl, and only the user can request a better one. Do not set
+`[slurm] qos` to a QOS that requires a reservation.
 
 On a cluster you are a guest on a shared machine whose staff watch how it is used:
 

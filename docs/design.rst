@@ -251,7 +251,8 @@ Notes for the curious
   ``python3`` — deliberately not scut's venv and not your project's — so a batch job never has
   to have scut's environment active to run its own program. The interpreter and wrapper path
   actually used are recorded in ``tasks.json``.
-- ``scut submit`` **is re-runnable.** It reads your ``MaxSubmitPU`` and drains as much of the
+- ``scut submit`` **is re-runnable.** It reads your quota (the submit limit
+  that applies under Slurm's hierarchy, `Slurm's limit hierarchy <https://slurm.schedmd.com/resource_limits.html>`__) and drains as much of the
   backlog as fits, persisting after every batch. Run it again tomorrow for the rest.
 - ``scut submit --local`` runs the tasks right here, no scheduler: with ``--jobs`` and
   ``--at``, for real results from an idle machine of your own (see the README).

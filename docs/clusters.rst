@@ -55,18 +55,32 @@ those.
      - 7 days in a sample ``normal`` QOS (`M3 mon_qos`_); **unconfirmed** as
        current
    * - ``--account``
-     - optional: without it, jobs go to ``innovation``; research accounts are
-       ``research-<faculty>-<department>`` (`DB accounts`_)
+     - optional: without it, jobs go to ``innovation``, the default for every
+       NetID. Research accounts (``research-<faculty>-<department>``) are
+       requested through the Self Service Portal (TOPdesk) (`DB accounts`_).
+       Set ``[slurm] account``: see the limits below
      - **Unconfirmed.** The account is the project (e.g. ``nq46``)
        (`M3 mon_qos`_); the sample batch script names none (`M3 batch`_)
    * - QOS
-     - (one per account type)
+     - Jobs run under ``normal`` (``MaxSubmitPU`` 10000, flag
+       ``DenyOnLimit``): no account has a default QOS, and jobs without
+       ``--qos`` ran under ``normal`` (``sacctmgr``, ``sacct``, Konstantin,
+       2026-11-03). Also allowed: ``reservation``, which has
+       ``RequiresReservation`` and so works only inside a reservation DHPC
+       creates; scut never picks it
      - about six per user; "You should never need to ask for a specific QoS"
        (`M3 mon_qos`_). scut reads the quota from your default QOS
-   * - Submit / job limits
-     - research: at most 64 running jobs per user; education: 100 queued;
-       innovation: 10 queued (`DB accounts`_). ``MaxSubmitPU``: run ``scut
-       doctor``
+   * - Account limits
+     - Live, ``sacctmgr list user $USER withassoc`` (Konstantin, 2026-11-03):
+       ``research-eemcs-st`` MaxJobs 64, **MaxSubmit 1000**, MaxWall 5 days;
+       ``innovation`` **MaxJobs 1**, MaxSubmit 10, MaxWall 1 day. The docs say
+       innovation runs "no more than 4 jobs running simultaneously" (`DB
+       accounts`_): the live limit is stricter. Education: 8 running, 100
+       queued (`DB accounts`_). Which of these apply follows Slurm's
+       hierarchy (`Slurm's limit hierarchy <https://slurm.schedmd.com/resource_limits.html>`__): QOS ``normal``'s 10000 submitted overrides
+       the association's MaxSubmit, so the submit quota is 10000 on both
+       accounts; running jobs and wall time come from the association.
+       ``scut doctor`` shows yours, with the level each came from
      - sample ``normal`` QOS: ``MaxJobsPU`` 1000, ``MaxTRESPU`` cpu=250
        (`M3 mon_qos`_); ``MaxSubmitPU`` **unconfirmed**
    * - ``MaxArraySize``
@@ -106,6 +120,13 @@ those.
      - ``sacct``
      - ``sacct``, ``jobstats``, ``show_cluster``, ``mon_qos``, ``smux``
        (`M3 mon_qos`_)
+
+To see your own account limits, as the DelftBlue docs give it (`DB
+accounts`_), or with ``scut doctor``, which shows the same per account:
+
+.. code-block:: bash
+
+   sacctmgr list user $USER withassoc format='user%-20,account%-45,maxjobs,maxsubmit,maxwall,maxtresperjob%-40'
 
 When someone confirms a cell on the machine, replace "unconfirmed" with
 "confirmed by <name> on <date>" and, where it changed scut's behaviour, add

@@ -10,6 +10,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from loguru import logger
 from test_toolchain import MINIMAL_CONFIG
 
 from scut import cli
@@ -109,7 +110,9 @@ def test_a_missing_slurm_key_is_refused_at_submit_not_at_build(tmp_path, monkeyp
     partial = MINIMAL_CONFIG.replace('account = "a"\n', "").replace("cpus = 1\n", "")
     tasks = _built(tmp_path, partial)
     calls = _fake_squeue(monkeypatch)
-    monkeypatch.setattr(slurm, "get_submit_quota", lambda _spec: pytest.fail("asked for the quota"))
+    monkeypatch.setattr(
+        slurm, "get_submit_quota", lambda *_a, **_k: pytest.fail("asked for the quota")
+    )
     with pytest.raises(Refusal) as e:
         slurm.submit(tasks)
     assert "[slurm].account" in e.value.message
@@ -119,8 +122,9 @@ def test_a_missing_slurm_key_is_refused_at_submit_not_at_build(tmp_path, monkeyp
     assert {t["status"] for t in json.loads(tasks.read_text())["tasks"]} == {"pending"}
 
 
-def _recording_submitit(monkeypatch) -> dict:
-    """A submitit that records the executor's parameters and submits nothing."""
+def _recording_submitit(monkeypatch, *, fake_quota: bool = True) -> dict:
+    """A submitit that records the executor's parameters and submits nothing;
+    with `fake_quota`, also a quota of 100 and an empty queue."""
     params: dict = {}
 
     class Executor:
@@ -138,8 +142,9 @@ def _recording_submitit(monkeypatch) -> dict:
             return SimpleNamespace(job_id="9_0")
 
     monkeypatch.setitem(sys.modules, "submitit", SimpleNamespace(AutoExecutor=Executor))
-    monkeypatch.setattr(slurm, "get_submit_quota", lambda _spec: 100)
-    monkeypatch.setattr(slurm, "current_submitted_count", lambda: 0)
+    if fake_quota:
+        monkeypatch.setattr(slurm, "get_submit_quota", lambda *_a, **_k: 100)
+        monkeypatch.setattr(slurm, "current_submitted_count", lambda: 0)
     return params
 
 
@@ -178,58 +183,64 @@ def test_a_constraint_that_is_not_a_string_is_refused(tmp_path):
 QOS_FIXTURES = Path(__file__).parent / "fixtures" / "qos"
 
 
-def _fake_sacctmgr(monkeypatch, cluster: str, *, assoc_missing: bool = False) -> list:
-    """`sacctmgr` answering from tests/fixtures/qos/<cluster>.{qos,assoc}."""
+def _fake_slurm_queries(monkeypatch, cluster: str) -> list:
+    """sacctmgr, scontrol and squeue answering from tests/fixtures/qos/<cluster>.*;
+    a missing file is a query that printed nothing."""
     calls = []
 
     def fake_run(argv, **kwargs):
         calls.append(argv)
-        kind = argv[2]  # sacctmgr show <qos|assoc>
-        if kind == "assoc" and assoc_missing:
-            return subprocess.CompletedProcess(argv, 1, "", "permission denied\n")
-        out = (QOS_FIXTURES / f"{cluster}.{kind}").read_text()
-        return subprocess.CompletedProcess(argv, 0, out, "")
+        if argv[0] == "squeue":  # nothing of ours queued yet
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        if argv[0] == "scontrol":
+            kind = "partition"
+        elif "withassoc" in argv:
+            kind = "limits"
+        else:
+            kind = argv[2]  # sacctmgr show <qos|assoc>
+        path = QOS_FIXTURES / f"{cluster}.{kind}"
+        return subprocess.CompletedProcess(argv, 0, path.read_text() if path.exists() else "", "")
 
     monkeypatch.setattr("scut.submit.slurm.subprocess.run", fake_run)
     return calls
 
 
-SPEC = SlurmSpec(experiment_name="t", partition="p", account="nq46")
+def test_delftblue_quota_is_the_job_qos_limit(monkeypatch):
+    """Real DelftBlue output: QOS normal's 10000 applies, not the research
+    account's MaxSubmit of 1000 (Slurm's hierarchy; campaigns of over 10000
+    tasks have been submitted there).  One call per query."""
+    calls = _fake_slurm_queries(monkeypatch, "delftblue")
+    assert slurm.get_submit_quota(SlurmSpec("t", "compute-p2", "research-eemcs-st"), 40) == 10000
+    assert len(calls) == 4
+    assert ["scontrol", "show", "partition", "compute-p2"] in calls
 
 
-@pytest.mark.parametrize(
-    ("cluster", "spec", "expected"),
-    [
-        # One QOS sets it: same answer as the old first-non-blank rule.
-        ("single-qos", SPEC, slurm.SubmitQuota("normal", 500, "your default QOS")),
-        # Several do: the user's default QOS, not the first row.
-        ("many-qos", SPEC, slurm.SubmitQuota("medium", 300, "your default QOS")),
-        # [slurm].qos names the one sbatch will use.
-        (
-            "many-qos",
-            SlurmSpec("t", "p", "nq46", qos="short"),
-            slurm.SubmitQuota("short", 200, "[slurm].qos"),
-        ),
-    ],
-)
-def test_quota_comes_from_the_qos_that_applies(monkeypatch, cluster, spec, expected):
-    _fake_sacctmgr(monkeypatch, cluster)
-    assert slurm.read_submit_quota(spec) == expected
+def test_the_innovation_account_is_warned_about_at_submit(monkeypatch):
+    _fake_slurm_queries(monkeypatch, "delftblue")
+    messages: list[str] = []
+    sink = logger.add(messages.append, format="{message}")
+    try:
+        slurm.get_submit_quota(SlurmSpec("t", "compute-p2", "innovation"), 40)
+    finally:
+        logger.remove(sink)
+    assert any("runs 1 task at a time" in m for m in messages), messages
 
 
-def test_quota_falls_back_to_the_first_qos_without_an_association(monkeypatch):
-    """No association to read: today's rule, unchanged."""
-    _fake_sacctmgr(monkeypatch, "many-qos", assoc_missing=True)
-    quota = slurm.read_submit_quota(SPEC)
-    assert quota == slurm.SubmitQuota("normal", 1000, "the first QOS that sets one")
+def test_submit_stops_at_the_limit(tmp_path, monkeypatch):
+    """A quota of 10: of 15 tasks, 10 go in one batch and submit returns
+    cleanly, rather than trying the next and failing in sbatch."""
+    inputs = tmp_path / "inputs"
+    inputs.mkdir()
+    for i in range(15):
+        (inputs / f"i{i:02d}.dzn").write_text("x")
+    cfg = tmp_path / "sweep.toml"
+    cfg.write_text(MINIMAL_CONFIG.replace('account = "a"', 'account = "nq46"'))
+    assert cli.main(["build", str(cfg), f"-Droot={tmp_path}"]) == 0
+    tasks = (tmp_path / "experiments" / "latest" / "tasks.json").resolve()
 
-
-def test_quota_falls_back_when_the_applicable_qos_sets_none(monkeypatch):
-    _fake_sacctmgr(monkeypatch, "many-qos")
-    quota = slurm.read_submit_quota(SlurmSpec("t", "p", "nq46", qos="gpu"))
-    assert quota == slurm.SubmitQuota("normal", 1000, "the first QOS that sets one")
-
-
-def test_get_submit_quota_is_the_number(monkeypatch):
-    _fake_sacctmgr(monkeypatch, "many-qos")
-    assert slurm.get_submit_quota(SPEC) == 300
+    params = _recording_submitit(monkeypatch, fake_quota=False)
+    _fake_slurm_queries(monkeypatch, "tiny")  # and squeue: the quota is read for real
+    assert slurm.submit(tasks) == 0
+    statuses = [t["status"] for t in json.loads(tasks.read_text())["tasks"]]
+    assert (statuses.count("submitted"), statuses.count("pending")) == (10, 5)
+    assert params["slurm_account"] == "nq46"

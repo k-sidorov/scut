@@ -487,7 +487,9 @@ def test_slurm_submit_refuses_before_asking_slurm_anything(tmp_path, monkeypatch
     tasks = tasks_json(tmp_path)
     (tmp_path / "repo" / "solver.bin").write_bytes(b"built from two")
     monkeypatch.setattr(host, "has_slurm", lambda: True)
-    monkeypatch.setattr(slurm, "get_submit_quota", lambda _spec: pytest.fail("asked for the quota"))
+    monkeypatch.setattr(
+        slurm, "get_submit_quota", lambda *_a, **_k: pytest.fail("asked for the quota")
+    )
     monkeypatch.setattr(
         slurm, "current_submitted_count", lambda: pytest.fail("asked for the queue")
     )

@@ -32,9 +32,8 @@ import subprocess
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from scut import host, tasks
+from scut import host, limits, tasks
 from scut._version import __version__
-from scut.submit import slurm
 from scut.submit.slurm import CHUNK, FALLBACK_QUOTA
 
 #: Seconds any one command may take.  Generous for a busy controller, short
@@ -97,34 +96,15 @@ class Partition:
 
 
 @dataclass(frozen=True)
-class Qos:
-    """One QOS and the limits of it that bear on a campaign."""
-
-    name: str
-    max_submit_pu: str
-    max_jobs_pu: str
-    max_tres_pu: str
-    max_wall: str
-
-
-@dataclass(frozen=True)
-class Association:
-    """An account the user may charge, and the QOS it allows."""
-
-    account: str
-    qos: str
-    default_qos: str
-
-
-@dataclass(frozen=True)
 class Report:
     """Everything `scut doctor` found."""
 
     scut_version: str
     findings: list[Finding]
     partitions: list[Partition] = field(default_factory=list)
-    qos: list[Qos] = field(default_factory=list)
-    associations: list[Association] = field(default_factory=list)
+    qos: list[limits.Qos] = field(default_factory=list)
+    associations: list[limits.Association] = field(default_factory=list)
+    account_limits: list[limits.AccountLimits] = field(default_factory=list)
 
     def to_json(self) -> dict[str, object]:
         return asdict(self)
@@ -201,26 +181,86 @@ def _tmpdirs() -> Finding:
     return Finding("temporary dirs", shown, INFO, "as seen here; a job may get its own")
 
 
-def _quota(qos: list[Qos], assoc_text: str) -> Finding:
-    """The quota as `scut submit` would read it for a config that names no
-    QOS; the account is not known here, so every association counts."""
-    applicable = slurm.applicable_qos(assoc_text, account=None, qos=None)
-    projected = "\n".join(f"{q.name}|{q.max_submit_pu}" for q in qos)
-    picked = slurm.choose_submit_quota(projected, applicable)
-    if picked is None:
-        return Finding(
-            "submit quota",
+def _accounts(
+    associations: list[limits.Association], found: list[limits.AccountLimits]
+) -> list[str]:
+    names: list[str] = []
+    for name in [a.account for a in associations] + [lim.account for lim in found]:
+        if name and name not in names:
+            names.append(name)
+    return names
+
+
+def _limits(
+    qos: list[limits.Qos],
+    associations: list[limits.Association],
+    account_limits: list[limits.AccountLimits],
+    partition: limits.Partition | None,
+) -> list[Finding]:
+    """What `scut submit` would read for a config that names no QOS, in the
+    default partition: per account, since each has its own QOS and limits;
+    without an account suffix when there is at most one."""
+    names = _accounts(associations, account_limits)
+    if len(names) <= 1:
+        return _limits_for(qos, associations, account_limits, partition, account=None, suffix="")
+    found: list[Finding] = []
+    for name in names:
+        found += _limits_for(
+            qos, associations, account_limits, partition, account=name, suffix=f" ({name})"
+        )
+    return found
+
+
+def _limits_for(
+    qos: list[limits.Qos],
+    associations: list[limits.Association],
+    account_limits: list[limits.AccountLimits],
+    partition: limits.Partition | None,
+    *,
+    account: str | None,
+    suffix: str,
+) -> list[Finding]:
+    got = limits.resolve(
+        qos, associations, account_limits, partition, account=account, configured_qos=None
+    )
+    job = got.job_qos
+    where = f"job QOS {job.name}: {job.how}" if job.name else f"job QOS {job.how}"
+    if job.flags:
+        where += f" (flags {job.flags})"
+    if partition is not None:
+        where += f"; partition {partition.name}"
+
+    # Which level set each number, so a report from a new site shows whether
+    # scut's reading of its hierarchy was the right one.
+    sub = got.submit
+    if sub.value is None:
+        submit = Finding(
+            f"submit quota{suffix}",
             f"{FALLBACK_QUOTA} (fallback)",
             WARN,
-            "no QOS sets MaxSubmitPU, so `scut submit` assumes the fallback",
+            f"no level sets MaxSubmitPU/MaxSubmit, so `scut submit` assumes the fallback; {where}",
         )
-    note = f"from QOS `{picked.qos}`: {picked.how}"
-    others = [q.name for q in qos if q.max_submit_pu and q.name != picked.qos]
-    # Only a guess is worth a warning: a QOS sacctmgr says applies to you is not.
-    guessed = picked.how == slurm.FIRST_QOS and bool(others)
-    if guessed:
-        note += f"; also set by {', '.join(others)}: set [slurm].qos to the one you use"
-    return Finding("submit quota", str(picked.max_submit), WARN if guessed else OK, note)
+    else:
+        guessed = job.name is None or sub.level == limits.FIRST_QOS
+        note = f"{sub.describe()}; {where}"
+        if guessed:
+            note += "; set [slurm] qos to the one your jobs use"
+        submit = Finding(f"submit quota{suffix}", sub.shown, WARN if guessed else OK, note)
+
+    run_ = got.running
+    slow = run_.value is not None and run_.value < limits.LOW_RUNNING
+    running = Finding(
+        f"running at once{suffix}",
+        run_.shown or "unlimited",
+        WARN if slow else INFO,
+        "; ".join(limits.warnings(got, account, None)) if slow else run_.describe(),
+    )
+
+    wall_note = got.wall.describe()
+    if "DenyOnLimit" in job.flags:
+        wall_note += "; a job asking for more is rejected at submit (DenyOnLimit)"
+    wall = Finding(f"max wall time{suffix}", got.wall.shown or "unlimited", INFO, wall_note)
+    return [submit, running, wall]
 
 
 def _max_array_size(config: Output) -> Finding:
@@ -256,29 +296,26 @@ def _slurm() -> Report:
     findings: list[Finding] = []
 
     user = getpass.getuser()
-    assoc_out = run(slurm.assoc_query(user))
-    associations = [Association(*row) for row in _rows(assoc_out.text or "", 3)]
+    assoc_out = run(limits.assoc_query(user))
+    associations = limits.parse_associations(assoc_out.text or "")
     if assoc_out.text is None:
         findings.append(Finding("associations", "unknown", UNKNOWN, assoc_out.why))
     elif not associations:
         findings.append(Finding("associations", f"none for {user}", WARN, "see your HPC docs"))
 
-    qos_out = run(
-        [
-            "sacctmgr",
-            "show",
-            "qos",
-            "format=Name,MaxSubmitPU,MaxJobsPU,MaxTRESPU,MaxWall",
-            "--parsable2",
-            "--noheader",
-        ]
-    )
-    qos = [Qos(*row) for row in _rows(qos_out.text or "", 5)]
-    findings.append(
-        _quota(qos, assoc_out.text or "")
-        if qos_out.text is not None
-        else Finding("submit quota", "unknown", UNKNOWN, qos_out.why)
-    )
+    qos_out = run(limits.QOS_QUERY)
+    qos = limits.parse_qos(qos_out.text or "")
+    # The per-account limits (MaxJobs, MaxSubmit, ...), as the DelftBlue docs
+    # show them; empty where the site sets none, or rejects the query.
+    account_limits = limits.parse_account_limits(run(limits.account_limits_query(user)).text or "")
+    # Every partition, once; the default one is where a config without a
+    # partition would run, and the one the limits are read for.
+    part_out = run(limits.partition_query(None))
+    partition = next((p for p in limits.parse_partitions(part_out.text or "") if p.default), None)
+    if qos_out.text is not None:
+        findings += _limits(qos, associations, account_limits, partition)
+    else:
+        findings.append(Finding("submit quota", "unknown", UNKNOWN, qos_out.why))
 
     findings.append(_max_array_size(run(["scontrol", "show", "config"])))
 
@@ -288,7 +325,7 @@ def _slurm() -> Report:
         findings.append(Finding("partitions", "unknown", UNKNOWN, sinfo.why))
 
     findings.append(_sacct())
-    return Report(__version__, findings, partitions, qos, associations)
+    return Report(__version__, findings, partitions, qos, associations, account_limits)
 
 
 def examine() -> Report:
@@ -296,9 +333,14 @@ def examine() -> Report:
     local = [*_host(), *_wrapper(), _tmpdirs()]
     if not host.has_slurm():
         return Report(__version__, local)
-    slurm = _slurm()
+    found = _slurm()
     return Report(
-        __version__, local + slurm.findings, slurm.partitions, slurm.qos, slurm.associations
+        __version__,
+        local + found.findings,
+        found.partitions,
+        found.qos,
+        found.associations,
+        found.account_limits,
     )
 
 
@@ -331,13 +373,24 @@ def render(report: Report) -> str:
     )
     lines += _table(
         "QOS (sacctmgr show qos):",
-        ["qos", "MaxSubmitPU", "MaxJobsPU", "MaxTRESPU", "MaxWall"],
-        [[q.name, q.max_submit_pu, q.max_jobs_pu, q.max_tres_pu, q.max_wall] for q in report.qos],
+        ["qos", "flags", "MaxSubmitPU", "MaxJobsPU", "MaxTRESPU", "MaxWall"],
+        [
+            [q.name, q.flags, q.max_submit_pu, q.max_jobs_pu, q.max_tres_pu, q.max_wall]
+            for q in report.qos
+        ],
     )
     lines += _table(
         "Your associations (sacctmgr show assoc):",
         ["account", "qos", "default qos"],
         [[a.account, a.qos, a.default_qos] for a in report.associations],
+    )
+    lines += _table(
+        "Your account limits (sacctmgr list user withassoc):",
+        ["account", "MaxJobs", "MaxSubmit", "MaxWall", "MaxTRESPerJob"],
+        [
+            [a.account, a.max_jobs, a.max_submit, a.max_wall, a.max_tres_per_job]
+            for a in report.account_limits
+        ],
     )
     return "\n".join(lines)
 

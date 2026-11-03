@@ -18,8 +18,23 @@ Anywhere
    tiny glob and ``scut submit`` (:doc:`campaign`).
 
 ``scut submit`` submits nothing: "no quota headroom"
-   Your queued and running jobs already fill ``MaxSubmitPU``. Run ``scut
-   submit`` again once some finish.
+   Your queued and running jobs already fill the quota: the submit limit
+   that applies to your jobs (``scut doctor`` shows it and where it comes
+   from; `Slurm's limit hierarchy <https://slurm.schedmd.com/resource_limits.html>`__). Run ``scut submit`` again once some finish.
+
+"account ... runs 1 task at a time" (a warning at submit, or in ``scut doctor``)
+   The account's association limits will make a large campaign slow. It
+   still runs; request a project or research account and set ``[slurm]
+   account`` to it.
+
+"account ... allows jobs of at most ..."
+   ``time_limit_minutes`` is longer than the wall limit that applies: with
+   ``DenyOnLimit`` sbatch rejects the jobs, otherwise they never start.
+   Lower it, or use an account that allows it.
+
+"QOS ... requires a reservation"
+   ``[slurm] qos`` names a QOS with ``RequiresReservation``; scut passes no
+   ``--reservation``, so sbatch rejects the jobs. Remove the ``qos`` line.
 
 "submit quota ... (fallback)" or "the first QOS that sets one" in ``scut doctor``
    scut could not tell which QOS your jobs run under. Name it in
@@ -51,9 +66,15 @@ Node features are empty in ``nodes.tsv``
       ``--mail-user`` is rejected
          Mail always goes to your NetID's mailbox; scut never passes it.
 
-      Jobs run on ``innovation`` and are limited to 10 in the queue
-         No ``account`` reached sbatch, so the default ``innovation`` account
-         was used. Set ``[slurm] account = "research-<faculty>-<department>"``.
+      One task runs at a time, ten at most are queued
+         The job ran on ``innovation`` (MaxJobs 1, MaxSubmit 10, 1 day), the
+         default account. Set ``[slurm] account =
+         "research-<faculty>-<department>"``; researchers request one through
+         the Self Service Portal.
+
+      Can I use the ``reservation`` QOS?
+         Only inside a reservation DHPC has created for you: it has
+         ``RequiresReservation``, and scut passes no ``--reservation``.
 
       The queue is slow for hours
          Normal at busy times. ``scut submit`` again later; nothing is lost.
