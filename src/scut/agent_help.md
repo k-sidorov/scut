@@ -140,6 +140,9 @@ mem_per_cpu = 4000
   the user can rebuild elsewhere.
 - Substitution is textual, before TOML is read. Inside a string, a value is text; outside
   one, it can supply TOML: `arm = [${arms}]` with `-Darms='"a", "b"'`.
+- Only `${name}` is a placeholder: a bare `$` (`$1`, `$HOME`) is literal and needs no
+  escape, and comments are never substituted. `$${` is a literal `${`. If `build` asks for
+  a variable you did not mean to define, fix the config; do not supply a dummy `-D`.
 - Pass `--no-input` so a missing value fails instead of waiting at a prompt. `build` logs
   `using stored KEY=...` for each remembered value; a remembered value can be one that
   caused an earlier refusal, so check each against what the user intends.
@@ -292,11 +295,13 @@ scut records what happened while nobody was watching as alerts, in a per-user st
 - Outcome of a schedule: `<version_dir>/schedules/<id>.json`
 - Its log: `<version_dir>/schedules/<id>.log`
 - Per-task state and timestamps: `tasks.json`
-- Per-run output: `run_dir/{stdout,stderr,events/}`
+- Per-run output: `run_dir/{stdout,stderr,events/}`. Each event carries `_ts_us`, when it
+  was emitted, and the stock parser's also `log_time_us`, when the program logged it: both
+  integer microseconds since the Unix epoch
 - Per-run outcome (exit code, signal, products, `produced`, the dependency hashes it ran
   with, and `halted` or `dependency_changed`): `run_dir/outcome.json`. Its times, as integer
-  nanoseconds since the Unix epoch: `started_at_ns` (wrapper), `program_started_at_ns`,
-  `program_exited_at_ns`, `finished_at_ns`;
+  microseconds since the Unix epoch: `started_at_us` (wrapper), `program_started_at_us`,
+  `program_exited_at_us`, `finished_at_us`;
   time a program by the middle two, not by Slurm's elapsed time, which includes the
   wrapper's dependency checks
 - Why a campaign is halted: `<version_dir>/HALTED.json`; earlier, resumed halts:
