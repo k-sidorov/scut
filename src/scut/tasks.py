@@ -31,7 +31,7 @@ import glob
 import itertools
 import json
 import os
-import string
+import re
 import subprocess
 import sys
 from collections.abc import Iterator
@@ -41,7 +41,7 @@ from typing import Any
 
 from loguru import logger
 
-from .config import Refusal, ScutError
+from .config import PLACEHOLDER, Refusal, ScutError
 from .model import (
     Config,
     Factor,
@@ -133,21 +133,26 @@ def _resolve(tokens: list[str], values: dict[str, Any], factors: dict[str, Facto
     """`tokens` for one task: a token that is exactly ``${f}`` for a table
     factor `f` becomes that level's tokens (maybe none); every other token is
     substituted in place.  `config.validate` has refused a table factor inside
-    a larger token, and a level's tokens are final, so they are not substituted."""
+    a larger token, and a level's tokens are final, so they are not substituted.
+
+    Only the names in `values` are filled; any other ``$`` text is left as it
+    is. The tokens have already been through the config pass, which refused
+    every unknown ``${name}`` and turned each ``$$`` into ``$``. So any other
+    ``${...}`` or ``$`` here is what the user escaped, and reading it again
+    would undo the escape (``$${HOME}`` would fail as an unknown name)."""
+
+    def one(m: re.Match[str]) -> str:
+        name = m.group("braced")
+        return str(values[name]) if name in values else m.group()
+
     tables = {n: f for n, f in factors.items() if isinstance(f, TableFactor)}
     out: list[str] = []
     for tok in tokens:
-        spliced = next((n for n in tables if tok in (f"${{{n}}}", f"${n}")), None)
+        spliced = next((n for n in tables if tok == f"${{{n}}}"), None)
         if spliced is not None:
             out.extend(tables[spliced].tokens[values[spliced]])
             continue
-        try:
-            out.append(string.Template(tok).substitute(**values))
-        except KeyError as e:
-            raise ScutError(
-                f"command token {tok!r} references ${{{e.args[0]}}}, which is neither "
-                f"a factor nor an input placeholder"
-            ) from None
+        out.append(PLACEHOLDER.sub(one, tok))
     return out
 
 

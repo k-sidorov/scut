@@ -88,6 +88,11 @@ def test_wrapper_runs_under_the_floor_python(floor_python, tmp_path):
     [events_file] = (run_dir / "events").glob("*.jsonl")
     events = [json.loads(line) for line in events_file.read_text().splitlines()]
     assert any(e.get("type") == "result" for e in events), events
+    # Every time is integer microseconds, under 3.9 too; none is a float.
+    assert all(type(e["_ts_us"]) is int for e in events), events
+    [result] = [e for e in events if e.get("type") == "result"]
+    assert type(result["log_time_us"]) is int, result
+    assert not any(isinstance(v, float) for e in events for v in e.values()), events
     outcome = json.loads((run_dir / "outcome.json").read_text())
     assert outcome["produced"] is True
 

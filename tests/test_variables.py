@@ -76,10 +76,10 @@ def stored(cfg: Path) -> dict:
 
 
 def test_emphasise_marks_only_that_name():
+    # A bare $data is literal (issue #35), so only the braced one is marked.
     line = "$data ${data}/x ${database} $$data ${datum}"
     assert (
-        prompt.emphasise(line, "data", "<", ">")
-        == "<$data> <${data}>/x ${database} $$data ${datum}"
+        prompt.emphasise(line, "data", "<", ">") == "$data <${data}>/x ${database} $$data ${datum}"
     )
 
 
