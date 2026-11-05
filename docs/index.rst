@@ -28,6 +28,7 @@ it is.
    :caption: Running it
 
    install
+   windows
    clusters
    variables
    campaign
