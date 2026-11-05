@@ -229,12 +229,6 @@ def details(task: Task, view: TaskView, data: TasksFile, tasks_path: Path) -> Ta
     )
 
 
-def _time(epoch: object) -> datetime | None:
-    if not isinstance(epoch, int | float):
-        return None
-    return datetime.fromtimestamp(epoch).astimezone()
-
-
 def _time_us(epoch_us: object) -> datetime | None:
     """A time as scut writes them (integer microseconds, `wrap.now_us`), as a local time."""
     if not isinstance(epoch_us, int):
@@ -357,14 +351,12 @@ def _events(path: Path) -> tuple[Event, ...]:
         out.append(
             Event(
                 type=str(event.pop("type", None) or "?"),
-                # ``log_time`` (float seconds) is how events were written
-                # before `wrap.now_us`; campaigns outlive scut versions.
-                at=_time_us(event.pop("log_time_us", None)) or _time(event.pop("log_time", None)),
+                at=_time_us(event.pop("log_time_us", None)),
                 # The wrapper's own stamp on every event: noise here.
                 fields=tuple(
                     Fact(k, v if isinstance(v, str) else json.dumps(v))
                     for k, v in event.items()
-                    if k not in ("_ts_us", "_ts")
+                    if k != "_ts_us"
                 ),
             )
         )

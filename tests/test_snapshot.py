@@ -505,7 +505,7 @@ def test_details_of_a_failed_run(tmp_path):
     start = next(e for e in d.events if e.type == "start")
     assert start.at is not None
     assert details.Fact("arm", "y") in start.fields
-    assert all(f.label != "_ts" for e in d.events for f in e.fields)
+    assert all(f.label != "_ts_us" for e in d.events for f in e.fields)
 
 
 def test_details_before_a_run_and_a_table_factor_s_tokens(tmp_path):
