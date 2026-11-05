@@ -130,6 +130,27 @@ def test_a_comment_is_not_code(tmp_path):
     assert preview.in_string("k = '\\${v}'", 7), "no escapes in a literal string"
 
 
+def test_the_preview_reads_placeholders_as_the_build_does(tmp_path):
+    """Only ``${name}`` is a placeholder, ``$$`` is a ``$``, and a comment holds none:
+    the form must not wait for, nor fill, anything the build would leave alone."""
+    assert preview.names_in("awk '{print $1}' $HOME ${x} $${y}") == ("x",)
+    data = tmp_path / "d"
+    data.mkdir()
+    (data / "f$1").write_text("x")
+    cfg = tmp_path / "c.toml"
+    cfg.write_text(
+        ARMS.replace('"path|${other}/*"', '"path|${data}/f$$1"').replace(
+            "seed = [${seeds}]", "seed = [${seeds}]  # or ${unused}"
+        )
+    )
+    plan = plan_of(cfg)
+    assert "unused" not in [v.name for v in plan.variables]
+    values = {v.name: "1" for v in plan.variables} | {"data": str(data)}
+    got = preview.preview(plan, values)
+    assert [c.describe() for c in got.inputs][-1] == "1 file", "$$1 globbed as $1"
+    assert "unused" not in got.waiting()
+
+
 def test_preview_says_why_it_would_not_build(project):
     tmp, cfg = project
     plan = plan_of(cfg, f"root={tmp}")
@@ -215,8 +236,11 @@ def test_names_fit_and_uses_are_shown_from_code(tmp_path):
         name = app.query_one("#rows .name", Label)
         assert name.size.width == len("${a_rather_long_variable_name}") + 2
         used = [str(w.render()) for w in app.query(".used")]
-        assert used[0].startswith("long.toml:9  command = "), "line 1 is a comment"
-        assert "# why" not in used[0]
+        # A comment is no use at all (only code is substituted), so the long
+        # name is not first: find its row.
+        long_use = next(u for u in used if "a_rather_long" in u)
+        assert long_use.startswith("long.toml:9  command = "), "line 1 is a comment"
+        assert "# why" not in long_use
 
     drive(plan, check=check)
 

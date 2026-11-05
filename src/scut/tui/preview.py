@@ -19,6 +19,10 @@ Each ``[dependency.*]`` and each program's first token is checked as soon as
 the values it needs are in (`Check`): a work tree's branch and commit, whether
 it is at its ``expect`` and clean, whether a binary is there and executable.
 The rules for dependencies are `dependencies.inspect`'s, which are `record`'s.
+
+What counts as a placeholder is the build's: only ``${name}``, and never in a
+comment (`config.PLACEHOLDER`, read over `Plan.text`), so the form never waits
+for a ``$HOME`` the build would leave alone.
 """
 
 from __future__ import annotations
@@ -29,13 +33,12 @@ import math
 import os
 import re
 import shutil
-import string
 import tomllib
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from scut.config import Plan, Refusal, ScutError, apply
+from scut.config import PLACEHOLDER, Plan, Refusal, ScutError, apply, fill
 from scut.dependencies import Note, inspect
 from scut.model import DependencySpec
 
@@ -170,7 +173,7 @@ def _parse(raw: str, values: dict[str, str]) -> dict[str, object] | None:
     not TOML (`apply` says why, once every value is in)."""
     lines = raw.splitlines()
 
-    def fill(m: re.Match[str]) -> str:
+    def one(m: re.Match[str]) -> str:
         name = _name(m)
         line_start = raw.rfind("\n", 0, m.start()) + 1
         if not name or in_string(lines[raw.count("\n", 0, m.start())], m.start() - line_start):
@@ -178,14 +181,14 @@ def _parse(raw: str, values: dict[str, str]) -> dict[str, object] | None:
         return values.get(name) or "0"
 
     try:
-        return tomllib.loads(string.Template.pattern.sub(fill, raw))
+        return tomllib.loads(PLACEHOLDER.sub(one, raw))
     except tomllib.TOMLDecodeError:
         return None
 
 
 def _patterns(plan: Plan) -> list[tuple[str, str]]:
     """``(input name, raw pattern)`` from the config as written, before substitution."""
-    raw = _parse(plan.raw, {})
+    raw = _parse(plan.text, {})
     if raw is None:
         return []
     out = []
@@ -200,20 +203,18 @@ def _patterns(plan: Plan) -> list[tuple[str, str]]:
 
 
 def _name(m: re.Match[str]) -> str | None:
-    return m.group("named") or m.group("braced")
+    return m.group("braced")
 
 
 def names_in(text: str) -> tuple[str, ...]:
-    return tuple(
-        dict.fromkeys(n for m in string.Template.pattern.finditer(text) if (n := _name(m)))
-    )
+    return tuple(dict.fromkeys(n for m in PLACEHOLDER.finditer(text) if (n := _name(m))))
 
 
 def _outside_strings(raw: str, names: set[str]) -> tuple[str, ...]:
     """Those of `names` used somewhere outside a string and a comment."""
     found: list[str] = []
     lines = raw.splitlines()
-    for m in string.Template.pattern.finditer(raw):
+    for m in PLACEHOLDER.finditer(raw):
         name = _name(m)
         if name not in names or name in found:
             continue
@@ -227,9 +228,9 @@ def count_arms(plan: Plan, values: dict[str, str]) -> Arms:
     """Programs x factor levels, from the config with `values` substituted
     (see the module docstring)."""
     missing = {v.name for v in plan.variables if not values.get(v.name)}
-    if waiting := _outside_strings(plan.raw, missing):
+    if waiting := _outside_strings(plan.text, missing):
         return Arms(None, waiting=waiting)
-    doc = _parse(plan.raw, values)
+    doc = _parse(plan.text, values)
     if doc is None:
         return Arms(None)
     programs, factors = doc.get("program"), doc.get("factors")
@@ -248,7 +249,7 @@ def count_arms(plan: Plan, values: dict[str, str]) -> Arms:
 def _fill(text: str, values: dict[str, str]) -> tuple[str | None, tuple[str, ...]]:
     """-> (`text` with `values` substituted, or None while some are missing; those)."""
     missing = tuple(n for n in names_in(text) if not values.get(n))
-    return (None, missing) if missing else (string.Template(text).safe_substitute(values), ())
+    return (None, missing) if missing else (fill(text, values), ())
 
 
 def check_dependencies(
@@ -256,7 +257,7 @@ def check_dependencies(
 ) -> list[Check]:
     """Each ``[dependency.*]``, with whichever of its keys can be filled in:
     a work tree is looked at while its ``expect`` is still empty."""
-    doc = _parse(plan.raw, {})
+    doc = _parse(plan.text, {})
     deps = doc.get("dependency") if doc else None
     out = []
     for name, table in deps.items() if isinstance(deps, dict) else ():
@@ -295,7 +296,7 @@ EMPTY = DependencySpec(None, None, None, None)
 def check_programs(plan: Plan, values: dict[str, str]) -> list[Check]:
     """Each program's first token: what every one of its tasks starts.  Not if
     it depends on a factor (it is then a different program per arm)."""
-    doc = _parse(plan.raw, {})
+    doc = _parse(plan.text, {})
     programs = doc.get("program") if doc else None
     out = []
     for name, table in programs.items() if isinstance(programs, dict) else ():
@@ -355,7 +356,7 @@ def preview(
             counts.append(InputCount(name, raw_pattern, waiting, None))
             continue
         # Exactly as `tasks.expand_input_args` will glob it: no ~ expansion either.
-        pattern = string.Template(raw_pattern).safe_substitute(values)
+        pattern = fill(raw_pattern, values)
         n, capped = count_matches(pattern, cancelled)
         counts.append(InputCount(name, raw_pattern, (), n, capped))
     arms = count_arms(plan, values)

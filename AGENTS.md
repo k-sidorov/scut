@@ -58,6 +58,23 @@ your own machine is wrong.
 When a feature seems to need something from this list (a service, a lock on
 `/home`, a background process), stop and ask.
 
+### Linux only
+
+scut runs on Linux, and nowhere else: the cluster is Linux, and so is the
+machine a local run is meant for. It relies on POSIX in places where the
+invariants live: `fcntl` locks on `tasks.json`, a process group per task so a
+kill takes everything the program started, SIGTERM forwarded with a grace
+period so a killed run keeps its data, argv lists rather than a command-line
+string, the `latest` symlink, and systemd for scheduled runs.
+
+So do not add "quick fixes" to make it import or start elsewhere: an
+`if sys.platform == "win32"` branch, a fallback for a missing `fcntl`, a
+skipped signal. Each would turn a clear refusal into a run that looks fine
+and breaks an invariant (a lock that does not lock, a kill with no grace).
+Windows users run scut under WSL2. macOS is planned as a whole feature (#38),
+not piecemeal. A change for another platform is a design change: stop and
+ask.
+
 ## Layout
 
 ```

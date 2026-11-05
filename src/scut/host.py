@@ -15,17 +15,25 @@ Neither changes what a command does once it is allowed; reading commands
 (``plan``, ``status``, ``collect``, ``replay``, ...) are allowed everywhere.
 There is deliberately no override: detection is ``sbatch`` on PATH, and
 nothing else.
+
+It also counts the physical cores a local run may use (`physical_cores`), so
+``--jobs`` can be checked against them.
 """
 
 from __future__ import annotations
 
+import os
 import shutil
+from pathlib import Path
 
 from .config import Refusal
 
 #: Where a refused command belongs; shared by the refusals and ``--help``.
 ON_LOGIN_NODE = "run it on the cluster's login node"
 ON_OWN_MACHINE = "run it on your own machine"
+
+#: Where Linux describes each logical CPU's place in the machine.
+CPU_SYSFS = Path("/sys/devices/system/cpu")
 
 
 def has_slurm() -> bool:
@@ -76,3 +84,25 @@ def require_no_slurm(what: str) -> None:
         "to smoke-test, build the campaign over a tiny glob and `scut submit` it; "
         f"to run locally, build and {ON_OWN_MACHINE}",
     )
+
+
+def physical_cores(sysfs: Path = CPU_SYSFS) -> int | None:
+    """How many physical cores this process may run on, or None if that is
+    unknown (no sysfs topology, not Linux).
+
+    Hyperthreads count once: two tasks on the two threads of one core share its
+    execution units, so each runs markedly slower than alone, and its time says
+    as much about its neighbour as about itself.  The logical CPUs that share a
+    core all list the same ``thread_siblings_list``, so the distinct lists are
+    the cores.  Only the CPUs in this process's affinity mask are counted, so a
+    ``taskset`` or a cgroup cpuset is respected.
+    """
+    try:
+        cpus = os.sched_getaffinity(0)
+        siblings = {
+            (sysfs / f"cpu{cpu}" / "topology" / "thread_siblings_list").read_text().strip()
+            for cpu in cpus
+        }
+    except (AttributeError, OSError):  # AttributeError: no sched_getaffinity off Linux
+        return None
+    return len(siblings) or None

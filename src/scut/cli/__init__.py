@@ -345,10 +345,24 @@ def _check_local_options(args: argparse.Namespace) -> None:
             raise Refusal(f"{', '.join(map(_flag, used))} only apply with --at")
     if (args.jobs or 1) < 1:
         raise Refusal("--jobs must be at least 1")
+    _warn_if_jobs_exceed_cores(args.jobs or 1)
     if args.at and args.limit is not None:
         raise Refusal(
             "--limit is not supported with --at",
             "a scheduled run takes every pending task; use --until to bound it by time instead",
+        )
+
+
+def _warn_if_jobs_exceed_cores(jobs: int) -> None:
+    """A warning, not a refusal: more tasks than cores is fine when runtimes do
+    not matter (instance generation, say), but it silently slows and blurs every
+    timing when they do, and nothing else would tell the user."""
+    cores = host.physical_cores()
+    if cores is not None and jobs > cores:
+        logger.warning(
+            f"--jobs {jobs} is more than the {cores} physical cores this run may use: "
+            f"tasks will share cores, so each runs slower and its time is noisier; "
+            f"if runtimes are part of the result, use --jobs {cores} or fewer"
         )
 
 

@@ -9,6 +9,7 @@ real, though, against the fixture program in ``tests/fixtures/sleeper``.
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
 import time
@@ -377,6 +378,42 @@ def test_flag_combinations_are_refused(tmp_path, monkeypatch, capsys, argv, slur
     monkeypatch.setattr(host, "has_slurm", lambda: slurm_host)
     assert cli.main([*argv, str(tasks)]) == 1
     assert named in capsys.readouterr().err
+
+
+def _fake_topology(root: Path, siblings: dict[int, str]) -> Path:
+    for cpu, listed in siblings.items():
+        topo = root / f"cpu{cpu}" / "topology"
+        topo.mkdir(parents=True)
+        (topo / "thread_siblings_list").write_text(listed + "\n")
+    return root
+
+
+def test_physical_cores_counts_hyperthreads_once(tmp_path, monkeypatch):
+    # Two cores with two threads each, numbered as Linux does on most x86.
+    sysfs = _fake_topology(tmp_path, {0: "0,2", 1: "1,3", 2: "0,2", 3: "1,3"})
+    monkeypatch.setattr(os, "sched_getaffinity", lambda _pid: {0, 1, 2, 3})
+    assert host.physical_cores(sysfs) == 2
+    # Pinned to one thread of each core (taskset): still two cores.
+    monkeypatch.setattr(os, "sched_getaffinity", lambda _pid: {0, 1})
+    assert host.physical_cores(sysfs) == 2
+    # Pinned to both threads of one core: one.
+    monkeypatch.setattr(os, "sched_getaffinity", lambda _pid: {0, 2})
+    assert host.physical_cores(sysfs) == 1
+
+
+def test_physical_cores_unknown_without_topology(tmp_path):
+    assert host.physical_cores(tmp_path / "nothing-here") is None
+
+
+@pytest.mark.parametrize(("jobs", "warned"), [(4, True), (2, False)])
+def test_jobs_above_physical_cores_warn(tmp_path, monkeypatch, capsys, fake_systemd, jobs, warned):
+    """A warning, not a refusal: the run is still planned."""
+    tasks = build_sleeper(tmp_path)
+    monkeypatch.setattr(host, "physical_cores", lambda: 2)
+    argv = ["submit", "--local", str(tasks), "--json", "--at", "+1h", "--dry-run"]
+    assert cli.main([*argv, "--jobs", str(jobs)]) == 0
+    err = capsys.readouterr().err
+    assert ("more than the 2 physical cores" in err) == warned
 
 
 # --------------------------------------------------------------------------

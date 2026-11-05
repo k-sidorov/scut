@@ -95,13 +95,26 @@ class Expected:
     sha256: str
 
 
+def now_us() -> int:
+    """The time, as integer microseconds since the Unix epoch: how scut writes every time.
+
+    An integer, because a JSON reader may parse a float into less precision
+    than was written.  Microseconds, because that is as far as the clock can be
+    trusted: ``time.time_ns()`` has nanosecond *resolution*, but reading the
+    clock and getting the value back into Python takes tens of nanoseconds
+    itself, so the last three digits would be noise posing as precision.
+    """
+    return time.time_ns() // 1000
+
+
 class Context:
     """What a parser is handed: the run directory, and a way to emit events."""
 
     def __init__(self, run_dir: str | Path, argv: list[str]) -> None:
         self.run_dir = Path(run_dir)
         self.argv = argv
-        self.start_time = time.time()
+        # When the Context was made, in microseconds (see `now_us`).
+        self.start_time_us = now_us()
         self.events_path = self._init_events_file()
         # Scratch space for a stateful parser, which sets it in ``on_start``.
         #
@@ -111,20 +124,20 @@ class Context:
         # the module would leak from one run into the next.
         self.state: Any = None
         self.killed_by: int | None = None  # the signal forwarded to the child, if any
-        # When `run_live` started the program and got it back, in nanoseconds
-        # (``time.time_ns()``), for ``outcome.json``; None until it does.
-        self.program_started_at_ns: int | None = None
-        self.program_exited_at_ns: int | None = None
+        # When `run_live` started the program and got it back, in microseconds
+        # (see `now_us`), for ``outcome.json``; None until it does.
+        self.program_started_at_us: int | None = None
+        self.program_exited_at_us: int | None = None
 
     def _init_events_file(self) -> IO[str]:
         events_dir = self.run_dir / "events"
         events_dir.mkdir(parents=True, exist_ok=True)
-        path = events_dir / f"events-{int(self.start_time)}.jsonl"
+        path = events_dir / f"events-{self.start_time_us // 1_000_000}.jsonl"
         return path.open("a", buffering=1)  # line-buffered: see module docstring
 
     def emit(self, event: dict[str, Any]) -> None:
         event = dict(event)
-        event["_ts"] = time.time()
+        event["_ts_us"] = now_us()
         self.events_path.write(json.dumps(event) + "\n")
 
     def close(self) -> None:
@@ -176,6 +189,10 @@ def load_parser(path: str | Path) -> ModuleType:
       module rather than a second, independent copy.
     """
     path = Path(path).resolve()
+    # No __pycache__ beside the parser: it sits on a shared filesystem, and
+    # every task of an array would race to write the same bytecode there.
+    # Compiling a parser each run costs milliseconds.
+    sys.dont_write_bytecode = True
     spec = importlib.util.spec_from_file_location(path.stem, path)
     if spec is None or spec.loader is None:
         raise ImportError(f"Failed to read Python module spec from {path}")
@@ -429,7 +446,7 @@ def write_outcome(
     *,
     checked: Iterable[Expected] = (),
     changed: list[dict[str, Any]] | None = None,
-    started_at_ns: int | None = None,
+    started_at_us: int | None = None,
     program: Context | None = None,
 ) -> dict[str, Any]:
     """Check the products and write ``outcome.json``, last and atomically.
@@ -438,19 +455,17 @@ def write_outcome(
     fingerprints the run ran with; `changed`, those that differed at the end,
     which make the run not ``produced``.
 
-    `started_at_ns` is when the wrapper started, and `program` says when the
+    `started_at_us` is when the wrapper started, and `program` says when the
     program started and exited.  Slurm's elapsed time covers the wrapper, and
     the wrapper hashes every expected file before and after the program; these
     keep that time apart from the program's, which is what an experiment
-    measures.  All four times are integer nanoseconds, not float seconds: a
-    JSON reader may parse a float into less precision than was written, an
-    integer it keeps exact.
+    measures.  All four times are integer microseconds (see `now_us`).
 
     ``host`` and the times say where and for how long it ran, so a viewer can
     show both (and which inputs ran every arm on one node) without asking
     ``sacct`` about every finished task.
     """
-    finished_ns = time.time_ns()
+    finished_us = now_us()
     found: dict[str, dict[str, Any] | None] = {}
     for name in products:
         p = run_dir / name
@@ -458,7 +473,7 @@ def write_outcome(
     outcome: dict[str, Any] = {
         "exit_code": code,
         "signal": killed_by,
-        "finished_at_ns": finished_ns,
+        "finished_at_us": finished_us,
         "host": socket.gethostname(),
         "products": found,
         "produced": (
@@ -468,11 +483,11 @@ def write_outcome(
             and all(v is not None and v["size"] > 0 for v in found.values())
         ),
     }
-    if started_at_ns is not None:
-        outcome["started_at_ns"] = started_at_ns
+    if started_at_us is not None:
+        outcome["started_at_us"] = started_at_us
     if program is not None:
-        outcome["program_started_at_ns"] = program.program_started_at_ns
-        outcome["program_exited_at_ns"] = program.program_exited_at_ns
+        outcome["program_started_at_us"] = program.program_started_at_us
+        outcome["program_exited_at_us"] = program.program_exited_at_us
     dependencies = {e.name: {"path": e.path, "sha256": e.sha256} for e in checked}
     if dependencies:
         outcome["dependencies"] = dependencies
@@ -482,20 +497,20 @@ def write_outcome(
     return outcome
 
 
-def write_halted_outcome(run_dir: Path, started_at_ns: int | None = None) -> dict[str, Any]:
+def write_halted_outcome(run_dir: Path, started_at_us: int | None = None) -> dict[str, Any]:
     """``outcome.json`` for a run that did not start because of a halt; the
     times as in `write_outcome`."""
-    finished_ns = time.time_ns()
+    finished_us = now_us()
     outcome: dict[str, Any] = {
         "exit_code": None,
         "signal": None,
-        "finished_at_ns": finished_ns,
+        "finished_at_us": finished_us,
         "products": {},
         "produced": False,
         "halted": True,
     }
-    if started_at_ns is not None:
-        outcome["started_at_ns"] = started_at_ns
+    if started_at_us is not None:
+        outcome["started_at_us"] = started_at_us
     run_dir.mkdir(parents=True, exist_ok=True)
     _publish_outcome(run_dir, outcome)
     return outcome
@@ -547,7 +562,7 @@ def main(argv: list[str] | None = None) -> int:
         if not cmd:
             print("scut-wrap: no command given", file=sys.stderr)
             return 2
-        started_at_ns = time.time_ns()
+        started_at_us = now_us()
         run_dir = Path(args.run_dir or os.environ.get("EXPERIMENT_RUN_DIR", Path.cwd()))
         run_dir.mkdir(parents=True, exist_ok=True)
         clear_outcome(run_dir, args.products)
@@ -557,24 +572,24 @@ def main(argv: list[str] | None = None) -> int:
         # Before anything else, and before the program: see "Halting" above.
         if halt_file is not None and halt_file.exists():
             print(f"scut-wrap: the campaign is halted ({halt_file}); not starting", file=sys.stderr)
-            write_halted_outcome(run_dir, started_at_ns)
+            write_halted_outcome(run_dir, started_at_us)
             return HALT_EXIT
         changed = changed_files(expected)
         if changed:
             _report_changed(changed, halt_file)
             if halt_file is not None:
                 create_halt(halt_file, changed, when="start", task_id=args.task_id, run_dir=run_dir)
-            write_halted_outcome(run_dir, started_at_ns)
+            write_halted_outcome(run_dir, started_at_us)
             return HALT_EXIT
 
         ctx = Context(run_dir, cmd)
         dump_metadata(ctx, output_envs=args.output_envs)
         parser_mod = load_parser(args.parser) if args.parser else None
-        ctx.program_started_at_ns = time.time_ns()
+        ctx.program_started_at_us = now_us()
         try:
             code = run_live(ctx, parser_mod, cmd, redir=args.redir)
         finally:
-            ctx.program_exited_at_ns = time.time_ns()
+            ctx.program_exited_at_us = now_us()
             ctx.close()
         changed = changed_files(expected)
         if changed:
@@ -589,7 +604,7 @@ def main(argv: list[str] | None = None) -> int:
             args.products,
             checked=expected,
             changed=changed,
-            started_at_ns=started_at_ns,
+            started_at_us=started_at_us,
             program=ctx,
         )
         return HALT_EXIT if changed else code

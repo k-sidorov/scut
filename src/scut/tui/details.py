@@ -145,7 +145,7 @@ class Event:
     """One line of the events file, as the screen shows it."""
 
     type: str
-    #: The event's ``log_time``, if it has one.
+    #: The event's ``log_time_us``, if it has one.
     at: datetime | None
     #: Everything else, ``key=value``.
     fields: tuple[Fact, ...]
@@ -235,11 +235,11 @@ def _time(epoch: object) -> datetime | None:
     return datetime.fromtimestamp(epoch).astimezone()
 
 
-def _time_ns(epoch_ns: object) -> datetime | None:
-    """An ``outcome.json`` time, in integer nanoseconds, as a local time."""
-    if not isinstance(epoch_ns, int):
+def _time_us(epoch_us: object) -> datetime | None:
+    """A time as scut writes them (integer microseconds, `wrap.now_us`), as a local time."""
+    if not isinstance(epoch_us, int):
         return None
-    return datetime.fromtimestamp(epoch_ns / 1e9).astimezone()
+    return datetime.fromtimestamp(epoch_us / 1e6).astimezone()
 
 
 def duration(seconds: float) -> str:
@@ -319,11 +319,11 @@ def _outcome(raw: Mapping[str, object]) -> tuple[Fact, ...]:
     # The program's own span; the wrapper's times around it (its checks) are
     # popped too, so they are not listed again below as unknown fields.
     started, finished = (
-        _time_ns(outcome.pop("program_started_at_ns", None)),
-        _time_ns(outcome.pop("program_exited_at_ns", None)),
+        _time_us(outcome.pop("program_started_at_us", None)),
+        _time_us(outcome.pop("program_exited_at_us", None)),
     )
-    outcome.pop("started_at_ns", None)
-    outcome.pop("finished_at_ns", None)
+    outcome.pop("started_at_us", None)
+    outcome.pop("finished_at_us", None)
     if started:
         out.append(Fact("started", f"{started:%Y-%m-%d %H:%M:%S}"))
     if finished:
@@ -357,12 +357,14 @@ def _events(path: Path) -> tuple[Event, ...]:
         out.append(
             Event(
                 type=str(event.pop("type", None) or "?"),
-                at=_time(event.pop("log_time", None)),
-                # _ts is the wrapper's own stamp on every event: noise here.
+                # ``log_time`` (float seconds) is how events were written
+                # before `wrap.now_us`; campaigns outlive scut versions.
+                at=_time_us(event.pop("log_time_us", None)) or _time(event.pop("log_time", None)),
+                # The wrapper's own stamp on every event: noise here.
                 fields=tuple(
                     Fact(k, v if isinstance(v, str) else json.dumps(v))
                     for k, v in event.items()
-                    if k != "_ts"
+                    if k not in ("_ts_us", "_ts")
                 ),
             )
         )
