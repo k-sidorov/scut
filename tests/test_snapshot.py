@@ -271,6 +271,93 @@ def test_poller_reads_a_settled_outcome_once(tmp_path, monkeypatch):
     assert snaps[-1].tasks[0].node == "n1"
 
 
+def test_a_task_ending_during_a_refresh_is_done_not_missing(tmp_path):
+    """The task ends between ``squeue`` and the read of its outcome: squeue no
+    longer lists it, and its ``outcome.json`` is there.  Read in the other
+    order, neither showed it and it was ``missing`` until the next refresh."""
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    path = write_campaign(
+        tmp_path, [task("p/arm=x/s/a", status="submitted", job="900_0", run_dir=str(run_dir))]
+    )
+
+    def ends_now(argv: list[str]) -> subprocess.CompletedProcess[str]:
+        if argv[0] == "squeue":
+            (run_dir / "outcome.json").write_text(json.dumps({"exit_code": 0, "signal": None}))
+        return FakeSlurm()(argv)
+
+    snap = snapshot.Poller(path, slurm=True, runner=ends_now).refresh()
+    assert snap.tasks[0].state == "done"
+
+
+def partial_campaign(tmp_path: Path, n: int, monkeypatch) -> tuple[Path, Clock]:
+    """`n` submitted tasks whose outcomes are all there; each read takes 100 s
+    on the returned clock, so every read is followed by a partial snapshot."""
+    from scut import products
+
+    tasks = []
+    for i in range(n):
+        run_dir = tmp_path / f"run{i}"
+        run_dir.mkdir()
+        (run_dir / "outcome.json").write_text(json.dumps({"exit_code": 0, "signal": None}))
+        tasks.append(
+            task(f"p/arm=x/s/i{i}", status="submitted", job=f"9_{i}", run_dir=str(run_dir))
+        )
+    clock = Clock()
+    real = products.read_outcome
+
+    def slow(run_dir):
+        clock.t += 100
+        return real(run_dir)
+
+    monkeypatch.setattr(products, "read_outcome", slow)
+    return write_campaign(tmp_path, tasks), clock
+
+
+def test_poller_reports_partial_snapshots_from_the_top(tmp_path, monkeypatch):
+    path, clock = partial_campaign(tmp_path, 4, monkeypatch)
+    partials: list[snapshot.Snapshot] = []
+    final = snapshot.Poller(path, slurm=False, monotonic=clock).refresh(partials.append)
+    assert [p.loading for p in partials] == [snapshot.Loading(n, 4) for n in range(4)]
+    for n, p in enumerate(partials):
+        assert [v.state for v in p.tasks] == ["done"] * n + ["reading"] * (4 - n)
+    assert final.loading is None
+    assert final.effective == {"done": 4}
+
+
+def test_poller_spaces_partial_snapshots_out(tmp_path, monkeypatch):
+    path, clock = partial_campaign(tmp_path, 4, monkeypatch)
+    real = snapshot.compute
+
+    def slow_compute(*args, **kwargs):
+        clock.t += 50  # a partial snapshot costs half a read
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(snapshot, "compute", slow_compute)
+    partials: list[snapshot.Snapshot] = []
+    snapshot.Poller(path, slurm=False, monotonic=clock).refresh(partials.append)
+    # After the one at 1 read, the next is due 9 x 50 s later: not before the end.
+    assert [p.loading.read for p in partials if p.loading] == [0, 1]
+
+
+def test_poller_without_progress_reports_nothing_partial(tmp_path, monkeypatch):
+    path, clock = partial_campaign(tmp_path, 3, monkeypatch)
+    snap = snapshot.Poller(path, slurm=False, monotonic=clock).refresh()
+    assert snap.loading is None
+    assert snap.effective == {"done": 3}
+
+
+def test_summary_of_a_partial_snapshot_is_its_progress_only(tmp_path, monkeypatch):
+    path, clock = partial_campaign(tmp_path, 4, monkeypatch)
+    partials: list[snapshot.Snapshot] = []
+    snapshot.Poller(path, slurm=False, monotonic=clock).refresh(partials.append)
+    lines = text.summary(partials[2])
+    assert lines[0].startswith("4 tasks")
+    assert lines[1].startswith("reading outcome.json: 2 / 4 ")
+    assert "50%" in lines[1]
+    assert len(lines) == 2, "no counts and no arms over half the outcomes"
+
+
 def test_poller_unavailable_slurm_is_said_not_hidden(tmp_path):
     path = write_campaign(tmp_path, [task("p/arm=x/s/a", status="submitted", job="1_0")])
 

@@ -22,6 +22,15 @@ back.  Two halves, kept apart so the logic is testable without Slurm:
     Lustre/GPFS every check is a request to the metadata server, which is
     also why the viewer refreshes in a background thread.
 
+  The first refresh of a large campaign reads one ``outcome.json`` per task,
+  and on a busy cluster filesystem that took more than 90 seconds for one
+  user.  So `Poller.refresh` can hand out partial snapshots while it reads
+  (``progress=``), in task order: the viewer draws the top of the table at
+  once and fills the rest in as it arrives.  A task whose file has not been
+  looked at yet is ``reading``, and `Snapshot.loading` says how far the read
+  has got; the counts and the arms wait for the end, since half-read they
+  would be wrong.
+
 Effective states, per task:
 
 ==============  ==============================================================
@@ -35,6 +44,8 @@ Effective states, per task:
                 was SIGKILLed (wall time, memory, node failure, ``scancel``).
                 ``sacct`` says which: `MISSING_KINDS`.
 ``submitted``   submitted, no outcome yet, and Slurm was not asked
+``reading``     submitted, and its ``outcome.json`` not looked at yet: only in
+                a partial snapshot (`Snapshot.loading`)
 ==============  ==============================================================
 """
 
@@ -46,7 +57,7 @@ import socket
 import subprocess
 import time
 from collections import Counter
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -67,6 +78,7 @@ STATES = (
     "failed",
     "killed",
     "missing",
+    "reading",
 )
 #: Settled for good, as far as this campaign is concerned.
 FINISHED = frozenset({"done", "failed", "killed"})
@@ -75,6 +87,9 @@ MISSING_KINDS = ("timeout", "oom", "node_fail", "cancelled", "unknown")
 
 #: Arms whose completion differs by more than this are flagged (fraction, not %).
 IMBALANCE = 0.10
+
+#: Seconds between partial snapshots while outcomes are read (`Poller.refresh`).
+PROGRESS_EVERY = 2.0
 
 SQUEUE_FORMAT = "%i|%T|%r|%N|%M"
 SACCT_FIELDS = ("JobID", "State", "NodeList", "Elapsed", "ExitCode")
@@ -242,6 +257,18 @@ def colocation(placed: Iterable[Placement]) -> Colocation:
 
 
 @dataclass(frozen=True, slots=True)
+class Loading:
+    """How far a refresh has got: `read` of the `total` ``outcome.json`` files it looks for."""
+
+    read: int
+    total: int
+
+    @property
+    def fraction(self) -> float:
+        return self.read / self.total if self.total else 1.0
+
+
+@dataclass(frozen=True, slots=True)
 class Snapshot:
     tasks_path: str
     taken_at: str
@@ -262,6 +289,9 @@ class Snapshot:
     started: bool
     #: This campaign's local schedules (`systemd.list_schedules`), if any were read.
     schedules: list[dict[str, Any]] = field(default_factory=list)
+    #: Set on a partial snapshot, while outcomes are still being read: its
+    #: counts and arms are not to be trusted yet.  None once everything is read.
+    loading: Loading | None = None
 
     @property
     def imbalanced(self) -> bool:
@@ -351,8 +381,14 @@ def task_view(  # noqa: PLR0911 -- one return per row of the docstring's table
     acct: dict[str, AcctRow],
     local_running: dict[str, str],
     now: datetime,
+    read: bool = True,
 ) -> TaskView:
-    """One task's effective state; see the table in the module docstring."""
+    """One task's effective state; see the table in the module docstring.
+
+    `read` is False while the task's ``outcome.json`` has not been looked for
+    yet (a partial snapshot): a submitted task is then ``reading``, since
+    without its outcome Slurm's view of it could be stale.
+    """
     base = TaskView(
         index=i,
         id=task["id"],
@@ -377,6 +413,8 @@ def task_view(  # noqa: PLR0911 -- one return per row of the docstring's table
             return _replace(base, state="interrupted", detail=f"exit {task.get('last_exit_code')}")
         return base
     # submitted, no outcome yet
+    if not read:
+        return _replace(base, state="reading")
     jid = str(task.get("slurm_job_id") or "")
     if queue is None:  # Slurm not asked: say what is known, no more
         return _replace(base, state="submitted" if jid else "pending")
@@ -412,13 +450,16 @@ def compute(
     slurm: str = "off",
     now: datetime | None = None,
     schedules: list[dict[str, Any]] | None = None,
+    unread: Collection[str] = (),
+    loading: Loading | None = None,
 ) -> Snapshot:
     """The campaign now.  Pure: everything it needs is passed in.
 
     `outcomes` maps a task id to its ``outcome.json`` (None: none yet); `queue`
     is every ``squeue -r`` row of ours (None: Slurm was not asked), `acct` the
     ``sacct`` rows known for missing tasks, `local_running` a local run's tasks
-    in flight (id -> start).
+    in flight (id -> start).  `unread` and `loading` make a partial snapshot:
+    the ids whose outcome has not been looked for yet, and how far reading is.
     """
     now = now or clock.now()
     views = [
@@ -430,6 +471,7 @@ def compute(
             acct=acct or {},
             local_running=local_running or {},
             now=now,
+            read=t["id"] not in unread,
         )
         for i, t in enumerate(data["tasks"])
     ]
@@ -469,10 +511,13 @@ def compute(
         produced=produced,
         started=started,
         schedules=schedules or [],
+        loading=loading,
     )
 
 
 Runner = Callable[[list[str]], "subprocess.CompletedProcess[str]"]
+#: How far reading has got, the outcomes read so far, the task ids not read yet.
+PartialReport = Callable[[Loading, Mapping[str, Mapping[str, Any] | None], Collection[str]], None]
 
 
 def _run(argv: list[str]) -> subprocess.CompletedProcess[str]:
@@ -547,28 +592,51 @@ class Poller:
             self._stamp = stamp
         return data
 
-    def _outcomes_for(self, data: TasksFile) -> dict[str, dict[str, Any] | None]:
+    def _outcomes_for(
+        self, data: TasksFile, partial: PartialReport | None = None
+    ) -> dict[str, dict[str, Any] | None]:
         """Each started task's ``outcome.json``, read as rarely as possible.
 
         A ``submitted`` task's is looked for on every refresh until it appears.
         A settled task's is read once per session, found or not: it only adds
         the node and the run time, but that is what the co-location count needs
         without asking ``sacct`` about every finished task.
+
+        The files are read in task order, so the top of a table fills first.
+        `partial`, if given, is called before the first read and then every
+        `PROGRESS_EVERY` seconds or so, with how far reading has got, what was
+        read so far, and the ids not looked for yet.
         """
         from scut.products import read_outcome
 
         out: dict[str, dict[str, Any] | None] = {}
+        todo = []
         for t in data["tasks"]:
             if t["status"] == "pending":
                 continue
             key = (t["id"], t.get("slurm_job_id"))
-            if key not in self._outcomes:
-                found = read_outcome(t["run_dir"])
-                if found is None and t["status"] == "submitted":
-                    out[t["id"]] = None
-                    continue
-                self._outcomes[key] = found
-            out[t["id"]] = self._outcomes[key]
+            if key in self._outcomes:
+                out[t["id"]] = self._outcomes[key]
+            else:
+                todo.append(t)
+        unread = {t["id"] for t in todo}
+        if partial is not None:
+            partial(Loading(0, len(todo)), out, unread)
+        due, every = self.monotonic(), PROGRESS_EVERY
+        for n, t in enumerate(todo, 1):
+            found = read_outcome(t["run_dir"])
+            out[t["id"]] = found
+            unread.discard(t["id"])
+            if found is not None or t["status"] != "submitted":
+                self._outcomes[(t["id"], t.get("slurm_job_id"))] = found
+            if partial is not None and n < len(todo) and self.monotonic() - due >= every:
+                start = self.monotonic()
+                partial(Loading(n, len(todo)), out, unread)
+                due = self.monotonic()
+                # Spend at most a tenth of the time on partial snapshots: each
+                # goes over every task, 0.3 s for 20 000 of them on a laptop,
+                # and the viewer then draws it on the same interpreter.
+                every = max(PROGRESS_EVERY, 9 * (due - start))
         return out
 
     def _squeue(self) -> dict[str, QueueRow] | None:
@@ -630,39 +698,69 @@ class Poller:
                     break
         return self._quota
 
-    def refresh(self) -> Snapshot:
+    def refresh(self, progress: Callable[[Snapshot], None] | None = None) -> Snapshot:
+        """The campaign now.  With `progress`, partial snapshots (`Snapshot.loading`
+        set) go to it while the outcomes are read; see `_outcomes_for`.
+
+        ``squeue`` is asked before the outcomes are read, not after: a task that
+        ends in between is then running in one and done in the other, and the
+        outcome wins, where the other order made it ``missing`` for a refresh.
+        """
         data = self.data()
-        outcomes = self._outcomes_for(data)
         queue = quota = None
         if self.slurm:
             queue = self._squeue()
             if queue is not None:
                 quota = self._read_quota()
-                # Missing now, and not asked about before.
-                newly = [
-                    str(t["slurm_job_id"])
-                    for t in data["tasks"]
-                    if t["status"] == "submitted"
-                    and t.get("slurm_job_id")
-                    and outcomes.get(t["id"]) is None
-                    and str(t["slurm_job_id"]) not in queue
-                    and str(t["slurm_job_id"]) not in self._acct
-                ]
-                self._sacct(newly)
+        local_running = read_running(self.tasks_path)
         schedules: list[dict[str, Any]] = []
         if self.schedules:
             schedules = _schedules(self.tasks_path)
-        return compute(
-            data,
-            tasks_path=self.tasks_path,
-            outcomes=outcomes,
-            queue=queue,
-            acct=self._acct,
-            local_running=read_running(self.tasks_path),
-            quota=quota,
-            slurm=self._slurm_state if self.slurm else "off",
-            schedules=schedules,
-        )
+
+        def snapshot(
+            outcomes: Mapping[str, Mapping[str, Any] | None],
+            unread: Collection[str] = (),
+            loading: Loading | None = None,
+        ) -> Snapshot:
+            return compute(
+                data,
+                tasks_path=self.tasks_path,
+                outcomes=outcomes,
+                queue=queue,
+                acct=self._acct,
+                local_running=local_running,
+                quota=quota,
+                slurm=self._slurm_state if self.slurm else "off",
+                schedules=schedules,
+                unread=unread,
+                loading=loading,
+            )
+
+        partial: PartialReport | None = None
+        if progress is not None:
+            report = progress
+
+            def partial(
+                loading: Loading,
+                outcomes: Mapping[str, Mapping[str, Any] | None],
+                unread: Collection[str],
+            ) -> None:
+                report(snapshot(outcomes, unread, loading))
+
+        outcomes = self._outcomes_for(data, partial)
+        if queue is not None:
+            # Missing now, and not asked about before.
+            newly = [
+                str(t["slurm_job_id"])
+                for t in data["tasks"]
+                if t["status"] == "submitted"
+                and t.get("slurm_job_id")
+                and outcomes.get(t["id"]) is None
+                and str(t["slurm_job_id"]) not in queue
+                and str(t["slurm_job_id"]) not in self._acct
+            ]
+            self._sacct(newly)
+        return snapshot(outcomes)
 
 
 def _schedules(tasks_path: Path) -> list[dict[str, Any]]:

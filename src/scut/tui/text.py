@@ -73,11 +73,28 @@ def behind(s: Snapshot) -> set[str]:
     return {a.arm for a in s.arms if best - a.fraction > IMBALANCE}
 
 
+def loading_line(s: Snapshot) -> str:
+    """How far a partial snapshot has got; empty for a complete one."""
+    if s.loading is None:
+        return ""
+    r = s.loading
+    return (
+        f"reading outcome.json: {number(r.read)} / {number(r.total)} "
+        f"{bar(r.fraction)} {r.fraction:4.0%}  (counts and arms when done)"
+    )
+
+
 def summary(s: Snapshot, *, max_arms: int = 12) -> list[str]:
-    """The campaign block of ``status --watch`` and the viewer: counts, backlog, arms."""
+    """The campaign block of ``status --watch`` and the viewer: counts, backlog, arms.
+
+    A partial snapshot (`Snapshot.loading`) gets its progress instead: counts
+    and arms over half the outcomes would be wrong, not just incomplete.
+    """
+    first = f"{number(len(s.tasks))} tasks · {len(s.arms)} arms · {number(s.inputs)} inputs"
+    if s.loading is not None:
+        return [first, loading_line(s)]
     lines = [
-        f"{number(len(s.tasks))} tasks · {len(s.arms)} arms · {number(s.inputs)} inputs"
-        + (f" · produced {number(s.produced)}" if s.produced is not None else ""),
+        first + (f" · produced {number(s.produced)}" if s.produced is not None else ""),
         counts_line(s),
     ]
     if b := backlog_line(s):
