@@ -12,6 +12,11 @@ Two modes, one table:
   each arm takes a few key presses (``/`` then ``arm=...``).
 * **Run**: the same table with state, node, elapsed time and Slurm's reason.
 
+A large campaign on a busy cluster filesystem can take a minute or more to
+read (one ``outcome.json`` per task), so the first read is shown as it goes:
+the whole table at once, its tasks' states filled in from the top while a
+progress line stands where the counts and arms will be (`Poller.refresh`).
+
 It is read-only: it never writes ``tasks.json`` and never takes its lock.
 Its actions (``s`` submit more, ``c`` collect) run the ordinary ``scut``
 commands as subprocesses, after a confirmation, so every rule about submitting
@@ -30,6 +35,7 @@ from pathlib import Path
 from typing import Any, ClassVar
 
 from rich import box
+from rich.cells import cell_len
 from rich.console import Group, RenderableType
 from rich.table import Table
 from rich.text import Text
@@ -37,6 +43,7 @@ from textual import work
 from textual.app import App, ComposeResult
 from textual.binding import Binding, BindingType
 from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.coordinate import Coordinate
 from textual.screen import ModalScreen
 from textual.widgets import (
     Button,
@@ -70,6 +77,7 @@ STATE_STYLES = {
     "failed": "bold red",
     "killed": "magenta",
     "missing": "bold red reverse",
+    "reading": "dim italic",
 }
 
 PLAN_COLUMNS = ("#", "task", "arm", "input")
@@ -475,12 +483,17 @@ class ViewApp(App[int]):
         self.plan_mode: bool | None = None
         self._shown: list[TaskView] = []
         self._rows: list[tuple[Any, ...]] = []
+        #: A read is under way; see `refresh_snapshot`.
+        self._reading = False
+        #: The newest partial snapshot of the first read.  The reading thread
+        #: only sets it; the UI thread draws it on a timer.
+        self._partial: Snapshot | None = None
 
     # --- layout -------------------------------------------------------------
 
     def compose(self) -> ComposeResult:
         yield Static(id="top")
-        yield Static("reading…", id="summary")
+        yield Static("reading tasks.json…", id="summary")
         with TabbedContent(id="tabs"):
             with TabPane("Tasks", id="tasks-tab"):
                 with Horizontal(id="filterbar"):
@@ -497,29 +510,70 @@ class ViewApp(App[int]):
     def on_mount(self) -> None:
         self.query_one("#tasks", DataTable).focus()
         self._draw_states()
+        # In-process only: it looks at an attribute, not at the filesystem.
+        self._partial_timer = self.set_interval(0.25, self._draw_partial)
         self.refresh_snapshot()
         self.set_interval(self.interval, self.refresh_snapshot)
 
     # --- refreshing ---------------------------------------------------------
 
-    @work(thread=True, exclusive=True, group="refresh")
     def refresh_snapshot(self) -> None:
-        """Off the UI thread: on Lustre/GPFS reading outcomes can take seconds."""
+        """Read the campaign again in the background, unless a read is under way.
+
+        A read can outlast the interval (a large campaign, a busy filesystem).
+        Starting another one beside it only doubled the load that made it slow:
+        a cancelled thread worker carries on regardless.
+        """
+        if self._reading:
+            return
+        self._reading = True
+        self._read_snapshot()
+
+    @work(thread=True, group="refresh")
+    def _read_snapshot(self) -> None:
+        """Off the UI thread: on Lustre/GPFS reading outcomes can take minutes.
+
+        Only the first read reports as it goes; after that, the last complete
+        snapshot stays on screen until the next one is ready.
+        """
+        progress = self._got_partial if self.snapshot is None else None
         try:
-            snap = self.poller.refresh()
+            snap = self.poller.refresh(progress)
         except Exception as e:  # shown, then retried at the next refresh
             self.call_from_thread(self._show_error, e)
             return
+        finally:
+            self._reading = False
         self.call_from_thread(self.show, snap)
+
+    def _got_partial(self, snap: Snapshot) -> None:
+        """On the reading thread: keep the newest, for `_draw_partial`.
+
+        Not ``call_from_thread``, which would wait for the drawing: the first
+        partial fills the whole table, and the reading can go on meanwhile.
+        """
+        self._partial = snap
+
+    def _draw_partial(self) -> None:
+        snap = self._partial
+        if snap is None or snap is self.snapshot:
+            return  # nothing new since the last tick
+        if self.snapshot is None or self.snapshot.loading is not None:
+            self.show(snap)  # never over a complete one
 
     def _show_error(self, e: Exception) -> None:
         self.query_one("#top", Static).update(Text(f"could not refresh: {e!r}", style="bold red"))
 
     def show(self, snap: Snapshot) -> None:
         self.snapshot = snap
+        if snap.loading is None:
+            self._partial_timer.stop()  # the first read is complete
         # Most useful first: at 80 columns the end is cut off.
         top = Text(f"{text.short_path(self.tasks_path)}   ")
-        top.append(f"refreshed {snap.taken_at[11:19]} (every {self.interval:.0f}s)")
+        if snap.loading is not None:
+            top.append("reading…", style="bold")
+        else:
+            top.append(f"refreshed {snap.taken_at[11:19]} (every {self.interval:.0f}s)")
         if snap.slurm.startswith("unavailable"):
             top.append(f"   Slurm: {snap.slurm}", style="bold red")
         elif snap.slurm == "off" and host.has_slurm():
@@ -579,6 +633,13 @@ class ViewApp(App[int]):
         ]
         if rows == self._rows:
             return  # nothing changed: keep the table (and the cursor) as it is
+        if len(rows) == len(self._rows) and all(
+            a.id == b.id for a, b in zip(shown, self._shown, strict=True)
+        ):
+            self._update_cells(table, rows)
+            self._shown, self._rows = shown, rows
+            self._update_preview()
+            return
         keep = self._highlighted_id()
         table.clear()
         for v, row in zip(shown, rows, strict=True):
@@ -590,6 +651,24 @@ class ViewApp(App[int]):
             except Exception:  # filtered out since: stay at the top
                 table.move_cursor(row=0)
         self._update_preview()
+
+    def _update_cells(self, table: DataTable[Any], rows: list[tuple[Any, ...]]) -> None:
+        """The same tasks in the same order: change only the cells that differ.
+
+        This is how the first read fills in, and how a task that ends shows up.
+        Clearing and adding tens of thousands of rows takes seconds each time,
+        and moves the view back to the cursor.
+        """
+        columns = table.ordered_columns
+        for i, (old, new) in enumerate(zip(self._rows, rows, strict=True)):
+            if old == new:
+                continue
+            for j, (was, now) in enumerate(zip(old, new, strict=True)):
+                if was != now:
+                    # Widen a column for a wider value, never narrow it: told to
+                    # fit a narrower one, Textual measures every cell of it again.
+                    wider = cell_len(str(now)) > columns[j].content_width
+                    table.update_cell_at(Coordinate(i, j), now, update_width=wider)
 
     def _draw_nodes(self, snap: Snapshot) -> None:
         table = self.query_one("#nodes", DataTable)
@@ -661,6 +740,9 @@ class ViewApp(App[int]):
     # --- keys ---------------------------------------------------------------
 
     def action_refresh(self) -> None:
+        if self._reading:
+            self.notify("still reading the last refresh")
+            return
         self.refresh_snapshot()
 
     def action_help(self) -> None:

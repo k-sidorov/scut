@@ -9,10 +9,12 @@ from __future__ import annotations
 import asyncio
 import json
 from pathlib import Path
+from typing import Any
 
 from test_schedule import build_sleeper
 from textual.widgets import Collapsible, DataTable, Static
 
+from scut.snapshot import Poller, Snapshot
 from scut.submit import local
 from scut.tui import details
 from scut.tui.app import DetailsScreen, ViewApp
@@ -119,3 +121,74 @@ def test_dependencies_open_only_when_one_changed():
     assert not _dependencies(
         (same, details.Dependency("b", "/x/b", "2" * 64, changed=True))
     ).collapsed
+
+
+def submitted_campaign(tmp_path: Path) -> Path:
+    """Run the sleeper, then record its tasks as Slurm would leave them:
+    ``submitted``, with only their ``outcome.json`` to say how they ended."""
+    tasks_path = build_sleeper(tmp_path, seconds=0.1)
+    local.run_local(tasks_path, jobs=2)
+    data = json.loads(tasks_path.read_text())
+    for i, t in enumerate(data["tasks"]):
+        t["status"], t["slurm_job_id"] = "submitted", f"9_{i}"
+    tasks_path.write_text(json.dumps(data))
+    return tasks_path
+
+
+def states(app: ViewApp) -> list[str]:
+    table = app.query_one("#tasks", DataTable)
+    return [str(table.get_row_at(i)[1]) for i in range(table.row_count)]
+
+
+def test_the_first_read_is_shown_as_it_goes_and_filled_in_place(tmp_path, monkeypatch):
+    tasks_path = submitted_campaign(tmp_path)
+    partials: list[Snapshot] = []
+    Poller(tasks_path, slurm=False).refresh(partials.append)
+    first = partials[0]
+    assert first.loading is not None
+
+    def check(app: ViewApp) -> None:
+        final = app.snapshot
+        assert final is not None
+        assert final.loading is None
+        app.snapshot = None  # as if the first read were still under way
+        app._partial_timer.resume()
+        app.show(first)
+        assert states(app) == ["reading"] * 4
+        summary = str(app.query_one("#summary", Static).render())
+        assert "reading outcome.json: 0 / 4" in summary
+        table = app.query_one("#tasks", DataTable)
+        table.move_cursor(row=2)
+        cleared = []
+        real_clear = table.clear
+
+        def counted_clear(**kw: bool) -> DataTable[Any]:
+            cleared.append(kw)
+            return real_clear(**kw)
+
+        monkeypatch.setattr(table, "clear", counted_clear)
+        app.show(final)
+        assert states(app) == [v.state for v in final.tasks]
+        assert "reading" not in states(app)
+        assert cleared == [], "filled in place, not cleared and refilled"
+        assert table.cursor_row == 2
+        # A partial arriving late never covers a complete snapshot.
+        app._partial = first
+        app._draw_partial()
+        assert app.snapshot is final
+
+    run_app(tasks_path, [], check)
+
+
+def test_no_second_read_while_one_is_under_way(tmp_path, monkeypatch):
+    tasks_path = build_sleeper(tmp_path)
+
+    def check(app: ViewApp) -> None:
+        reads = []
+        monkeypatch.setattr(app.poller, "refresh", lambda progress=None: reads.append(progress))
+        app._reading = True
+        app.refresh_snapshot()
+        app.action_refresh()
+        assert reads == []
+
+    run_app(tasks_path, [], check)

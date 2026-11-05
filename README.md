@@ -722,6 +722,12 @@ so quit and reopen it whenever. On a cluster, run it inside `tmux`. It asks `squ
 per refresh (never more often than every 30 s, whatever you press) and `sacct` only about
 tasks that have newly gone missing; `--no-slurm` asks neither.
 
+Opening it on a large campaign means reading one `outcome.json` per task, which on a busy
+cluster filesystem can take minutes. The table appears as soon as `tasks.json` is read, its
+states fill in from the top as the outcomes arrive (a task not read yet says `reading`), and
+the summary shows how far the read has got; the counts and the arms' progress come at the end.
+A refresh that is still reading when the next one is due is left to finish, not doubled.
+
 ## Status
 
 Extracted from a working four-script harness; private while the papers it supports are in
