@@ -35,11 +35,14 @@ from __future__ import annotations
 import json
 import os
 import time
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from loguru import logger
+
+from .config import ScutError
 
 # Reading a ticket: the holder of the last ticket reads every ticket, and one
 # of them may have been created (the exclusive create that decides its number)
@@ -86,11 +89,13 @@ class FinishedRun:
 
 
 def take_ticket(directory: Path, run: FinishedRun) -> int:
-    """Take the lowest free ticket in `directory` and write `run` into it.  -> its number."""
+    """Take the lowest free ticket in `directory` and write `run` into it.  -> its number.
+
+    Raises `ScutError` at the first file in `directory` that is not a ticket
+    (see `count_tickets`); `submit.slurm.report_end` turns that into a warning.
+    """
     directory.mkdir(parents=True, exist_ok=True)
-    names = [p.name for p in directory.iterdir()]
-    check_listing(directory, names)
-    number = len(names) + 1
+    number = count_tickets(directory) + 1
     while True:
         try:
             fd = os.open(directory / str(number), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
@@ -102,37 +107,74 @@ def take_ticket(directory: Path, run: FinishedRun) -> int:
         return number
 
 
-def check_listing(directory: Path, names: list[str]) -> None:
-    """Warn unless `names`, a listing of `directory`, is tickets 1..len(names).
+def listing(directory: Path) -> Iterator[str]:
+    """The names in `directory`, read as they come.
+
+    `os.scandir` fetches a directory in batches, so a caller that stops early
+    has read only the first of them; `Path.iterdir` reads all of it first.
+    """
+    with os.scandir(directory) as entries:
+        for entry in entries:
+            yield entry.name
+
+
+def ticket_number(name: str) -> int | None:
+    """The number of the ticket named `name`, or None if that is no ticket's name."""
+    # str(int(name)) == name: "01" or "+1" would not be a ticket's name.
+    if name.isdecimal() and str(int(name)) == name and int(name) >= 1:
+        return int(name)
+    return None
+
+
+def count_tickets(directory: Path) -> int:
+    """How many tickets a listing of `directory` shows, holding none of it in memory.
 
     Only `take_ticket` creates files here, and it creates ticket N only once
-    N - 1 exists, so the directory always holds exactly 1..N.  A listing may
-    lag behind (it can miss the newest tickets), but cannot show a file that
-    is not a ticket, or a ticket above a missing one.  Either means someone
-    else changed the directory, and then "who took the last ticket" may be
-    wrong: an array may alert twice, or never.  A number the listing skips is
-    looked up directly first, since a listing read in several pieces while
-    tickets are taken can miss one that exists.
+    N - 1 exists, so the directory always holds exactly the tickets 1..N.  A
+    listing may lag behind (it can miss the newest tickets), but cannot show a
+    file that is not a ticket.  One that does means something else writes
+    here (a runaway loop, say, filling it with small files), and then "who
+    took the last ticket" may be wrong: this stops at the first such file,
+    without reading the rest, so that the user hears about it at once.
+
+    A gap (no ticket N below a ticket M) can only be seen once the whole
+    listing has been read, as a highest number above the count; see
+    `_warn_about_gaps`.
     """
-    numbers: set[int] = set()
-    strays: list[str] = []
-    for name in names:
-        # str(int(name)) == name: "01" or "+1" would not be a ticket's name.
-        if name.isdecimal() and str(int(name)) == name and int(name) >= 1:
-            numbers.add(int(name))
-        else:
-            strays.append(name)
+    count = highest = 0
+    for name in listing(directory):
+        number = ticket_number(name)
+        if number is None:
+            raise ScutError(
+                f"{directory} holds {name!r}, which is not a tally ticket: only scut writes "
+                f"there; remove what is not a number (and stop whatever wrote it), or the "
+                f"end of this array or campaign may not be reported"
+            )
+        count += 1
+        highest = max(highest, number)
+    if highest > count:
+        _warn_about_gaps(directory, highest)
+    return count
+
+
+def _warn_about_gaps(directory: Path, highest: int) -> None:
+    """Warn about tickets missing below `highest`, which only meddling removes.
+
+    A listing read in several pieces while other tasks take tickets can miss
+    one that exists, so a number the listing skips is looked up directly
+    before it counts as missing.  The listing is read again here, into a set:
+    by now it is known to hold only tickets, and this path is rare.
+    """
+    seen = {ticket_number(name) for name in listing(directory)}
     missing = [
-        n
-        for n in range(1, max(numbers, default=0) + 1)
-        if n not in numbers and not (directory / str(n)).exists()
+        n for n in range(1, highest + 1) if n not in seen and not (directory / str(n)).exists()
     ]
-    if strays or missing:
-        found = ", ".join([*sorted(strays), *(f"no ticket {n}" for n in missing[:5])])
+    if missing:
+        shown = ", ".join(str(n) for n in missing[:5]) + (", ..." if len(missing) > 5 else "")
         logger.warning(
-            f"{directory} should hold only the tickets 1, 2, ... without gaps, and has: "
-            f"{found}; something other than scut changed it, so the last task to finish "
-            f"may not be recognised (an array may alert twice, or not at all)"
+            f"{directory} has no ticket {shown} below ticket {highest}: something other "
+            f"than scut removed them, so the last task to finish may not be recognised "
+            f"(an array may alert twice, or not at all)"
         )
 
 
