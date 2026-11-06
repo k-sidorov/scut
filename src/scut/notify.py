@@ -8,7 +8,7 @@ is no push, only the banner.
 
 ```toml
 [desktop]                         # notify-send
-min_severity = "warning"          # the default everywhere; "info" opts in to success
+min_severity = "warning"          # the default on every channel but [slurm]; "info": success too
 
 [mail]                            # the `mail` command; works on DelftBlue's nodes
 to = "me@example.org"

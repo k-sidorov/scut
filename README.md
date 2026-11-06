@@ -629,8 +629,10 @@ argv = ["/home/you/bin/scut-alert"]  # alert as JSON on stdin; never run through
 min_severity = "error"
 ```
 
-- **Success is opt-in.** Every channel takes `min_severity`, `warning` by default; set
-  `"info"` to also hear about campaigns that finished cleanly.
+- **Success is opt-in.** Every channel above takes `min_severity`, `warning` by default;
+  set `"info"` to also hear about campaigns that finished cleanly. `[slurm]` (see
+  [On Slurm](#on-slurm)) is the exception: its `mail = "failures"` or `"all"` plays that
+  part, since Slurm, not scut, decides when it mails.
 - `scut alerts test` pushes a test alert to every channel and says which ones work. Run
   it once after editing the file, not when you are waiting for a real alert.
 - **The process that notices an event pushes it at once.** A push that fails is retried by
@@ -725,6 +727,8 @@ mail = "failures"        # an array mails if any of its tasks failed; "all": als
   `mail = "failures"` is the pairing to use: scut's mails for what finished, Slurm's for
   what was killed.
 - Without `[slurm]`, Slurm sends no mail.
+- Slurm writes these mails itself, so `[slurm]` takes no `min_severity`, and `[mail]`'s
+  `format` and `emoji` do not apply to them.
 - There is no `mail_user`: DelftBlue refuses `--mail-user` and always mails your TU Delft
   address.
 
