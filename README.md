@@ -615,8 +615,8 @@ emoji = false                      # true starts the subject with ✅, ⚠️ or
 url = "https://ntfy.sh/scut-7f3a9c2e41"   # can guess; the topic name is the password
 format = "ntfy"
 
-[[webhook]]                        # a Slack or Mattermost incoming webhook
-url = "https://hooks.slack.com/services/..."
+[[webhook]]                        # a Slack or Mattermost incoming webhook, its URL
+url_file = "secrets/slack"         # in a file of its own, next to this one (see below)
 format = "text"                    # "json" posts the alert record as it is
 
 [[command]]                        # anything else (Matrix, Telegram, a sound...): the
@@ -637,6 +637,37 @@ min_severity = "error"
   login node, when a scut command runs there. `[mail]` works from the nodes too.
   `[desktop]` only works on a cluster if you forward notifications over ssh; `scut alerts
   test` mentions it, and otherwise scut leaves it to you.
+
+#### Keeping the secrets secret
+
+A webhook URL is a password: whoever has it can post to your channel (or, for ntfy, read
+it). So:
+
+- **Keep it in a file of its own** with `url_file` (relative to `alerts.toml`, or `~/...`)
+  and `chmod 600` that file. The rest of `alerts.toml` can then be read, or kept in a
+  dotfiles repository, without the secret. `scut alerts test` warns about a file holding a
+  URL that others can read: home directories on a shared cluster often are readable by
+  your whole group. Environment variables are not offered, on purpose: Slurm copies your
+  shell's environment into every job, a timed run's systemd service never sees it, and
+  every program scut starts would inherit it (see
+  [systemd's notes on credentials](https://systemd.io/CREDENTIALS/) and
+  [OWASP's Secrets Management Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Secrets_Management_Cheat_Sheet.html)).
+- **Keep AI agents out of `~/.config/scut`.** `scut agent-help` tells agents not to touch
+  it, which works most of the time. For Claude Code, a rule in `~/.claude/settings.json`
+  enforces it:
+
+  ```json
+  { "permissions": { "deny": ["Read(~/.config/scut/**)", "Edit(~/.config/scut/**)"] } }
+  ```
+
+  It stops the agent's file tools and the shell commands Claude Code recognises (`cat`,
+  `sed`, `tee`, redirections), but not scut, which still reads its config when it pushes.
+  Without it, the first `scut agent-help` an agent runs asks the agent to recommend it to
+  you. It is not watertight: a script the agent writes (`python3 -c 'open(...)'`) is not
+  stopped. Claude Code's sandbox (`sandbox.filesystem.denyRead`) would stop that too, but
+  also scut when the agent runs it, so alerts from those runs would not be pushed. See
+  [Claude Code's permissions](https://code.claude.com/docs/en/permissions) and
+  [sandboxing](https://code.claude.com/docs/en/sandboxing).
 
 ## Status
 

@@ -19,6 +19,10 @@ emoji = false                     # true starts the subject with ✅, ⚠️ or 
 url = "https://ntfy.sh/<an-unguessable-topic>"
 format = "ntfy"                   # or "json" (the record as is), or "text" (Slack, Mattermost)
 
+[[webhook]]
+url_file = "secrets/slack"        # the URL kept in a file of its own (relative to here)
+format = "text"
+
 [[command]]                       # anything else: argv, the alert as JSON on stdin
 argv = ["/home/me/bin/scut-alert-to-matrix"]
 min_severity = "error"
@@ -31,6 +35,18 @@ and a failed push is retried by later scut commands (at most every
 record says it gave up.  A duplicate push is a nuisance; a lost one is the
 silent failure alerts exist to remove.  Nothing here is ever fatal to the run
 or command that triggered it.
+
+Secrets.  A webhook URL is a bearer credential, so it may live outside
+``alerts.toml``, in a file named by ``url_file``: the config can then be shown
+or kept in a dotfiles repository without the secret.  This is the file-based
+convention of systemd's credentials rather than an environment variable, because environment
+variables leak by design here: Slurm copies the submitting shell's environment
+into the job (and may store it in its accounting database), a systemd timer
+does not have it at all, every child process inherits it, and ``env`` prints
+it (https://systemd.io/CREDENTIALS/, "Why not environment variables";
+OWASP's Secrets Management Cheat Sheet).  `exposures` names any file holding a
+secret that others can read, as ssh does for a private key, since a home
+directory on a shared cluster is often readable by a whole group.
 """
 
 from __future__ import annotations
@@ -151,6 +167,8 @@ class WebhookChannel:
     url: str
     format: WebhookFormat
     min_severity: Severity
+    #: The file the URL was read from: ``alerts.toml`` itself, or its ``url_file``.
+    url_from: Path
 
     def send(self, alert: Alert) -> None:
         headers = {"User-Agent": "scut"}
@@ -264,15 +282,15 @@ def validate(raw: dict[str, Any], path: Path) -> AlertsConfig:
     webhooks = []
     for i, table in enumerate(_tables(raw.get("webhook", []), path, "webhook"), 1):
         where = f"webhook {i}"
-        _known(table, {"url", "format", "min_severity"}, path, where)
-        url = _string(table, "url", path, where)
+        _known(table, {"url", "url_file", "format", "min_severity"}, path, where)
+        url, url_from = _webhook_url(table, path, i)
         if urllib.parse.urlsplit(url).scheme not in ("http", "https"):
             raise ScutError(f"{path}: [[webhook]] {i}: url must start with http:// or https://")
         fmt = table.get("format", "json")
         if fmt not in WEBHOOK_FORMATS:
             known = ", ".join(WEBHOOK_FORMATS)
             raise ScutError(f"{path}: [[webhook]] {i}: format {fmt!r} is not one of {known}")
-        webhooks.append(WebhookChannel(url, fmt, _severity(table, path, where)))
+        webhooks.append(WebhookChannel(url, fmt, _severity(table, path, where), url_from))
     commands = []
     for i, table in enumerate(_tables(raw.get("command", []), path, "command"), 1):
         where = f"command {i}"
@@ -285,6 +303,26 @@ def validate(raw: dict[str, Any], path: Path) -> AlertsConfig:
             )
         commands.append(CommandChannel(argv, _severity(table, path, where)))
     return AlertsConfig(desktop, mail, tuple(webhooks), tuple(commands))
+
+
+def _webhook_url(table: dict[str, Any], path: Path, i: int) -> tuple[str, Path]:
+    """A webhook's URL, from ``url`` or from the file ``url_file`` names.
+
+    -> the URL and the file it came from.  A relative ``url_file`` is relative
+    to ``alerts.toml``'s directory, so ``"secrets/slack"`` works on every machine."""
+    if ("url" in table) == ("url_file" in table):
+        raise ScutError(f"{path}: [[webhook]] {i}: needs url or url_file, one of them")
+    if "url" in table:
+        return _string(table, "url", path, f"webhook {i}"), path
+    name = _string(table, "url_file", path, f"webhook {i}")
+    secret = path.parent / Path(name).expanduser()
+    try:
+        url = secret.read_text().strip()
+    except OSError as e:
+        raise ScutError(f"{path}: [[webhook]] {i}: cannot read url_file {secret}: {e}") from None
+    if not url:
+        raise ScutError(f"{path}: [[webhook]] {i}: url_file {secret} is empty")
+    return url, secret
 
 
 def _known(table: dict[str, Any], keys: set[str], path: Path, where: str) -> None:
@@ -484,7 +522,11 @@ def advice(cfg: AlertsConfig) -> list[str]:
     """What `scut alerts test` says about the config besides whether each channel works."""
     from . import host
 
-    notes = []
+    notes = [
+        f"{f} holds a webhook URL and can be read by others (mode "
+        f"{f.stat().st_mode & 0o777:03o}); chmod 600 it"
+        for f in exposures(cfg)
+    ]
     if cfg.desktop and host.has_slurm():
         # Only here, not on every push: someone may forward notifications over
         # ssh on purpose, and one note when they test the setup is enough.
@@ -493,6 +535,12 @@ def advice(cfg: AlertsConfig) -> list[str]:
             "session unless you forward one over ssh, so [mail] is the channel that works here"
         )
     return notes
+
+
+def exposures(cfg: AlertsConfig) -> list[Path]:
+    """Files holding a webhook URL that the group or others may read."""
+    files = sorted({w.url_from for w in cfg.webhooks})
+    return [f for f in files if f.exists() and f.stat().st_mode & 0o077]
 
 
 def try_all(cfg: AlertsConfig) -> dict[str, str]:

@@ -396,6 +396,18 @@ def retry_pushes(current: datetime | None = None) -> None:
             _save_delivery(updated)
 
 
+def first_time(name: str) -> bool:
+    """True once per user for `name`, remembered by a file in the state dir.
+
+    For advice worth giving once, not on every command."""
+    marker = store_dir().parent / f"said-{name}"
+    if marker.exists():
+        return False
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.touch()
+    return True
+
+
 def _create(alert: Alert) -> bool:
     """Write `alert` under its id unless that file exists.  -> whether it was created."""
     d = store_dir()

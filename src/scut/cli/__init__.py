@@ -401,10 +401,16 @@ def cmd_agent_help(args: argparse.Namespace) -> int:
         return 0
     agent_help.warn_if_skill_stale()
     text = agent_help.text()
+    advice = agent_help.harness_advice()
     if args.json:
-        print(json.dumps({"scut_version": __version__, "text": text}))
+        out: dict[str, str] = {"scut_version": __version__, "text": text}
+        if advice:
+            out["tell_the_user"] = advice
+        print(json.dumps(out))
     else:
         print(text, end="")
+        if advice:
+            print(f"\n## Tell the user, before anything else\n\n{advice}")
     return 0
 
 

@@ -123,14 +123,48 @@ def test_a_bad_config_names_the_file_and_the_key(text, complaint):
     assert complaint in str(e.value)
 
 
+def test_a_webhook_url_can_be_kept_in_a_file_beside_the_config():
+    path = write_config('[[webhook]]\nurl_file = "secrets/hook"\n')
+    secret = path.parent / "secrets" / "hook"
+    secret.parent.mkdir()
+    secret.write_text("https://hooks.example.org/T0/B0/xyz\n")
+    secret.chmod(0o600)
+    path.chmod(0o644)  # no secret in it, so readable is fine
+    cfg = notify.load()
+    assert cfg is not None
+    assert cfg.webhooks[0].url == "https://hooks.example.org/T0/B0/xyz"
+    assert notify.exposures(cfg) == []
+
+
+def test_a_file_holding_a_url_that_others_can_read_is_named(tmp_path):
+    path = write_config(
+        f'[[webhook]]\nurl_file = "{tmp_path / "hook"}"\n[[webhook]]\nurl = "https://x/y"\n'
+    )
+    (tmp_path / "hook").write_text("https://x/z")
+    (tmp_path / "hook").chmod(0o640)
+    path.chmod(0o600)
+    cfg = notify.load()
+    assert cfg is not None
+    assert notify.exposures(cfg) == [tmp_path / "hook"]
+    path.chmod(0o604)
+    assert notify.exposures(cfg) == sorted([tmp_path / "hook", path])
+    assert "chmod 600" in notify.advice(cfg)[0]
+
+
 @pytest.mark.parametrize(
     ("text", "complaint"),
     [
+        (
+            '[[webhook]]\nurl = "https://x/y"\nurl_file = "f"\n',
+            "needs url or url_file, one of them",
+        ),
+        ('[[webhook]]\nformat = "json"\n', "needs url or url_file, one of them"),
+        ('[[webhook]]\nurl_file = "missing"\n', "cannot read url_file"),
         ('[mail]\nto = "a"\nformat = "rtf"\n', "format 'rtf' is not one of text, html"),
         ('[mail]\nto = "a"\nemoji = "yes"\n', "emoji must be true or false"),
     ],
 )
-def test_bad_mail_options_are_refused(text, complaint):
+def test_bad_secrets_and_mail_options_are_refused(text, complaint):
     write_config(text)
     with pytest.raises(ScutError, match=complaint):
         notify.load()
