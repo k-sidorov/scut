@@ -62,3 +62,25 @@ def test_counts_a_colored_warning_by_its_level(tmp_path):
         "WARNING",
         "m:f:1 - low memory",
     )
+
+
+def test_loading_a_parser_writes_no_bytecode_beside_it(tmp_path, monkeypatch):
+    """A parser lives on a shared filesystem, often in the experiment's repo,
+    and every run of an array loads it: thousands of tasks racing to write the
+    same ``__pycache__`` there is metadata load on /home or /scratch for no
+    gain, and a stray directory in someone's checkout."""
+    import sys
+
+    from scut.wrap import load_parser
+
+    monkeypatch.setattr(sys, "dont_write_bytecode", False)  # restored after the test
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    (tmp_path / "shared_bits.py").write_text("X = 1\n")
+    (tmp_path / "nobytecode_parser.py").write_text("import shared_bits\nY = shared_bits.X\n")
+    monkeypatch.delitem(sys.modules, "shared_bits", raising=False)
+    try:
+        assert load_parser(tmp_path / "nobytecode_parser.py").Y == 1
+    finally:
+        sys.modules.pop("shared_bits", None)
+        sys.modules.pop("nobytecode_parser", None)
+    assert not (tmp_path / "__pycache__").exists()

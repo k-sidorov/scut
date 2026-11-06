@@ -18,11 +18,36 @@ command inside it.  Still read, so a config written against the old harness
 keeps working (and so the golden test in ``tests/`` can prove the extraction
 changed nothing), but it is not what the README documents.
 
-Substitution is textual, before TOML is parsed, and that is a feature: a
-``-D`` value can supply TOML as well as a string (``arm = [${arms}]`` with
-``-Darms='"a", "b"'``).  So what is read *before* substitution -- which
-``${name}`` are factors -- is read from a parse of the document with every
-placeholder replaced by a neutral value (`declared_factor_names`).
+**From a config to TOML.** A config is TOML with ``${name}`` placeholders,
+and it need not be TOML until they are filled: a ``-D`` value can supply TOML
+syntax as well as a string (``arm = [${arms}]`` with ``-Darms='"a", "b"'``).
+So substitution is textual, and there is deliberately no grammar for
+"TOML plus placeholders": a placeholder may stand anywhere, and TOML itself is
+left to `tomllib`. What scut reads of the text is lexical, and each kind of
+thing it reads is one named group of a regex. `TOML_LEXEME` holds TOML's
+strings and comments, and `PLACEHOLDER` holds ``${name}``, the ``$$`` escape
+and an invalid ``${``. `load` runs these stages:
+
+1. `uncommented` drops every comment, keeping every line, so a header that
+   mentions ``$EXPERIMENT_RUN_DIR`` or a ``${name}`` asks for nothing. The
+   remaining stages read only this text, so detection and substitution agree.
+2. `referenced_names` finds each ``${name}`` and the line it is first on,
+   refusing an invalid ``${``. Each name not deferred (stage 3) is resolved
+   ``-D`` -> stored -> prompt -> error (`scut.variables`).
+3. `declared_factor_names` parses the text with every placeholder read as
+   ``0``, to learn the factors. Their ``${name}``, and the per-task
+   `TASK_PLACEHOLDERS`, are *deferred*: kept as written for stage 5.
+4. `substitute` fills every other ``${name}`` and turns ``$$`` into ``$``. The
+   result is TOML, which `tomllib` parses and `validate` checks.
+5. Per task, `tasks._resolve` fills the deferred names in each command token,
+   and only those, so that an escape undone in stage 4 stays undone.
+
+Only the braced ``${name}`` is a placeholder. Commands never go through a
+shell, so a bare ``$`` in a token (awk's ``$1``, a regex, a ``$HOME`` meant for
+``sh -c``) is literal far more often than it is a scut variable. Placeholders
+in comments, and bare ``$name``, both used to cause refusals (issue #35), and
+the fix those refusals suggested, a dummy ``-D`` value, was then remembered and
+reused without a word.
 
 ``[factors]`` come in two forms (`model.ListFactor`, `model.TableFactor`).  A
 **list** factor's level is a value substituted inside a token
@@ -37,9 +62,8 @@ combines, names or counts arms reads one shape whatever the form.
 from __future__ import annotations
 
 import re
-import string
 import tomllib
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -84,21 +108,87 @@ def parse_defines(raw_defines: list[str]) -> dict[str, str]:
     return variables
 
 
+#: A placeholder ``${name}``, the ``$$`` escape, or an ``invalid`` ``${`` that
+#: opens no valid ``${name}``. `string.Template` was used before this regex,
+#: and its pattern also read a bare ``$name`` as a placeholder and raised on a
+#: ``$`` followed by anything else (``$1``). Here a bare ``$`` is literal, and
+#: the only error is a ``${`` that looks like a placeholder but cannot be one.
+#: ``$$`` still gives ``$``, so configs that escaped a dollar keep working.
+PLACEHOLDER = re.compile(
+    r"""
+    \$(?:
+      (?P<escaped>\$)
+    | \{(?P<braced>[_a-zA-Z][_a-zA-Z0-9]*)\}
+    | (?P<invalid>\{)
+    )
+    """,
+    re.VERBOSE | re.ASCII,
+)
+
+
+def fill(text: str, values: Mapping[str, object]) -> str:
+    """`text` with each ``${name}`` replaced by ``str(values[name])`` and ``$$`` by ``$``.
+
+    Raises `KeyError` naming a placeholder with no value, for `substitute` to
+    explain, and `ValueError` for an invalid ``${``, which `referenced_names`
+    has already refused with its line.
+    """
+
+    def one(m: re.Match[str]) -> str:
+        if m.group("escaped") is not None:
+            return "$"
+        if m.group("invalid") is not None:
+            raise ValueError(m.start())
+        return str(values[m.group("braced")])
+
+    return PLACEHOLDER.sub(one, text)
+
+
+#: The TOML lexemes that decide whether a ``#`` starts a comment, one named
+#: alternative each (TOML 1.0, "Comment" and "String"). Scanning left to right,
+#: a string is consumed whole, so a ``#`` inside it is never seen as a comment.
+#: The multi-line forms come first, or ``""`` would match as an empty basic
+#: string. A multi-line string may end with up to two quotes of its own before
+#: the closing three, hence ``{3,5}``. A comment stops before its newline, so
+#: removing it keeps every line in place. Text matching none of these (keys,
+#: numbers, brackets, placeholders outside strings) is passed through as is,
+#: one character at a time.
+TOML_LEXEME = re.compile(
+    "|".join(
+        [
+            r'(?P<ml_basic>"""(?:[^"\\]|\\[\s\S]|"(?!""))*"{3,5})',
+            r"(?P<ml_literal>'''[\s\S]*?'{3,5})",
+            r'(?P<basic>"(?:[^"\\\n]|\\.)*")',
+            r"(?P<literal>'[^'\n]*')",
+            r"(?P<comment>#[^\n]*)",
+        ]
+    )
+)
+
+
+def uncommented(raw_toml: str) -> str:
+    """`raw_toml` with every comment removed, and every line kept (stage 1).
+
+    TOML parses the result exactly as it parses the file, and a line number in
+    it is the same line in the file.
+    """
+    return TOML_LEXEME.sub(lambda m: "" if m.group("comment") is not None else m.group(), raw_toml)
+
+
 def substitute(
     raw_toml: str, variables: dict[str, str], deferred: list[str], config_path: Path
 ) -> str:
-    """Resolve ``${name}`` against `variables`.
+    """Resolve ``${name}`` against `variables` (stage 4).
 
     ``${name}`` rather than ``{name}`` specifically to avoid colliding with
     TOML's own inline-table syntax.  The `deferred` names (see `deferred_names`)
     are *not* resolved here -- they are resolved per task, after the product is
     expanded, so they are left alone by pre-seeding them as literals.
     """
-    template = string.Template(raw_toml)
     passthrough = {f: f"${{{f}}}" for f in deferred}
 
     try:
-        return template.substitute(**{**passthrough, **variables})
+        return fill(raw_toml, {**passthrough, **variables})
     except KeyError as e:
         missing = e.args[0]
         raise ScutError(
@@ -113,15 +203,25 @@ def substitute(
 TASK_PLACEHOLDERS = ("input", "kind", "name")
 
 
-def referenced_names(raw_toml: str) -> dict[str, int]:
-    """Every ``${name}``/``$name`` in the document -> the 1-based line it first
-    appears on, in order of first appearance."""
-    pattern = string.Template.pattern
+def referenced_names(text: str, config_path: Path) -> dict[str, int]:
+    """Every ``${name}`` in `text` (`uncommented`) -> the 1-based line it first
+    appears on, in order of first appearance (stage 2).
+
+    A ``${`` that opens no valid ``${name}`` is refused here, with its line,
+    before anything is asked for, so nobody types values into a build that is
+    then refused. (`string.Template` raised a bare ``ValueError`` instead.)
+    """
     first: dict[str, int] = {}
-    for m in pattern.finditer(raw_toml):
-        name = m.group("named") or m.group("braced")
+    for m in PLACEHOLDER.finditer(text):
+        line = text.count("\n", 0, m.start()) + 1
+        if m.group("invalid") is not None:
+            raise ScutError(
+                f"{config_path}:{line}: `${{` does not start a ${{name}} placeholder "
+                f"(a name is letters, digits and _); write `$${{` for a literal `${{`"
+            )
+        name = m.group("braced")
         if name and name not in first:
-            first[name] = raw_toml.count("\n", 0, m.start()) + 1
+            first[name] = line
     return first
 
 
@@ -132,13 +232,15 @@ def deferred_names(factor_names: list[str]) -> list[str]:
     return factor_names + list(TASK_PLACEHOLDERS)
 
 
-def missing_names(raw_toml: str, variables: dict[str, str], deferred: list[str]) -> list[str]:
+def missing_names(
+    referenced: dict[str, int], variables: dict[str, str], deferred: list[str]
+) -> list[str]:
     """Referenced, not deferred, not supplied -- in order of first appearance."""
-    return [n for n in referenced_names(raw_toml) if n not in deferred and n not in variables]
+    return [n for n in referenced if n not in deferred and n not in variables]
 
 
 def declared_factor_names(raw_toml: str, config_path: Path) -> list[str]:
-    """The names of ``[factors]``, read before substitution.
+    """The names of ``[factors]``, read before substitution (stage 3).
 
     Chicken-and-egg: substitution must leave factor placeholders alone, but the
     factor names live in the document being substituted, which need not be
@@ -150,10 +252,10 @@ def declared_factor_names(raw_toml: str, config_path: Path) -> list[str]:
     """
 
     def neutral(m: re.Match[str]) -> str:
-        return "0" if m.group("named") or m.group("braced") else m.group()
+        return "0" if m.group("braced") else m.group()
 
     try:
-        doc = tomllib.loads(string.Template.pattern.sub(neutral, raw_toml))
+        doc = tomllib.loads(PLACEHOLDER.sub(neutral, raw_toml))
     except tomllib.TOMLDecodeError as e:
         raise ScutError(
             f"{config_path} is not valid TOML, even reading each ${{name}} as a value: {e}"
@@ -206,8 +308,11 @@ def load(
 
     defined = parse_defines(defines)
     raw = config_path.read_text()
-    referenced = referenced_names(raw)
-    deferred = deferred_names(declared_factor_names(raw, config_path))
+    # The stages of the module docstring, in order. `raw` is kept only to show
+    # the user their own line at the prompt.
+    text = uncommented(raw)
+    referenced = referenced_names(text, config_path)
+    deferred = deferred_names(declared_factor_names(text, config_path))
 
     unused = set(defined) - set(referenced)
     if unused:
@@ -224,7 +329,7 @@ def load(
     store_file = vars_mod.store_path(config_path)
     # Offered, not used: the operator confirms each one or corrects it.
     defaults = stored if reprompt else {}
-    for name in missing_names(raw, variables, deferred):
+    for name in missing_names(referenced, variables, deferred):
         if name in stored and not reprompt:
             variables[name], sources[name] = stored[name], "stored"
             vars_mod.check_recollected(name, stored[name], store_file)
@@ -236,7 +341,7 @@ def load(
         )
 
     prompted: dict[str, str] = {}
-    missing = missing_names(raw, variables, deferred)
+    missing = missing_names(referenced, variables, deferred)
     why_not = None
     if missing and ask is not None:
         lines = raw.splitlines()
@@ -261,7 +366,7 @@ def load(
             + (f" ({why_not})" if why_not else "")
         )
 
-    raw_cfg = tomllib.loads(substitute(raw, variables, deferred, config_path))
+    raw_cfg = tomllib.loads(substitute(text, variables, deferred, config_path))
     cfg = validate(raw_cfg, config_path)
 
     # A -D value for a factor would replace every level: `substitute` lets
@@ -408,7 +513,7 @@ def _check_table_references(factors: dict[str, Factor], programs: dict[str, Any]
     stand alone in a token; and its own tokens are final.
 
     Inside a larger token (``"--x=${lifting}"``) there is no single right way
-    to join several tokens into one, and `string.Template` would otherwise
+    to join several tokens into one, and `fill` would otherwise
     substitute the level's *name* there without a word.  A level that refers to
     a factor or a per-task placeholder is refused to keep one level of
     indirection: allowing it later is additive, forbidding it later would not be.
@@ -432,7 +537,7 @@ def _check_table_references(factors: dict[str, Factor], programs: dict[str, Any]
                 continue
             for fname in _placeholders(tok):
                 alone = f"${{{fname}}}"
-                if fname in tables and tok not in (alone, f"${fname}"):
+                if fname in tables and tok != alone:
                     raise ScutError(
                         f"[program.{pname}] token {tok!r} uses the table factor "
                         f"{alone} inside a larger token; its levels are lists of "
@@ -441,12 +546,8 @@ def _check_table_references(factors: dict[str, Factor], programs: dict[str, Any]
 
 
 def _placeholders(token: str) -> list[str]:
-    """The ``${name}``/``$name`` in `token` (not ``$$``-escaped ones)."""
-    return [
-        m.group("named") or m.group("braced")
-        for m in string.Template.pattern.finditer(token)
-        if m.group("named") or m.group("braced")
-    ]
+    """The ``${name}`` in `token` (not ``$$``-escaped ones)."""
+    return [m.group("braced") for m in PLACEHOLDER.finditer(token) if m.group("braced")]
 
 
 DEPENDENCY_KEYS = ("git", "file", "command", "expect")

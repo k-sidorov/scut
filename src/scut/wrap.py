@@ -188,6 +188,10 @@ def load_parser(path: str | Path) -> ModuleType:
       module rather than a second, independent copy.
     """
     path = Path(path).resolve()
+    # No __pycache__ beside the parser: it sits on a shared filesystem, and
+    # every task of an array would race to write the same bytecode there.
+    # Compiling a parser each run costs milliseconds.
+    sys.dont_write_bytecode = True
     spec = importlib.util.spec_from_file_location(path.stem, path)
     if spec is None or spec.loader is None:
         raise ImportError(f"Failed to read Python module spec from {path}")

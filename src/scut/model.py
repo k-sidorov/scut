@@ -83,6 +83,23 @@ class Task(TypedDict):
     dependency_changed: NotRequired[bool]
 
 
+class TaskRef(TypedDict):
+    """What `submit.slurm.run_one` is told about its task, to report its end
+    and to name it if it halts the campaign (`scut.halt`).
+
+    A plain dict, so that it unpickles on the node whatever scut is there.
+    """
+
+    #: The campaign's ``tasks.json``, absolute.
+    tasks_path: str
+    #: The task's id, for the halt record.
+    task_id: str
+    #: The task's 1-based position in ``tasks.json``.
+    position: int
+    #: How many tasks the campaign had when this one was submitted.
+    total: int
+
+
 class WrapperInvocation(TypedDict):
     """How the array starts the wrapper; resolved once, at build time."""
 

@@ -149,7 +149,7 @@ off = []
 on  = ["--check", "--strict"]
 
 [program.p]
-command = ["prog", "${check}", "--out", "x", "$check"]
+command = ["prog", "${check}", "--out", "x", "${check}"]
 """,
     )
     commands = [t["command"] for t in data["tasks"][:2]]
@@ -258,7 +258,6 @@ def test_a_value_for_a_table_factor_is_refused(tmp_path):
     [
         # Inside a larger token, Template would put the level *name* there.
         (LIFTING + '[program.p]\ncommand = ["prog", "--x=${lifting}"]\n', r"inside a larger token"),
-        (LIFTING + '[program.p]\ncommand = ["prog", "-$lifting"]\n', r"\[program\.p\] token"),
         ("[factors.lifting]\n", r"at least one level"),
         ("[factors]\nlifting = []\n", r"non-empty list of levels, or a \[factors\.lifting\]"),
         ('[factors.lifting]\n"-n" = []\n', r"'-n' is not usable"),

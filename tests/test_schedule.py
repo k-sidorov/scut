@@ -9,6 +9,7 @@ real, though, against the fixture program in ``tests/fixtures/sleeper``.
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
 import time
@@ -18,7 +19,7 @@ from pathlib import Path
 
 import pytest
 
-from scut import __version__, agent_help, cli, clock, host, systemd
+from scut import __version__, agent_help, cli, clock, host, notify, systemd
 from scut.config import Refusal, ScutError
 from scut.submit import common, local, outcome
 
@@ -379,6 +380,42 @@ def test_flag_combinations_are_refused(tmp_path, monkeypatch, capsys, argv, slur
     assert named in capsys.readouterr().err
 
 
+def _fake_topology(root: Path, siblings: dict[int, str]) -> Path:
+    for cpu, listed in siblings.items():
+        topo = root / f"cpu{cpu}" / "topology"
+        topo.mkdir(parents=True)
+        (topo / "thread_siblings_list").write_text(listed + "\n")
+    return root
+
+
+def test_physical_cores_counts_hyperthreads_once(tmp_path, monkeypatch):
+    # Two cores with two threads each, numbered as Linux does on most x86.
+    sysfs = _fake_topology(tmp_path, {0: "0,2", 1: "1,3", 2: "0,2", 3: "1,3"})
+    monkeypatch.setattr(os, "sched_getaffinity", lambda _pid: {0, 1, 2, 3})
+    assert host.physical_cores(sysfs) == 2
+    # Pinned to one thread of each core (taskset): still two cores.
+    monkeypatch.setattr(os, "sched_getaffinity", lambda _pid: {0, 1})
+    assert host.physical_cores(sysfs) == 2
+    # Pinned to both threads of one core: one.
+    monkeypatch.setattr(os, "sched_getaffinity", lambda _pid: {0, 2})
+    assert host.physical_cores(sysfs) == 1
+
+
+def test_physical_cores_unknown_without_topology(tmp_path):
+    assert host.physical_cores(tmp_path / "nothing-here") is None
+
+
+@pytest.mark.parametrize(("jobs", "warned"), [(4, True), (2, False)])
+def test_jobs_above_physical_cores_warn(tmp_path, monkeypatch, capsys, fake_systemd, jobs, warned):
+    """A warning, not a refusal: the run is still planned."""
+    tasks = build_sleeper(tmp_path)
+    monkeypatch.setattr(host, "physical_cores", lambda: 2)
+    argv = ["submit", "--local", str(tasks), "--json", "--at", "+1h", "--dry-run"]
+    assert cli.main([*argv, "--jobs", str(jobs)]) == 0
+    err = capsys.readouterr().err
+    assert ("more than the 2 physical cores" in err) == warned
+
+
 # --------------------------------------------------------------------------
 # the local runner, for real, against the fixture program
 # --------------------------------------------------------------------------
@@ -492,6 +529,63 @@ def test_skill_staleness_follows_the_manual_not_the_version(tmp_path, monkeypatc
     p.write_text(fresh.replace(f" {agent_help._text_hash()};", ";"))
     agent_help.warn_if_skill_stale()
     assert len(warnings) == 2
+
+
+def test_agent_help_under_claude_code_asks_once_to_recommend_a_deny_rule(monkeypatch, capsys):
+    monkeypatch.setenv("CLAUDECODE", "1")
+    assert cli.main(["agent-help", "--json"]) == 0
+    advice = json.loads(capsys.readouterr().out)["tell_the_user"]
+    assert f'"Read(/{notify.config_path().parent}/**)"' in advice  # an absolute rule: //
+    assert "Do not add the rules yourself" in advice
+    # Said once per user, not on every session.
+    assert cli.main(["agent-help", "--json"]) == 0
+    assert "tell_the_user" not in json.loads(capsys.readouterr().out)
+
+
+def test_agent_help_outside_claude_code_recommends_nothing(capsys):
+    assert cli.main(["agent-help", "--json"]) == 0
+    assert "tell_the_user" not in json.loads(capsys.readouterr().out)
+
+
+@pytest.mark.parametrize(
+    ("rule", "covers"),
+    [
+        ("Read(~/.config/scut/**)", True),
+        ("Read(~/.config/**)", True),
+        ("Read(~/**)", True),
+        ("Read(//**)", True),
+        ("Edit(~/.config/scut/**)", False),  # stops writes, not reads
+        ("Read(~/.config/scut/alerts.toml)", False),  # not the url_files beside it
+        ("Read(/.config/scut/**)", False),  # relative to ~/.claude, not to ~
+        ("Read(~/.config/scutter/**)", False),
+    ],
+)
+def test_a_deny_rule_is_recognised_only_if_it_covers_the_config_dir(
+    tmp_path, monkeypatch, rule, covers
+):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / ".config"))
+    settings = tmp_path / "settings.json"
+    settings.write_text(json.dumps({"permissions": {"deny": ["Bash(rm:*)", rule]}}))
+    assert agent_help._denies_reading(settings, tmp_path / ".config" / "scut") is covers
+
+
+def test_a_missing_or_odd_settings_file_is_no_deny_rule(tmp_path):
+    settings = tmp_path / "settings.json"
+    assert not agent_help._denies_reading(settings, tmp_path)
+    for text in ("not json", "[]", '{"permissions": []}', '{"permissions": {"deny": "x"}}'):
+        settings.write_text(text)
+        assert not agent_help._denies_reading(settings, tmp_path)
+
+
+def test_agent_help_says_nothing_when_the_rule_is_there(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("CLAUDECODE", "1")
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+    config_dir = notify.config_path().parent
+    rule = f"Read(/{config_dir}/**)"  # // and an absolute path
+    (tmp_path / "settings.json").write_text(json.dumps({"permissions": {"deny": [rule]}}))
+    assert cli.main(["agent-help"]) == 0
+    assert "## Tell the user" not in capsys.readouterr().out
 
 
 def build_one(root: Path, command: list[str]) -> Path:

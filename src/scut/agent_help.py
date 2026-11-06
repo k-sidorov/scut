@@ -9,11 +9,25 @@ it describes.
 ``--install-skill`` writes a deliberately thin Claude Code skill that only says
 "run ``scut agent-help``". It carries no instructions of its own, so upgrading
 scut can never leave a stale copy behind.
+
+``~/.config/scut`` holds the user's push settings, webhook URLs among them,
+which are secrets.  Telling an agent not to touch them works most of the time;
+a harness rule that refuses the read works every time it applies.  So when
+Claude Code runs ``scut agent-help`` (the first thing its skill does) and the
+user's settings have no such rule, the output asks the agent to recommend one
+to the user, once per user: the agent may not add it itself, since it is the
+user's setting.  A ``Read`` deny rule stops Claude Code's file tools and the
+shell commands it recognises (``cat``, ``sed``, ``tee``, redirections); it does
+not stop scut, a separate program, from reading its own config.  The sandbox's
+``denyRead`` would stop scut too, so it is mentioned, not recommended
+(https://code.claude.com/docs/en/permissions, "Read and Edit";
+https://code.claude.com/docs/en/sandboxing).
 """
 
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
 from pathlib import Path
@@ -58,9 +72,61 @@ instructions of its own so that it cannot go stale.
 """
 
 
+def claude_dir() -> Path:
+    return Path(os.environ.get("CLAUDE_CONFIG_DIR") or str(Path.home() / ".claude"))
+
+
 def skill_path() -> Path:
-    base = os.environ.get("CLAUDE_CONFIG_DIR") or str(Path.home() / ".claude")
-    return Path(base) / "skills" / "scut" / "SKILL.md"
+    return claude_dir() / "skills" / "scut" / "SKILL.md"
+
+
+def harness_advice() -> str | None:
+    """What to recommend to the user about keeping agents out of ``~/.config/scut``.
+
+    -> None when not run by Claude Code, when its user settings already deny
+    reading that directory, or when this was said before."""
+    if os.environ.get("CLAUDECODE") != "1":
+        return None
+    from . import alerts, notify
+
+    config_dir = notify.config_path().parent
+    if _denies_reading(claude_dir() / "settings.json", config_dir):
+        return None
+    if not alerts.first_time("harness-settings"):
+        return None
+    home = Path.home()
+    shown = f"~/{config_dir.relative_to(home)}" if config_dir.is_relative_to(home) else config_dir
+    # In a rule, an absolute path takes two slashes: one alone is relative to ~/.claude.
+    ruled = shown if isinstance(shown, str) else f"/{shown}"
+    rules = json.dumps([f"Read({ruled}/**)", f"Edit({ruled}/**)"])
+    return (
+        f"{shown} holds the user's alert settings, webhook URLs among them, which are "
+        f"secrets. Recommend that they add these rules to `permissions.deny` in "
+        f"{claude_dir() / 'settings.json'}:\n\n    {rules}\n\n"
+        f"They stop Claude Code reading or changing that directory, by its file tools and "
+        f"by `cat`, `sed` and the like; scut still reads it when it pushes an alert. Do not "
+        f"add the rules yourself: they are the user's settings. If they decline, drop it; "
+        f"scut says this once."
+    )
+
+
+def _denies_reading(settings: Path, directory: Path) -> bool:
+    """Whether `settings` has a ``Read(...)`` deny rule covering all of `directory`.
+
+    Only ``~/`` and ``//`` (absolute) paths ending in ``/**`` are understood; a
+    rule written some other way is not recognised, and the advice is given."""
+    try:
+        deny = json.loads(settings.read_text()).get("permissions", {}).get("deny", [])
+    except (OSError, ValueError, AttributeError):
+        return False
+    for rule in deny if isinstance(deny, list) else []:
+        m = re.fullmatch(r"Read\((~/|//)(.*?)/?\*\*\)", rule) if isinstance(rule, str) else None
+        if m is None:
+            continue
+        root = Path.home() if m[1] == "~/" else Path("/")
+        if directory.is_relative_to(root / m[2]):
+            return True
+    return False
 
 
 def _installed_marker(path: Path) -> tuple[str, str] | None:

@@ -11,14 +11,13 @@ from __future__ import annotations
 import contextlib
 import glob
 import os
-import string
 import sys
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from types import ModuleType
 from typing import Literal, Self
 
-from scut.config import CannotAsk, ScutError
+from scut.config import PLACEHOLDER, CannotAsk, ScutError
 from scut.variables import normalise
 
 
@@ -44,14 +43,15 @@ def style_enabled() -> bool:
 
 
 def emphasise(line: str, name: str, on: str, off: str) -> str:
-    """`line` with every ``${name}``/``$name`` wrapped in `on`/`off`.
+    """`line` with every ``${name}`` wrapped in `on`/`off`.
 
-    Uses `string.Template`'s own pattern, so ``$$name`` (a literal dollar) and
-    other names that merely start with `name` are left alone.
+    Uses the pattern substitution uses (`config.PLACEHOLDER`), so a bare
+    ``$name`` and ``$${name}`` (both literal) and other names that merely start
+    with `name` are left alone.
     """
     out, last = [], 0
-    for m in string.Template.pattern.finditer(line):
-        if (m.group("named") or m.group("braced")) == name:
+    for m in PLACEHOLDER.finditer(line):
+        if m.group("braced") == name:
             out += [line[last : m.start()], on, m.group(0), off]
             last = m.end()
     return "".join(out) + line[last:]

@@ -410,6 +410,8 @@ def test_a_slurm_campaign_halts_drains_is_refused_and_resumes(tmp_path, fake_slu
     rebuild(tmp_path)  # while the jobs wait in the queue
     assert on_nodes(fake_slurm) == ["halted"] * 3
     assert kinds() == ["campaign.halted"], "one alert, from the run that halted it"
+    # A halted run reruns later, so it must not count towards the campaign's end.
+    assert not (tasks.parent / "finished" / "campaign").exists(), "a halted run took a ticket"
 
     with pytest.raises(Refusal, match="is halted at"):
         slurm.submit(tasks)

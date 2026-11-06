@@ -254,8 +254,13 @@ Notes for the curious
 - ``scut submit`` **is re-runnable.** It reads your quota (the submit limit
   that applies under Slurm's hierarchy, :doc:`slurm`) and drains as much of the
   backlog as fits, persisting after every batch. Run it again tomorrow for the rest.
+- **A failed run is** ``FAILED`` **in Slurm.** When a run exits nonzero, the task's Python
+  function raises, so ``sacct`` (and ``scut nodes``) shows it as ``FAILED``, not ``COMPLETED``,
+  and Slurm's failure mail fires. Its exit code and output are in its run dir as before.
 - ``scut submit --local`` runs the tasks right here, no scheduler: with ``--jobs`` and
-  ``--at``, for real results from an idle machine of your own (see the README).
+  ``--at``, for real results from an idle machine of your own (see the README). A ``--jobs``
+  above the physical cores it may use gets a warning: hyperthreads of one core slow each
+  other down, which blurs every timing.
 - **One way of running per machine.** Where Slurm is (``sbatch`` on PATH), local runs
   (``submit --local``, ``scut run``) are refused: a shared login node is no place for them.
   Where it is not, ``submit`` and ``nodes`` are refused, naming ``--local`` and ``--sacct-file``.

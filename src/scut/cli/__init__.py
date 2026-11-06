@@ -285,6 +285,7 @@ def _check_local_options(args: argparse.Namespace) -> None:
             raise Refusal(f"{', '.join(map(_flag, used))} only apply with --at")
     if (args.jobs or 1) < 1:
         raise Refusal("--jobs must be at least 1")
+    _warn_if_jobs_exceed_cores(args.jobs or 1)
     if args.at and args.limit is not None:
         raise Refusal(
             "--limit is not supported with --at",
@@ -292,12 +293,35 @@ def _check_local_options(args: argparse.Namespace) -> None:
         )
 
 
+def _warn_if_jobs_exceed_cores(jobs: int) -> None:
+    """A warning, not a refusal: more tasks than cores is fine when runtimes do
+    not matter (instance generation, say), but it silently slows and blurs every
+    timing when they do, and nothing else would tell the user."""
+    cores = host.physical_cores()
+    if cores is not None and jobs > cores:
+        logger.warning(
+            f"--jobs {jobs} is more than the {cores} physical cores this run may use: "
+            f"tasks will share cores, so each runs slower and its time is noisier; "
+            f"if runtimes are part of the result, use --jobs {cores} or fewer"
+        )
+
+
 def cmd_submit(args: argparse.Namespace) -> int:
+    from scut import alerts
+
     if not args.local:
         _check_slurm_options(args)
+    else:
+        _check_local_options(args)
+    if alerts.is_muted(_default_tasks_path(args.tasks_path)):
+        # Said every time: a mute that is forgotten is a campaign nobody hears about.
+        logger.info(
+            "this campaign is muted: its alerts are recorded, not pushed, and Slurm sends "
+            "no job mail (`scut alerts unmute` to hear about it again)"
+        )
+    if not args.local:
         return slurm.submit(_default_tasks_path(args.tasks_path), limit=args.limit)
 
-    _check_local_options(args)
     tasks_path = _default_tasks_path(args.tasks_path).resolve()
     if args.at:
         return _schedule_local(args, tasks_path)
@@ -404,10 +428,16 @@ def cmd_agent_help(args: argparse.Namespace) -> int:
         return 0
     agent_help.warn_if_skill_stale()
     text = agent_help.text()
+    advice = agent_help.harness_advice()
     if args.json:
-        print(json.dumps({"scut_version": __version__, "text": text}))
+        out: dict[str, str] = {"scut_version": __version__, "text": text}
+        if advice:
+            out["tell_the_user"] = advice
+        print(json.dumps(out))
     else:
         print(text, end="")
+        if advice:
+            print(f"\n## Tell the user, before anything else\n\n{advice}")
     return 0
 
 
@@ -421,8 +451,25 @@ def cmd_alerts(args: argparse.Namespace) -> int:
     if not found:
         print("no alerts" if args.show_all else "no unacknowledged alerts")
     for a in found:
-        acked = "  (acked)" if a.acked_at else ""
-        print(f"{a.id[:12]}  {a.severity.label:<7s}  {a.at}  {a.subject}{acked}")
+        marks = ("  (muted)" if a.muted else "") + ("  (acked)" if a.acked_at else "")
+        print(f"{a.id[:12]}  {a.severity.label:<7s}  {a.at}  {a.subject}{marks}")
+    return 0
+
+
+def cmd_alerts_mute(args: argparse.Namespace) -> int:
+    from scut import alerts
+
+    tasks_path = _default_tasks_path(args.tasks_path)
+    if not tasks_path.exists():
+        raise ScutError(f"{tasks_path} does not exist")
+    changed = alerts.mute(tasks_path) if args.mute else alerts.unmute(tasks_path)
+    campaign = tasks_path.resolve().parent
+    if args.json:
+        print(json.dumps({"campaign": str(campaign), "muted": args.mute, "changed": changed}))
+    elif args.mute:
+        print(f"{campaign} is muted" + ("" if changed else " (it already was)"))
+    else:
+        print(f"{campaign} is unmuted" + ("" if changed else " (it was not muted)"))
     return 0
 
 
@@ -439,6 +486,28 @@ def cmd_alerts_ack(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_alerts_test(args: argparse.Namespace) -> int:
+    from scut import notify
+
+    cfg = notify.load()
+    if cfg is None or not any(True for _ in notify.channels(cfg)):
+        raise Refusal(
+            f"no push channels: {notify.config_path()} does not exist or sets up none",
+            "write it as the README's section on alerts shows; without it, alerts are only "
+            "shown by the banner",
+        )
+    results = notify.try_all(cfg)
+    advice = notify.advice(cfg)
+    if args.json:
+        print(json.dumps({"channels": results, "advice": advice}, indent=2))
+    else:
+        for name, result in results.items():
+            print(f"{name:<12s} {result}")
+        for note in advice:
+            print(f"note: {note}")
+    return 0 if all(r == "ok" for r in results.values()) else 1
+
+
 def cmd_alerts_show(args: argparse.Namespace) -> int:
     from scut import alerts
 
@@ -452,7 +521,8 @@ def cmd_alerts_show(args: argparse.Namespace) -> int:
     print(f"noticed {a.at} on {a.host}" + (f", acknowledged {a.acked_at}" if a.acked_at else ""))
     if a.campaign:
         print(f"campaign: {a.campaign.tasks_path}")
-    print("detail: " + json.dumps(a.detail, indent=2))
+    for line in a.detail.lines():
+        print(line)
     return 0
 
 
@@ -711,6 +781,9 @@ def _add_alerts_parser(sub: Subcommands) -> None:
     ack.add_argument("--all", dest="ack_all", action="store_true", help="every unacknowledged one")
     ack.add_argument("--json", action="store_true")
     ack.set_defaults(func=cmd_alerts_ack)
+    test = als.add_parser("test", help="push a test alert to every channel in alerts.toml")
+    test.add_argument("--json", action="store_true")
+    test.set_defaults(func=cmd_alerts_test)
     show = als.add_parser("show", help="one alert in full, with what its kind means")
     show.add_argument("id", metavar="ID", help="an alert id, or a unique prefix")
     show.add_argument("--json", action="store_true")
@@ -718,6 +791,18 @@ def _add_alerts_parser(sub: Subcommands) -> None:
     kinds = als.add_parser("kinds", help="every kind of alert, its severity, what it means")
     kinds.add_argument("--json", action="store_true")
     kinds.set_defaults(func=cmd_alerts_kinds)
+    mute = als.add_parser(
+        "mute",
+        help="push nothing about this campaign, on any channel, until unmuted "
+        "(its alerts are still recorded)",
+    )
+    mute.add_argument("tasks_path", nargs="?")
+    mute.add_argument("--json", action="store_true")
+    mute.set_defaults(func=cmd_alerts_mute, mute=True)
+    unmute = als.add_parser("unmute", help="push this campaign's alerts again, from now on")
+    unmute.add_argument("tasks_path", nargs="?")
+    unmute.add_argument("--json", action="store_true")
+    unmute.set_defaults(func=cmd_alerts_mute, mute=False)
 
 
 def _add_status_parser(sub: Subcommands) -> None:
@@ -858,7 +943,7 @@ def _check_host(args: argparse.Namespace) -> None:
         host.require_slurm("`scut nodes`", local_alternative="pass `--sacct-file`")
 
 
-_ALERTS_VERBS = (cmd_alerts, cmd_alerts_ack, cmd_alerts_show, cmd_alerts_kinds)
+_ALERTS_VERBS = (cmd_alerts, cmd_alerts_ack, cmd_alerts_show, cmd_alerts_kinds, cmd_alerts_test)
 
 
 def _banner(args: argparse.Namespace) -> None:
