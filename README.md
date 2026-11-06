@@ -633,6 +633,8 @@ min_severity = "error"
 - Without the file, nothing is pushed and the banner is all there is.
 - On a cluster, compute nodes usually have no network, so webhooks only go out from the
   login node, when a scut command runs there. `[mail]` works from the nodes too.
+  `[desktop]` only works on a cluster if you forward notifications over ssh; `scut alerts
+  test` mentions it, and otherwise scut leaves it to you.
 
 ## Status
 

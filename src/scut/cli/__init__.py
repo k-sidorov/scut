@@ -447,11 +447,14 @@ def cmd_alerts_test(args: argparse.Namespace) -> int:
             "shown by the banner",
         )
     results = notify.try_all(cfg)
+    advice = notify.advice(cfg)
     if args.json:
-        print(json.dumps({"channels": results}, indent=2))
+        print(json.dumps({"channels": results, "advice": advice}, indent=2))
     else:
         for name, result in results.items():
             print(f"{name:<12s} {result}")
+        for note in advice:
+            print(f"note: {note}")
     return 0 if all(r == "ok" for r in results.values()) else 1
 
 

@@ -390,6 +390,21 @@ def give_up_if_due(alert: Alert, current: datetime) -> Alert | None:
     return replace(alert, failed_deliveries=failures)
 
 
+def advice(cfg: AlertsConfig) -> list[str]:
+    """What `scut alerts test` says about the config besides whether each channel works."""
+    from . import host
+
+    notes = []
+    if cfg.desktop and host.has_slurm():
+        # Only here, not on every push: someone may forward notifications over
+        # ssh on purpose, and one note when they test the setup is enough.
+        notes.append(
+            "[desktop] is set up on a machine with Slurm; a login node has no desktop "
+            "session unless you forward one over ssh, so [mail] is the channel that works here"
+        )
+    return notes
+
+
 def try_all(cfg: AlertsConfig) -> dict[str, str]:
     """Push a made-up alert to every channel, whatever its `min_severity`.
 

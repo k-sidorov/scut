@@ -312,14 +312,26 @@ def test_desktop_without_a_session_bus_is_a_failed_delivery(monkeypatch, fake_ru
     assert fake_run == []
 
 
-def test_desktop_on_a_slurm_host_is_warned_about_once(monkeypatch):
+def test_desktop_on_a_slurm_host_is_pushed_to_as_configured(monkeypatch, fake_run):
+    """Someone may forward notifications over ssh on purpose: no nagging when pushing."""
     monkeypatch.setattr(host, "has_slurm", lambda: True)
+    monkeypatch.setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/forwarded")
     write_config("[desktop]\n")
     warnings: list[str] = []
     monkeypatch.setattr("scut.alerts.logger.warning", warnings.append)
+    alerts.emit("schedule.lost", key="k")
     alerts.retry_pushes()
-    alerts.retry_pushes()
-    assert len([w for w in warnings if "no desktop session" in w]) == 1
+    assert len(fake_run) == 1
+    assert warnings == []
+
+
+def test_alerts_test_mentions_desktop_on_a_slurm_host(monkeypatch, fake_run, capsys):
+    monkeypatch.setattr(host, "has_slurm", lambda: True)
+    monkeypatch.setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/forwarded")
+    write_config("[desktop]\n")
+    assert cli.main(["alerts", "test", "--json"]) == 0
+    [note] = json.loads(capsys.readouterr().out)["advice"]
+    assert "forward one over ssh" in note
 
 
 # --------------------------------------------------------------------------
