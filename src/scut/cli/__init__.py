@@ -411,10 +411,16 @@ def cmd_agent_help(args: argparse.Namespace) -> int:
         return 0
     agent_help.warn_if_skill_stale()
     text = agent_help.text()
+    advice = agent_help.harness_advice()
     if args.json:
-        print(json.dumps({"scut_version": __version__, "text": text}))
+        out: dict[str, str] = {"scut_version": __version__, "text": text}
+        if advice:
+            out["tell_the_user"] = advice
+        print(json.dumps(out))
     else:
         print(text, end="")
+        if advice:
+            print(f"\n## Tell the user, before anything else\n\n{advice}")
     return 0
 
 
@@ -474,11 +480,14 @@ def cmd_alerts_test(args: argparse.Namespace) -> int:
             "shown by the banner",
         )
     results = notify.try_all(cfg)
+    advice = notify.advice(cfg)
     if args.json:
-        print(json.dumps({"channels": results}, indent=2))
+        print(json.dumps({"channels": results, "advice": advice}, indent=2))
     else:
         for name, result in results.items():
             print(f"{name:<12s} {result}")
+        for note in advice:
+            print(f"note: {note}")
     return 0 if all(r == "ok" for r in results.values()) else 1
 
 
