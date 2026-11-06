@@ -298,6 +298,8 @@ experiments/
     running.json                   while a local run goes: which tasks are in flight
     HALTED.json                    only while halted: which dependency changed, where, when
     halts/<time>.json              earlier halts, archived when the campaign resumed
+    MUTED.json                     only while muted: push no alerts about it (`scut alerts mute`)
+    finished/                      on Slurm: tickets that tell which task finished last
     slurmlogs/
     experiments/run/seed=1+solver=cbc/instances/setA/p1/
         stdout  stderr  argv.json  events/events-<ts>.jsonl  outcome.json
@@ -660,6 +662,24 @@ min_severity = "error"
 - On a cluster, compute nodes usually have no network, so webhooks only go out from the
   login node, when a scut command runs there. `[mail]` works from the nodes too.
 
+### Muting a campaign
+
+A smoke test, or a throwaway campaign an agent runs overnight, should not wake you up:
+
+```bash
+scut alerts mute            # the latest campaign; or give its tasks.json
+scut alerts unmute
+```
+
+A muted campaign's alerts are still recorded, and `scut alerts` lists them, marked
+`(muted)`, but they are pushed on no channel, the banner does not show them, and arrays
+submitted while it is muted get no Slurm job mail. That holds for everything that alerts
+about it: local and timed runs, the compute nodes, a later `scut submit`. The mute is a
+file in the campaign's directory, `MUTED.json`, so `ls` shows it and it goes when the
+campaign does; `scut status` and `scut submit` say when a campaign is muted. Unmuting
+affects what happens next: alerts recorded while muted are not pushed afterwards, and
+arrays already queued keep the mail setting they were submitted with.
+
 ### On Slurm
 
 Compute nodes usually have no network, but they can send mail: on DelftBlue, `/bin/mail`
@@ -692,8 +712,7 @@ mail = "failures"        # an array mails if any of its tasks failed; "all": als
 - One mail per array (at most 1000 tasks), not per task. `[mail]` plus
   `mail = "failures"` is the pairing to use: scut's mails for what finished, Slurm's for
   what was killed.
-- Without `[slurm]`, Slurm sends no mail. `scut submit --no-alerts` submits without it
-  for once, for a smoke test.
+- Without `[slurm]`, Slurm sends no mail.
 - There is no `mail_user`: DelftBlue refuses `--mail-user` and always mails your TU Delft
   address.
 

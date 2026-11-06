@@ -14,18 +14,23 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from loguru import logger
 from test_schedule import build_sleeper
 
 from scut import alerts, notify, tally
-from scut.alerts import Severity
+from scut.alerts import ArrayFinished, Severity
 from scut.model import TaskRef, TasksFile
 from scut.submit import slurm
 from scut.tasks import task_argv
 
 
+def _run(position: int, exit_code: int = 0, host: str = "cmp100") -> tally.FinishedRun:
+    return tally.FinishedRun(position, exit_code, host, f"/runs/{position}")
+
+
 def _take_in_child(directory: str, barrier, i: int) -> int:  # pragma: no cover -- a child
     barrier.wait()
-    return tally.take_ticket(Path(directory), {"i": i})
+    return tally.take_ticket(Path(directory), _run(i))
 
 
 def test_concurrent_takers_get_every_number_once(tmp_path):
@@ -36,23 +41,61 @@ def test_concurrent_takers_get_every_number_once(tmp_path):
         with ctx.Pool(n) as pool:
             numbers = pool.starmap(_take_in_child, [(str(tmp_path), barrier, i) for i in range(n)])
     assert sorted(numbers) == list(range(1, n + 1))
-    records = tally.read_tickets(tmp_path, n)
-    assert sorted(r["i"] for r in records if r) == list(range(n))
+    runs = tally.read_tickets(tmp_path, n)
+    assert sorted(r.position for r in runs if r) == list(range(n))
 
 
 def test_a_stale_hint_still_finds_the_next_free_number(tmp_path, monkeypatch):
     """A directory listing on NFS can lag; the exclusive create corrects it."""
     for i in range(3):
-        tally.take_ticket(tmp_path, {"i": i})
+        tally.take_ticket(tmp_path, _run(i))
     monkeypatch.setattr(Path, "iterdir", lambda _self: iter(()))
-    assert tally.take_ticket(tmp_path, {"i": 3}) == 4
+    assert tally.take_ticket(tmp_path, _run(3)) == 4
 
 
 def test_an_unwritten_ticket_reads_as_none(tmp_path, monkeypatch):
     monkeypatch.setattr(tally, "READ_PAUSE", 0)
-    tally.take_ticket(tmp_path, {"i": 0})
+    tally.take_ticket(tmp_path, _run(0))
     (tmp_path / "2").touch()  # created, its record not written yet
-    assert tally.read_tickets(tmp_path, 2) == [{"i": 0}, None]
+    assert tally.read_tickets(tmp_path, 2) == [_run(0), None]
+
+
+@pytest.fixture
+def warnings():
+    messages: list[str] = []
+    sink = logger.add(messages.append, level="WARNING", format="{message}")
+    yield messages
+    logger.remove(sink)
+
+
+@pytest.mark.parametrize(
+    ("meddle", "named"),
+    [
+        (lambda d: (d / "notes.txt").write_text("hi"), "notes.txt"),
+        (lambda d: (d / "01").write_text("{}"), "01"),
+        (lambda d: (d / "2").unlink(), "no ticket 2"),
+    ],
+    ids=["a stray file", "not a ticket's name", "a gap"],
+)
+def test_a_meddled_ticket_directory_is_warned_about(tmp_path, warnings, meddle, named):
+    for i in range(3):
+        tally.take_ticket(tmp_path, _run(i))
+    assert warnings == []
+    meddle(tmp_path)
+    tally.take_ticket(tmp_path, _run(3))
+    [warning] = warnings
+    assert named in warning
+    assert "something other than scut changed it" in warning
+
+
+def test_a_listing_that_lags_is_not_meddling(tmp_path, monkeypatch, warnings):
+    """A listing read while others take tickets can miss one that exists."""
+    for i in range(3):
+        tally.take_ticket(tmp_path, _run(i))
+    lagging = [tmp_path / "1", tmp_path / "3"]  # misses 2, which is there
+    monkeypatch.setattr(Path, "iterdir", lambda _self: iter(lagging))
+    assert tally.take_ticket(tmp_path, _run(3)) == 4
+    assert warnings == []
 
 
 def test_claim_happens_once(tmp_path):
@@ -61,13 +104,8 @@ def test_claim_happens_once(tmp_path):
 
 
 def test_failures_are_counted_per_host_most_first():
-    records = [
-        {"exit_code": 1, "host": "cmp299"},
-        {"exit_code": 0, "host": "cmp100"},
-        {"exit_code": 1, "host": "cmp100"},
-        {"exit_code": 2, "host": "cmp299"},
-    ]
-    assert tally.failures_by_host(records) == {"cmp299": 2, "cmp100": 1}
+    runs = [_run(1, 1, "cmp299"), _run(2, 0, "cmp100"), _run(3, 1, "cmp100"), _run(4, 2, "cmp299")]
+    assert tally.failures_by_host(runs) == {"cmp299": 2, "cmp100": 1}
 
 
 # --------------------------------------------------------------------------
@@ -122,11 +160,14 @@ def test_the_last_task_of_each_array_reports_it_and_the_last_of_all_the_campaign
     run_task(monkeypatch, tasks, data, 3, "901", 2)
     assert kinds() == ["array.finished", "array.finished", "campaign.finished"]
 
-    [second] = [a for a in alerts.load_all() if a.detail.get("array_job_id") == "901"]
-    assert second.severity == Severity.WARNING
-    assert second.subject.endswith("tasks 3-4 of 4 finished, 1 failed")
-    assert second.detail["failed_by_host"] == {socket.gethostname(): 1}
-    assert second.detail["failed_run_dirs"] == [data["tasks"][3]["run_dir"]]
+    arrays = [a.detail for a in alerts.load_all() if isinstance(a.detail, ArrayFinished)]
+    [second] = [d for d in arrays if d.array_job_id == "901"]
+    assert second.what() == "tasks 3-4 of 4 finished, 1 failed"
+    assert second.failed_by_host == {socket.gethostname(): 1}
+    assert second.failed_run_dirs == [data["tasks"][3]["run_dir"]]
+    assert max(a.severity for a in alerts.load_all() if a.kind == "array.finished") == (
+        Severity.WARNING
+    )
 
     [done] = [a for a in alerts.load_all() if a.kind == "campaign.finished"]
     assert done.key == f"campaign.finished:{tasks}:4", "not the key `scut submit` uses"

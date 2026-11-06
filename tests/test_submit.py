@@ -14,7 +14,7 @@ from typing import ClassVar
 import pytest
 from test_toolchain import MINIMAL_CONFIG
 
-from scut import cli
+from scut import alerts, cli
 from scut.config import Refusal, ScutError
 from scut.model import ResourceLimits, SlurmSpec
 from scut.submit import slurm
@@ -227,9 +227,11 @@ def test_slurm_mail_sets_the_mail_type_and_no_mail_user(tmp_path, fake_submitit,
     assert "mail-user" not in extra
 
 
-def test_no_alerts_submits_without_mail(tmp_path, fake_submitit):
+def test_a_muted_campaign_is_submitted_without_mail(tmp_path, fake_submitit):
     _alerts_toml('[slurm]\nmail = "all"\n')
-    assert slurm.submit(_sleeper(tmp_path), no_alerts=True) == 0
+    tasks = _sleeper(tmp_path)
+    alerts.mute(tasks)
+    assert slurm.submit(tasks) == 0
     [array] = fake_submitit
     assert "mail-type" not in array["slurm_additional_parameters"]
 
@@ -247,10 +249,3 @@ def test_a_bad_slurm_table_stops_the_submission(tmp_path, fake_submitit, text, c
     with pytest.raises(ScutError, match=re.escape(complaint)):
         slurm.submit(tasks)
     assert fake_submitit == []
-
-
-def test_no_alerts_is_refused_for_a_local_run(tmp_path, capsys):
-    tasks = _sleeper(tmp_path)
-    capsys.readouterr()
-    assert cli.main(["submit", "--local", str(tasks), "--no-alerts", "--json"]) == 1
-    assert "--no-alerts only applies" in json.loads(capsys.readouterr().out)["error"]

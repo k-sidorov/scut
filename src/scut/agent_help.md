@@ -277,8 +277,7 @@ during its run is also flagged `dependency_changed: true` in `tasks.json`.
 - On Slurm, each job array is named `<experiment>-v<version>:<first>-<last>/<total>`: which
   campaign, and which 1-based range of its tasks. `squeue` and `sacct` show that name, and
   so does the subject of Slurm's mail for the array. A run that exited nonzero is `FAILED`
-  in `sacct`. Pass `--no-alerts` to `scut submit` only for a smoke test the user does not
-  want mail about.
+  in `sacct`.
 - An `array.finished` alert whose `failed_by_host` piles up on one node points at a broken
   node, not a flaky program: report the node to the user.
 
@@ -301,6 +300,13 @@ scut records what happened while nobody was watching as alerts, in a per-user st
   them. After the user changes it, `scut alerts test --json` checks every channel.
 - `scut alerts show ID --json` gives one alert in full, with `means`, what its kind means.
   `scut alerts kinds --json` gives the table below.
+- **Mute a campaign nobody needs to hear about**: a smoke test, or a throwaway run you
+  start on your own (overnight, say). `scut alerts mute [TASKS_PATH] --json` before you
+  submit it; its alerts are then recorded (`"muted": true`, still in `scut alerts`) but
+  pushed on no channel, not shown in the banner, and Slurm sends no job mail for its
+  arrays. It works the same locally and on Slurm, and `scut status --json` says
+  `"muted"`. Never mute a campaign the user started, or unmute one, without asking;
+  `scut alerts unmute` affects only alerts emitted after it.
 
 | kind                   | severity  | means |
 | ---------------------- | --------- | ----- |

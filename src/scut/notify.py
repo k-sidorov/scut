@@ -25,6 +25,9 @@ min_severity = "error"
 mail = "failures"                 # or "all"; without [slurm], none
 ```
 
+``scut alerts mute`` silences one campaign on all of these, Slurm's mail
+included (`alerts.mute`); this file is for what reaches you at all.
+
 Delivery is at-least-once: the process that emits an alert pushes it at once,
 and a failed push is retried by later scut commands (at most every
 `RETRY_EVERY`) until `GIVE_UP_AFTER` has passed since the alert, when the
@@ -53,7 +56,7 @@ from typing import Any, Literal
 from loguru import logger
 
 from . import clock
-from .alerts import Alert, DeliveryFailure, Severity
+from .alerts import Alert, DeliveryFailure, Severity, UnknownDetail
 from .config import ScutError
 
 DEFAULT_SEVERITY = Severity.WARNING
@@ -248,17 +251,12 @@ def channels(cfg: AlertsConfig) -> Iterator[tuple[str, Channel]]:
 
 
 def body(alert: Alert) -> str:
-    """A few plain lines: what, where, and how to look and to clear it."""
+    """A few plain lines: what, where, what the kind's detail says (its
+    `lines`), and how to look and to clear it."""
     lines = [f"{alert.severity.label}: {alert.kind}, noticed {alert.at} on {alert.host}"]
     if alert.campaign:
         lines.append(f"campaign: {alert.campaign.tasks_path}")
-    for key, value in alert.detail.items():
-        if isinstance(value, dict):
-            lines.append(f"{key}: " + ", ".join(f"{k}={v}" for k, v in value.items()))
-        elif isinstance(value, list):
-            lines += [f"{key}:", *(f"  {v}" for v in value)]
-        else:
-            lines.append(f"{key}: {value}")
+    lines += alert.detail.lines()
     lines.append(f"scut alerts ack {alert.id[:12]}")
     return "\n".join(lines)
 
@@ -371,11 +369,14 @@ def deliver(
     """Push `alert` to every channel it is due on.
 
     -> the alert with its delivery record updated, or None if nothing was tried.
-    Due: its severity is at least the channel's `min_severity`, it has not
-    reached the channel yet, and the channel was not given up on.  With
+    Due: the alert is not muted (`alerts.mute`), its severity is at least the
+    channel's `min_severity`, it has not reached the channel yet, and the
+    channel was not given up on.  With
     `retrying`, a channel that failed is tried again only `RETRY_EVERY` after
     its last attempt, so a dead webhook does not slow down every command.
     """
+    if alert.muted:
+        return None
     current = current or clock.now()
     changed = False
     delivered = dict(alert.delivered)
@@ -441,7 +442,7 @@ def try_all(cfg: AlertsConfig) -> dict[str, str]:
         severity=Severity.INFO,
         at=clock.iso(clock.now()),
         host=os.uname().nodename,
-        detail={"note": "if you can read this, this channel works"},
+        detail=UnknownDetail({"note": "if you can read this, this channel works"}),
         unknown={"subject": "scut: a test alert (scut alerts test)"},
     )
     out = {}

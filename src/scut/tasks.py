@@ -352,10 +352,11 @@ def status(
 ) -> int:
     """`live`/`live_lines`: what `scut.snapshot` adds, to the JSON and to the text.
     The JSON keys this has always printed come first and keep their meaning."""
-    from . import halt, products
+    from . import alerts, halt, products
 
     data: TasksFile = json.loads(tasks_path.read_text())
     halted = halt.read(tasks_path)
+    muted = alerts.is_muted(tasks_path)
     # Read-only: a finished Slurm task shows as finished here, but only
     # `submit` (under the lock) writes that back.
     products.reconcile(data)
@@ -372,6 +373,7 @@ def status(
                     "counts": counts,
                     "produced": produced,
                     "halted": halted.to_json() if halted else None,
+                    "muted": muted,
                     **(live or {}),
                 },
                 indent=2,
@@ -386,6 +388,8 @@ def status(
         print(f"  {k:12s} {counts[k]:6d}")
     if declares:
         print(f"  {'produced':12s} {produced:6d}")
+    if muted:
+        print("  alerts are muted: recorded, not pushed (`scut alerts unmute`)")
     if live_lines:
         print("now:")
         for line in live_lines:
