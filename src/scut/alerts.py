@@ -517,6 +517,8 @@ class Alert:
     detail: Detail
     campaign: CampaignRef | None = None
     acked_at: str | None = None
+    #: Emitted while its campaign was muted (`mute`): recorded, never pushed.
+    muted: bool = False
     #: Channel name -> when it was pushed there (see `scut.notify`).
     delivered: dict[str, str] = dataclasses.field(default_factory=dict)
     #: Channel name -> what went wrong pushing it there, until it is delivered.
@@ -565,6 +567,8 @@ class Alert:
             out["campaign"] = dataclasses.asdict(self.campaign)
         if self.acked_at:
             out["acked_at"] = self.acked_at
+        if self.muted:
+            out["muted"] = True
         if self.delivered:
             out["delivered"] = self.delivered
         if self.failed_deliveries:
@@ -591,6 +595,7 @@ class Alert:
             detail=parse(record["detail"]),
             campaign=CampaignRef(**campaign) if campaign else None,
             acked_at=record.get("acked_at"),
+            muted=record.get("muted") is True,
             delivered=record.get("delivered", {}),
             failed_deliveries={
                 name: DeliveryFailure(**f)
@@ -628,7 +633,8 @@ def emit(
     campaign: CampaignRef | None = None,
     severity: Severity | None = None,
 ) -> Alert | None:
-    """Record an alert, unless one with this `key` exists.
+    """Record an alert, unless one with this `key` exists, and push it unless
+    its campaign is muted (`mute`).
 
     -> the new alert, or None if it already existed or could not be written.
     """
@@ -650,6 +656,7 @@ def emit(
         host=socket.gethostname(),
         detail=detail,
         campaign=campaign,
+        muted=campaign is not None and is_muted(Path(campaign.tasks_path)),
     )
     try:
         if not _create(alert):
@@ -679,6 +686,8 @@ def _push(alert: Alert) -> Alert:
     -> the alert as it now stands, with its delivery record."""
     from . import notify
 
+    if alert.muted:
+        return alert
     cfg = _config()
     if cfg is None:
         return alert
@@ -818,6 +827,60 @@ def prune(current: datetime | None = None) -> int:
 
 
 # --------------------------------------------------------------------------
+# muting a campaign
+# --------------------------------------------------------------------------
+
+#: In the campaign's directory, beside its tasks.json: the campaign is muted.
+MUTE_FILE = "MUTED.json"
+
+
+def mute_path(tasks_path: Path) -> Path:
+    return tasks_path.parent / MUTE_FILE
+
+
+def is_muted(tasks_path: Path) -> bool:
+    """Whether the campaign of `tasks_path` is muted; an unreadable directory is not."""
+    try:
+        return mute_path(tasks_path).exists()
+    except OSError:
+        return False
+
+
+def mute(tasks_path: Path) -> bool:
+    """Mute the campaign of `tasks_path`.  -> whether it was not muted before.
+
+    Muting is a property of the campaign, not of one command, so that it
+    holds for everything that may alert about it: the runs on the nodes, a
+    local or timed run, and a later ``scut submit``.  Its alerts are still
+    recorded (and listed by ``scut alerts``); they are not pushed, not shown by
+    the banner, and Slurm sends no job mail for arrays submitted while muted.
+    A file in the campaign's directory, so that a node sees it with one stat,
+    it goes when the campaign does, and ``ls`` shows it.
+    """
+    path = mute_path(tasks_path)
+    was_muted = path.exists()
+    record = {"at": clock.iso(clock.now()), "host": socket.gethostname()}
+    tmp = path.with_name(f".{MUTE_FILE}.{os.getpid()}.{uuid.uuid4().hex}.tmp")
+    tmp.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
+    tmp.replace(path)
+    return not was_muted
+
+
+def unmute(tasks_path: Path) -> bool:
+    """Unmute the campaign of `tasks_path`.  -> whether it was muted.
+
+    Alerts emitted while it was muted stay unpushed: unmuting is about what
+    happens next, not a backlog of pushes about the past.
+    """
+    path = mute_path(tasks_path)
+    try:
+        path.unlink()
+    except FileNotFoundError:
+        return False
+    return True
+
+
+# --------------------------------------------------------------------------
 # the alerts scut emits, built in one place so every emitter builds the same key
 # --------------------------------------------------------------------------
 
@@ -930,13 +993,15 @@ def banner() -> list[str]:
 
     Warnings and errors stay until acknowledged with ``scut alerts ack``;
     ``info`` (a campaign that finished cleanly) is news once, then done.
+    Muted alerts are not shown (``scut alerts`` lists them); a muted ``info``
+    one is acknowledged all the same, so that it does not linger there.
     """
     check_schedules()
     retry_pushes()
     pending = unacknowledged()
     news = [a for a in pending if a.severity <= Severity.INFO]
-    serious = [a for a in pending if a.severity >= Severity.WARNING]
-    lines = [f"scut: {a.subject}" for a in news]
+    serious = [a for a in pending if a.severity >= Severity.WARNING and not a.muted]
+    lines = [f"scut: {a.subject}" for a in news if not a.muted]
     if serious:
         lines.append(f"scut: {len(serious)} unacknowledged alert(s):")
         lines += [f"  {a.severity.label:<7s} {a.subject}" for a in serious[-BANNER_SUBJECTS:]]

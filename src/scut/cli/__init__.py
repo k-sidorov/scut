@@ -276,8 +276,6 @@ def _check_slurm_options(args: argparse.Namespace) -> None:
 
 
 def _check_local_options(args: argparse.Namespace) -> None:
-    if args.no_alerts:
-        raise Refusal("--no-alerts only applies to a Slurm submission (it turns off job mail)")
     if not args.at:
         used = _used(args, _AT_ONLY)
         if used:
@@ -292,13 +290,21 @@ def _check_local_options(args: argparse.Namespace) -> None:
 
 
 def cmd_submit(args: argparse.Namespace) -> int:
+    from scut import alerts
+
     if not args.local:
         _check_slurm_options(args)
-        return slurm.submit(
-            _default_tasks_path(args.tasks_path), limit=args.limit, no_alerts=args.no_alerts
+    else:
+        _check_local_options(args)
+    if alerts.is_muted(_default_tasks_path(args.tasks_path)):
+        # Said every time: a mute that is forgotten is a campaign nobody hears about.
+        logger.info(
+            "this campaign is muted: its alerts are recorded, not pushed, and Slurm sends "
+            "no job mail (`scut alerts unmute` to hear about it again)"
         )
+    if not args.local:
+        return slurm.submit(_default_tasks_path(args.tasks_path), limit=args.limit)
 
-    _check_local_options(args)
     tasks_path = _default_tasks_path(args.tasks_path).resolve()
     if args.at:
         return _schedule_local(args, tasks_path)
@@ -422,8 +428,25 @@ def cmd_alerts(args: argparse.Namespace) -> int:
     if not found:
         print("no alerts" if args.show_all else "no unacknowledged alerts")
     for a in found:
-        acked = "  (acked)" if a.acked_at else ""
-        print(f"{a.id[:12]}  {a.severity.label:<7s}  {a.at}  {a.subject}{acked}")
+        marks = ("  (muted)" if a.muted else "") + ("  (acked)" if a.acked_at else "")
+        print(f"{a.id[:12]}  {a.severity.label:<7s}  {a.at}  {a.subject}{marks}")
+    return 0
+
+
+def cmd_alerts_mute(args: argparse.Namespace) -> int:
+    from scut import alerts
+
+    tasks_path = _default_tasks_path(args.tasks_path)
+    if not tasks_path.exists():
+        raise ScutError(f"{tasks_path} does not exist")
+    changed = alerts.mute(tasks_path) if args.mute else alerts.unmute(tasks_path)
+    campaign = tasks_path.resolve().parent
+    if args.json:
+        print(json.dumps({"campaign": str(campaign), "muted": args.mute, "changed": changed}))
+    elif args.mute:
+        print(f"{campaign} is muted" + ("" if changed else " (it already was)"))
+    else:
+        print(f"{campaign} is unmuted" + ("" if changed else " (it was not muted)"))
     return 0
 
 
@@ -636,14 +659,6 @@ def _add_submit_parser(sub: Subcommands) -> None:
         help=_marked("run here instead of submitting to Slurm", needs_slurm=False),
     )
     s.add_argument("--limit", type=int, help="take at most this many tasks")
-    s.add_argument(
-        "--no-alerts",
-        action="store_true",
-        help=_marked(
-            "no Slurm job mail for this submission, whatever alerts.toml says (smoke tests)",
-            needs_slurm=True,
-        ),
-    )
     loc = s.add_argument_group("local runs", host.refused_here(needs_slurm=False))
     loc.add_argument("--jobs", type=int, metavar="N", help="tasks at once (default 1)")
     loc.add_argument(
@@ -741,6 +756,18 @@ def _add_alerts_parser(sub: Subcommands) -> None:
     kinds = als.add_parser("kinds", help="every kind of alert, its severity, what it means")
     kinds.add_argument("--json", action="store_true")
     kinds.set_defaults(func=cmd_alerts_kinds)
+    mute = als.add_parser(
+        "mute",
+        help="push nothing about this campaign, on any channel, until unmuted "
+        "(its alerts are still recorded)",
+    )
+    mute.add_argument("tasks_path", nargs="?")
+    mute.add_argument("--json", action="store_true")
+    mute.set_defaults(func=cmd_alerts_mute, mute=True)
+    unmute = als.add_parser("unmute", help="push this campaign's alerts again, from now on")
+    unmute.add_argument("tasks_path", nargs="?")
+    unmute.add_argument("--json", action="store_true")
+    unmute.set_defaults(func=cmd_alerts_mute, mute=False)
 
 
 def _add_status_parser(sub: Subcommands) -> None:

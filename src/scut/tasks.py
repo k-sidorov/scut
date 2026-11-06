@@ -344,10 +344,11 @@ def status_counts(data: TasksFile) -> dict[str, int]:
 
 
 def status(tasks_path: Path, json_out: bool = False) -> int:
-    from . import halt, products
+    from . import alerts, halt, products
 
     data: TasksFile = json.loads(tasks_path.read_text())
     halted = halt.read(tasks_path)
+    muted = alerts.is_muted(tasks_path)
     # Read-only: a finished Slurm task shows as finished here, but only
     # `submit` (under the lock) writes that back.
     products.reconcile(data)
@@ -364,6 +365,7 @@ def status(tasks_path: Path, json_out: bool = False) -> int:
                     "counts": counts,
                     "produced": produced,
                     "halted": halted.to_json() if halted else None,
+                    "muted": muted,
                 },
                 indent=2,
             )
@@ -377,6 +379,8 @@ def status(tasks_path: Path, json_out: bool = False) -> int:
         print(f"  {k:12s} {counts[k]:6d}")
     if declares:
         print(f"  {'produced':12s} {produced:6d}")
+    if muted:
+        print("  alerts are muted: recorded, not pushed (`scut alerts unmute`)")
     if halted is not None:
         print(f"\n{tasks_path.parent.name} is {halted.describe()}")
         print(f"  remedy: {halt.REMEDY}")

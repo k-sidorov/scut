@@ -274,9 +274,14 @@ def array_name(experiment_name: str, tasks_path: Path, first: int, last: int, to
     return f"{experiment_name}-v{tasks_path.parent.name}:{first}-{last}/{total}"
 
 
-def mail_parameters(*, no_alerts: bool) -> dict[str, str]:
-    """sbatch's mail options from ``[slurm] mail`` in the user's alerts.toml."""
-    if no_alerts:
+def mail_parameters(tasks_path: Path) -> dict[str, str]:
+    """sbatch's mail options from ``[slurm] mail`` in the user's alerts.toml;
+    none for a muted campaign (`alerts.mute`).
+
+    Decided per submission: Slurm keeps the mail type an array was submitted
+    with, so muting or unmuting later changes the arrays submitted after it.
+    """
+    if alerts.is_muted(tasks_path):
         return {}
     from scut import notify
 
@@ -286,15 +291,15 @@ def mail_parameters(*, no_alerts: bool) -> dict[str, str]:
     return {"mail-type": notify.SLURM_MAIL_TYPES[cfg.slurm_mail]}
 
 
-def submit(tasks_path: Path, *, limit: int | None = None, no_alerts: bool = False) -> int:
+def submit(tasks_path: Path, *, limit: int | None = None) -> int:
     with task_lock(tasks_path) as held:
         if not held:
             logger.error(f"{tasks_path} is locked by a running local scut run; not submitting")
             return LOCKED
-        return _submit(tasks_path, limit=limit, no_alerts=no_alerts)
+        return _submit(tasks_path, limit=limit)
 
 
-def _submit(tasks_path: Path, *, limit: int | None = None, no_alerts: bool = False) -> int:
+def _submit(tasks_path: Path, *, limit: int | None = None) -> int:
     data: TasksFile = json.loads(tasks_path.read_text())
     tasks = data["tasks"]
     wrapper: WrapperInvocation = {
@@ -344,7 +349,7 @@ def _submit(tasks_path: Path, *, limit: int | None = None, no_alerts: bool = Fal
             slurm_additional_parameters={
                 "mem-per-cpu": str(limits.mem_per_cpu),
                 "ntasks": 1,
-                **mail_parameters(no_alerts=no_alerts),
+                **mail_parameters(tasks_path),
             },
         )
         position = {t["id"]: i for i, t in enumerate(tasks, 1)}

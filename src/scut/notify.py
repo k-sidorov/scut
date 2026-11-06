@@ -25,6 +25,9 @@ min_severity = "error"
 mail = "failures"                 # or "all"; without [slurm], none
 ```
 
+``scut alerts mute`` silences one campaign on all of these, Slurm's mail
+included (`alerts.mute`); this file is for what reaches you at all.
+
 Delivery is at-least-once: the process that emits an alert pushes it at once,
 and a failed push is retried by later scut commands (at most every
 `RETRY_EVERY`) until `GIVE_UP_AFTER` has passed since the alert, when the
@@ -366,11 +369,14 @@ def deliver(
     """Push `alert` to every channel it is due on.
 
     -> the alert with its delivery record updated, or None if nothing was tried.
-    Due: its severity is at least the channel's `min_severity`, it has not
-    reached the channel yet, and the channel was not given up on.  With
+    Due: the alert is not muted (`alerts.mute`), its severity is at least the
+    channel's `min_severity`, it has not reached the channel yet, and the
+    channel was not given up on.  With
     `retrying`, a channel that failed is tried again only `RETRY_EVERY` after
     its last attempt, so a dead webhook does not slow down every command.
     """
+    if alert.muted:
+        return None
     current = current or clock.now()
     changed = False
     delivered = dict(alert.delivered)

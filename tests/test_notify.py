@@ -23,6 +23,7 @@ from test_schedule import build_sleeper
 
 from scut import alerts, cli, clock, host, notify
 from scut.config import ScutError
+from scut.model import HaltRecord
 
 #: The subject of a ``schedule.lost`` alert without a campaign or a schedule id.
 LOST = "timed run lost, started and never recorded an end"
@@ -404,6 +405,92 @@ def test_alerts_test_pushes_to_every_channel_and_records_nothing(tmp_path, capsy
     assert result["command:2"].startswith(f"command {sys.executable}: exit 3")
     assert pushed(out)[0]["kind"] == "test"
     assert alerts.load_all() == []
+
+
+# --------------------------------------------------------------------------
+# muting a campaign
+# --------------------------------------------------------------------------
+
+
+def test_a_muted_campaign_records_its_alerts_and_pushes_none(tmp_path):
+    out = tmp_path / "pushed.jsonl"
+    write_config(f'[[command]]\nargv = {recorder(out)}\nmin_severity = "info"\n')
+    tasks = build_sleeper(tmp_path)
+    assert alerts.mute(tasks)
+    a = alerts.campaign_halted(tasks, _halt_record())
+    assert a is not None
+    assert a.muted
+    assert not a.delivered
+    alerts.retry_pushes()  # a later command does not push it either
+    assert pushed(out) == []
+    [stored] = alerts.load_all()
+    assert stored.muted
+
+
+def test_unmuting_pushes_what_comes_next_not_what_was_muted(tmp_path):
+    out = tmp_path / "pushed.jsonl"
+    write_config(f"[[command]]\nargv = {recorder(out)}\n")
+    tasks = build_sleeper(tmp_path)
+    alerts.mute(tasks)
+    alerts.campaign_halted(tasks, _halt_record("2026-11-06T10:00:00+01:00"))
+    assert alerts.unmute(tasks)
+    assert not alerts.unmute(tasks), "unmuting twice is not a change"
+    alerts.retry_pushes()
+    assert pushed(out) == []
+    alerts.campaign_halted(tasks, _halt_record("2026-11-06T11:00:00+01:00"))
+    [record] = pushed(out)
+    assert record["detail"]["at"] == "2026-11-06T11:00:00+01:00"
+
+
+def test_a_muted_local_run_pushes_nothing_and_the_banner_is_quiet(tmp_path, capsys):
+    out = tmp_path / "pushed.jsonl"
+    write_config(f'[[command]]\nargv = {recorder(out)}\nmin_severity = "info"\n')
+    tasks = build_sleeper(tmp_path, seconds=0.1)
+    assert cli.main(["alerts", "mute", str(tasks)]) == 0
+    capsys.readouterr()
+    assert cli.main(["submit", "--local", str(tasks), "--jobs", "4"]) != 0  # one arm fails
+    err = capsys.readouterr().err
+    assert "this campaign is muted" in err, "a muted submission says so"
+    [a] = alerts.load_all()
+    assert (a.kind, a.muted) == ("campaign.finished", True)
+    assert "unacknowledged" not in err
+    assert pushed(out) == []
+    assert cli.main(["alerts"]) == 0
+    assert "(muted)" in capsys.readouterr().out, "`scut alerts` still lists it"
+
+
+def test_alerts_mute_and_unmute_from_the_command_line(tmp_path, capsys):
+    tasks = build_sleeper(tmp_path)
+    assert cli.main(["alerts", "mute", str(tasks), "--json"]) == 0
+    assert json.loads(capsys.readouterr().out) == {
+        "campaign": str(tasks.resolve().parent),
+        "muted": True,
+        "changed": True,
+    }
+    assert (tasks.parent / alerts.MUTE_FILE).exists()
+    assert cli.main(["status", str(tasks), "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["muted"] is True
+    assert cli.main(["status", str(tasks)]) == 0
+    assert "alerts are muted" in capsys.readouterr().out
+    assert cli.main(["alerts", "mute", str(tasks)]) == 0
+    assert "already was" in capsys.readouterr().out
+    assert cli.main(["alerts", "unmute", str(tasks)]) == 0
+    assert "is unmuted" in capsys.readouterr().out
+    assert not alerts.is_muted(tasks)
+    assert cli.main(["alerts", "mute", str(tmp_path / "nope.json"), "--json"]) == 1
+
+
+def _halt_record(at: str = "2026-11-06T10:00:00+01:00") -> HaltRecord:
+    return HaltRecord.from_json(
+        {
+            "at": at,
+            "node": "cmp1",
+            "task": "a",
+            "run_dir": "/runs/a",
+            "when": "start",
+            "changed": [{"dependency": "solver", "path": "/s", "expected": "e", "found": None}],
+        }
+    )
 
 
 # --------------------------------------------------------------------------
