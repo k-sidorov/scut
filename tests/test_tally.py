@@ -14,6 +14,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from loguru import logger
 from test_schedule import build_sleeper
 
 from scut import alerts, notify, tally
@@ -57,6 +58,44 @@ def test_an_unwritten_ticket_reads_as_none(tmp_path, monkeypatch):
     tally.take_ticket(tmp_path, _run(0))
     (tmp_path / "2").touch()  # created, its record not written yet
     assert tally.read_tickets(tmp_path, 2) == [_run(0), None]
+
+
+@pytest.fixture
+def warnings():
+    messages: list[str] = []
+    sink = logger.add(messages.append, level="WARNING", format="{message}")
+    yield messages
+    logger.remove(sink)
+
+
+@pytest.mark.parametrize(
+    ("meddle", "named"),
+    [
+        (lambda d: (d / "notes.txt").write_text("hi"), "notes.txt"),
+        (lambda d: (d / "01").write_text("{}"), "01"),
+        (lambda d: (d / "2").unlink(), "no ticket 2"),
+    ],
+    ids=["a stray file", "not a ticket's name", "a gap"],
+)
+def test_a_meddled_ticket_directory_is_warned_about(tmp_path, warnings, meddle, named):
+    for i in range(3):
+        tally.take_ticket(tmp_path, _run(i))
+    assert warnings == []
+    meddle(tmp_path)
+    tally.take_ticket(tmp_path, _run(3))
+    [warning] = warnings
+    assert named in warning
+    assert "something other than scut changed it" in warning
+
+
+def test_a_listing_that_lags_is_not_meddling(tmp_path, monkeypatch, warnings):
+    """A listing read while others take tickets can miss one that exists."""
+    for i in range(3):
+        tally.take_ticket(tmp_path, _run(i))
+    lagging = [tmp_path / "1", tmp_path / "3"]  # misses 2, which is there
+    monkeypatch.setattr(Path, "iterdir", lambda _self: iter(lagging))
+    assert tally.take_ticket(tmp_path, _run(3)) == 4
+    assert warnings == []
 
 
 def test_claim_happens_once(tmp_path):
