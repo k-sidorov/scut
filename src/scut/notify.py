@@ -51,7 +51,9 @@ does not have it at all, every child process inherits it, and ``env`` prints
 it (https://systemd.io/CREDENTIALS/, "Why not environment variables";
 OWASP's Secrets Management Cheat Sheet).  `exposures` names any file holding a
 secret that others can read, as ssh does for a private key, since a home
-directory on a shared cluster is often readable by a whole group.
+directory on a shared cluster is often readable by a whole group.  Both guard
+against other users only: an AI agent runs as the user and reads whatever they
+can, so keeping it out is the harness's job (see `scut.agent_help`).
 """
 
 from __future__ import annotations
