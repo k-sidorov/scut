@@ -81,7 +81,8 @@ ask.
 src/scut/
   cli/__init__.py    argparse, one cmd_* per verb; the only place errors become exit codes
   cli/prompt.py      asking for missing ${name} values at a terminal
-  config.py          ${} substitution, validation: tomllib dict -> model.Config; ScutError, Refusal
+  config.py          ${} substitution (resolve -> apply), validation: tomllib dict -> model.Config;
+                     ScutError, Refusal
   model.py           the types: TypedDicts for tasks.json, frozen dataclasses for parsed config
   tasks.py           config -> ordered task list (the invariants live here); wrapper argv
   version.py         numbered campaign dirs and the `latest` symlink
