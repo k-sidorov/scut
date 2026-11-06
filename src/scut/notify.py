@@ -12,6 +12,8 @@ min_severity = "warning"          # the default everywhere; "info" opts in to su
 
 [mail]                            # the `mail` command; works on DelftBlue's nodes
 to = "me@example.org"
+format = "text"                   # or "html" (through sendmail)
+emoji = false                     # true starts the subject with ✅, ⚠️ or ❌
 
 [[webhook]]
 url = "https://ntfy.sh/<an-unguessable-topic>"
@@ -45,6 +47,8 @@ from collections.abc import Iterator
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from email.header import Header
+from email.message import EmailMessage
+from html import escape
 from pathlib import Path
 from typing import Any, Literal
 
@@ -56,12 +60,25 @@ from .config import ScutError
 
 DEFAULT_SEVERITY = Severity.WARNING
 WEBHOOK_FORMATS = ("ntfy", "json", "text")
+MAIL_FORMATS = ("text", "html")
 WEBHOOK_TIMEOUT = 5  # seconds
 COMMAND_TIMEOUT = 10  # seconds, also for `mail` and `notify-send`
 RETRY_EVERY = timedelta(minutes=5)
 GIVE_UP_AFTER = timedelta(hours=24)
 
 WebhookFormat = Literal["ntfy", "json", "text"]
+MailFormat = Literal["text", "html"]
+
+#: The same three ntfy shows for its tags (white_check_mark, warning, x).
+SEVERITY_EMOJI = {
+    "info": "\N{WHITE HEAVY CHECK MARK}",
+    "warning": "\N{WARNING SIGN}\N{VARIATION SELECTOR-16}",
+    "error": "\N{CROSS MARK}",
+}
+#: The colour of the bar beside an HTML mail's subject.
+SEVERITY_COLOUR = {"info": "#2e7d32", "warning": "#ed6c02", "error": "#d32f2f"}
+#: Where sendmail lives when it is not on PATH, which for /usr/sbin is usual.
+SENDMAIL_PLACES = ("/usr/sbin/sendmail", "/usr/lib/sendmail")
 
 
 @dataclass(frozen=True, slots=True)
@@ -88,12 +105,43 @@ class MailChannel:
 
     to: str
     min_severity: Severity
+    #: "text" goes through ``mail``; "html" needs ``sendmail``, since ``mail``
+    #: implementations disagree on how (and whether) to set a Content-Type.
+    format: MailFormat
+    #: Whether the subject starts with the severity's emoji.  Off by default:
+    #: some readers find them noise in a mailbox, or their client shows boxes.
+    emoji: bool
+
+    def subject(self, alert: Alert) -> str:
+        if not self.emoji:
+            return alert.subject
+        return f"{SEVERITY_EMOJI[alert.severity.label]} {alert.subject}"
 
     def send(self, alert: Alert) -> None:
+        if self.format == "html":
+            self._send_html(alert)
+            return
         mailer = shutil.which("mail")
         if mailer is None:
             raise DeliveryError("mail: no `mail` command on this machine")
-        _run([mailer, "-s", alert.subject, self.to], "mail", body(alert) + "\n")
+        _run([mailer, "-s", self.subject(alert), self.to], "mail", body(alert) + "\n")
+
+    def _send_html(self, alert: Alert) -> None:
+        sendmail = _sendmail()
+        if sendmail is None:
+            raise DeliveryError(
+                'mail: format = "html" needs sendmail, and this machine has none; '
+                'use format = "text"'
+            )
+        msg = EmailMessage()
+        msg["To"] = self.to
+        msg["Subject"] = self.subject(alert)
+        # Plain text first, HTML as the alternative a capable client prefers
+        # (RFC 2046, 5.1.4: the last part is the preferred one).
+        msg.set_content(body(alert) + "\n")
+        msg.add_alternative(html_body(alert), subtype="html")
+        # -t: recipients from the headers; -i: a line with a lone "." is not the end.
+        _run([sendmail, "-t", "-i"], "mail", msg.as_string())
 
 
 @dataclass(frozen=True, slots=True)
@@ -202,8 +250,17 @@ def validate(raw: dict[str, Any], path: Path) -> AlertsConfig:
         desktop = DesktopChannel(_severity(table, path, "desktop"))
     if "mail" in raw:
         table = _table(raw["mail"], path, "mail")
-        _known(table, {"to", "min_severity"}, path, "mail")
-        mail = MailChannel(_string(table, "to", path, "mail"), _severity(table, path, "mail"))
+        _known(table, {"to", "format", "emoji", "min_severity"}, path, "mail")
+        mail_format = table.get("format", "text")
+        if mail_format not in MAIL_FORMATS:
+            known = ", ".join(MAIL_FORMATS)
+            raise ScutError(f"{path}: [mail] format {mail_format!r} is not one of {known}")
+        emoji = table.get("emoji", False)
+        if not isinstance(emoji, bool):
+            raise ScutError(f"{path}: [mail] emoji must be true or false")
+        mail = MailChannel(
+            _string(table, "to", path, "mail"), _severity(table, path, "mail"), mail_format, emoji
+        )
     webhooks = []
     for i, table in enumerate(_tables(raw.get("webhook", []), path, "webhook"), 1):
         where = f"webhook {i}"
@@ -287,7 +344,31 @@ def channels(cfg: AlertsConfig) -> Iterator[tuple[str, Channel]]:
 
 def body(alert: Alert) -> str:
     """A few plain lines: what, where, and how to look and to clear it."""
-    lines = [f"{alert.severity.label}: {alert.kind}, noticed {alert.at} on {alert.host}"]
+    return "\n".join([_noticed(alert), *_facts(alert), _ack(alert)])
+
+
+def html_body(alert: Alert) -> str:
+    """The same as `body`, for a mail client that shows HTML.
+
+    Inline styles only: mail clients drop ``<style>`` blocks and external sheets."""
+    colour = SEVERITY_COLOUR[alert.severity.label]
+    facts = "".join(f"<li>{escape(fact)}</li>" for fact in _facts(alert))
+    return (
+        '<html><body style="font-family: sans-serif">'
+        f'<p style="border-left: 4px solid {colour}; padding-left: 8px">'
+        f"<b>{escape(alert.subject)}</b><br>{escape(_noticed(alert))}</p>"
+        f"<ul>{facts}</ul>"
+        f"<p>To clear it: <code>{escape(_ack(alert))}</code></p>"
+        "</body></html>\n"
+    )
+
+
+def _noticed(alert: Alert) -> str:
+    return f"{alert.severity.label}: {alert.kind}, noticed {alert.at} on {alert.host}"
+
+
+def _facts(alert: Alert) -> list[str]:
+    lines = []
     if alert.campaign:
         lines.append(f"campaign: {alert.campaign.tasks_path}")
     for key, value in alert.detail.items():
@@ -295,8 +376,11 @@ def body(alert: Alert) -> str:
             ", ".join(f"{k}={v}" for k, v in value.items()) if isinstance(value, dict) else value
         )
         lines.append(f"{key}: {shown}")
-    lines.append(f"scut alerts ack {alert.id[:12]}")
-    return "\n".join(lines)
+    return lines
+
+
+def _ack(alert: Alert) -> str:
+    return f"scut alerts ack {alert.id[:12]}"
 
 
 def redact(url: str) -> str:
@@ -308,6 +392,12 @@ def redact(url: str) -> str:
 # --------------------------------------------------------------------------
 # running a channel's program; each channel's `send` raises DeliveryError on failure
 # --------------------------------------------------------------------------
+
+
+def _sendmail() -> str | None:
+    return shutil.which("sendmail") or next(
+        (p for p in SENDMAIL_PLACES if os.access(p, os.X_OK)), None
+    )
 
 
 def _run(argv: list[str], what: str, stdin: str = "") -> None:

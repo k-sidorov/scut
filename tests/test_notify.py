@@ -7,6 +7,8 @@ faked through ``subprocess.run``.
 
 from __future__ import annotations
 
+import email
+import email.policy
 import json
 import subprocess
 import sys
@@ -119,6 +121,19 @@ def test_a_bad_config_names_the_file_and_the_key(text, complaint):
         notify.load()
     assert str(path) in str(e.value)
     assert complaint in str(e.value)
+
+
+@pytest.mark.parametrize(
+    ("text", "complaint"),
+    [
+        ('[mail]\nto = "a"\nformat = "rtf"\n', "format 'rtf' is not one of text, html"),
+        ('[mail]\nto = "a"\nemoji = "yes"\n', "emoji must be true or false"),
+    ],
+)
+def test_bad_mail_options_are_refused(text, complaint):
+    write_config(text)
+    with pytest.raises(ScutError, match=complaint):
+        notify.load()
 
 
 def test_a_bad_config_is_a_warning_and_the_alert_is_still_recorded(monkeypatch):
@@ -332,6 +347,60 @@ def test_alerts_test_mentions_desktop_on_a_slurm_host(monkeypatch, fake_run, cap
     assert cli.main(["alerts", "test", "--json"]) == 0
     [note] = json.loads(capsys.readouterr().out)["advice"]
     assert "forward one over ssh" in note
+
+
+def test_mail_with_emoji_starts_the_subject_with_the_severity(monkeypatch, fake_run):
+    monkeypatch.setattr("scut.notify.shutil.which", lambda _: "/bin/mail")
+    write_config('[mail]\nto = "me@example.org"\nemoji = true\n')
+    alerts.emit("schedule.lost", key="k")
+    [(argv, _)] = fake_run
+    assert argv[2] == f"\N{CROSS MARK} {LOST}"
+
+
+def test_mail_as_html_goes_through_sendmail_with_a_plain_alternative(monkeypatch, fake_run):
+    monkeypatch.setattr(
+        "scut.notify.shutil.which",
+        lambda name: "/usr/sbin/sendmail" if name == "sendmail" else None,
+    )
+    write_config('[mail]\nto = "me@example.org"\nformat = "html"\n')
+    a = alerts.emit("schedule.lost", key="k")
+    assert a is not None
+    assert "mail" in a.delivered
+    [(argv, stdin)] = fake_run
+    assert argv == ["/usr/sbin/sendmail", "-t", "-i"]
+    msg = email.message_from_string(stdin, policy=email.policy.default)
+    assert msg["To"] == "me@example.org"
+    assert msg["Subject"] == LOST
+    assert msg.get_content_type() == "multipart/alternative"
+    plain, html = (part.get_content() for part in msg.iter_parts())
+    assert f"scut alerts ack {a.id[:12]}" in plain
+    assert f"<code>scut alerts ack {a.id[:12]}</code>" in html
+
+
+def test_mail_as_html_without_sendmail_says_to_use_text(monkeypatch, fake_run):
+    monkeypatch.setattr("scut.notify.shutil.which", lambda _: None)
+    monkeypatch.setattr("scut.notify.SENDMAIL_PLACES", ())
+    write_config('[mail]\nto = "me@example.org"\nformat = "html"\n')
+    a = alerts.emit("schedule.lost", key="k")
+    assert a is not None
+    assert 'use format = "text"' in a.failed_deliveries["mail"].error
+    assert fake_run == []
+
+
+def test_html_mail_escapes_what_it_shows():
+    a = alerts.Alert(
+        id="0" * 64,
+        key="k",
+        kind="test",
+        severity=alerts.Severity.INFO,
+        at="2026-11-06T00:00:00+00:00",
+        host="h",
+        detail={"note": "<script>"},
+        unknown={"subject": "a & b"},
+    )
+    html = notify.html_body(a)
+    assert "&lt;script&gt;" in html
+    assert "a &amp; b" in html
 
 
 # --------------------------------------------------------------------------

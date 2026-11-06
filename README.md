@@ -608,6 +608,8 @@ you share with coauthors, and each machine (your laptop, the cluster) has its ow
 
 [mail]                             # through the `mail` command; on DelftBlue, /bin/mail
 to = "you@tudelft.nl"
+format = "text"                    # or "html" (sent through sendmail)
+emoji = false                      # true starts the subject with ✅, ⚠️ or ❌
 
 [[webhook]]                        # ntfy: install the app, subscribe to a topic nobody
 url = "https://ntfy.sh/scut-7f3a9c2e41"   # can guess; the topic name is the password
