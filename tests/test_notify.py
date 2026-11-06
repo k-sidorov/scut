@@ -211,7 +211,7 @@ def test_webhook_ntfy_sends_a_title_and_a_body(server):
 def test_webhook_ntfy_encodes_a_non_ascii_title(server):
     url, got = server
     write_config(f'[[webhook]]\nurl = "{url}/t"\nformat = "ntfy"\n')
-    alerts.emit("schedule.lost", key="k", detail={"id": "Zürich"})
+    alerts.emit("schedule.lost", key="k", detail=alerts.ScheduleEnded(id="Zürich"))
     [(_, headers, _)] = got.requests
     [(raw, charset)] = decode_header(headers["Title"])
     assert isinstance(raw, bytes)
@@ -404,3 +404,55 @@ def test_alerts_test_pushes_to_every_channel_and_records_nothing(tmp_path, capsy
     assert result["command:2"].startswith(f"command {sys.executable}: exit 3")
     assert pushed(out)[0]["kind"] == "test"
     assert alerts.load_all() == []
+
+
+# --------------------------------------------------------------------------
+# what a push says
+# --------------------------------------------------------------------------
+
+
+def test_an_array_finished_body_lists_failures_per_node_and_the_runs():
+    a = alerts.Alert(
+        id="0" * 64,
+        key="k",
+        kind="array.finished",
+        severity=alerts.Severity.WARNING,
+        at="2026-11-06T10:00:00+01:00",
+        host="cmp7",
+        detail=alerts.ArrayFinished(
+            array_job_id="900",
+            tasks=2,
+            failed=2,
+            total=4,
+            span=(1, 2),
+            failed_by_host={"cmp299": 2},
+            failed_run_dirs=["/runs/a", "/runs/b"],
+        ),
+    )
+    lines = notify.body(a).splitlines()
+    assert lines[1:7] == [
+        "array job: 900, 2 tasks",
+        "failed, per node:",
+        "  cmp299: 2",
+        "failed runs:",
+        "  /runs/a",
+        "  /runs/b",
+    ]
+
+
+def test_the_detail_of_a_kind_this_scut_does_not_know_is_shown_field_by_field():
+    """A newer scut's alert, retried by this one, still says what it recorded."""
+    record = {
+        "id": "0" * 64,
+        "key": "k",
+        "kind": "campaign.exploded",
+        "severity": "error",
+        "at": "2026-11-06T10:00:00+01:00",
+        "host": "h",
+        "subject": "lift#3: exploded",
+        "detail": {"where": "cmp1", "pieces": [1, 2]},
+    }
+    a = alerts.Alert.from_json(record)
+    assert a.subject == "lift#3: exploded"
+    assert notify.body(a).splitlines()[1:3] == ['where: "cmp1"', "pieces: [1, 2]"]
+    assert a.to_json() == record

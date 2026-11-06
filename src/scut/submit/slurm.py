@@ -235,22 +235,19 @@ def report_end(ref: TaskRef, run_dir: str, code: int) -> None:
 
     tasks_path = Path(ref["tasks_path"])
     finished = tasks_path.parent / "finished"
-    record = {
-        "position": ref["position"],
-        "exit_code": code,
-        "host": socket.gethostname(),
-        "run_dir": run_dir,
-    }
+    run = tally.FinishedRun(
+        position=ref["position"], exit_code=code, host=socket.gethostname(), run_dir=run_dir
+    )
     try:
         array_id = os.environ.get("SLURM_ARRAY_JOB_ID")
         size = int(os.environ.get("SLURM_ARRAY_TASK_COUNT") or 0)
         if array_id and size:
             arrays = finished / "arrays" / array_id
-            if tally.take_ticket(arrays, record) == size:
-                records = tally.read_tickets(arrays, size)
-                alerts.array_finished(tasks_path, array_id, records, ref["total"])
+            if tally.take_ticket(arrays, run) == size:
+                runs = tally.read_tickets(arrays, size)
+                alerts.array_finished(tasks_path, array_id, runs, ref["total"])
         first_finish = tally.claim(finished / "tasks" / str(ref["position"]))
-        if first_finish and tally.take_ticket(finished / "campaign", record) == ref["total"]:
+        if first_finish and tally.take_ticket(finished / "campaign", run) == ref["total"]:
             _campaign_finished_here(tasks_path)
     except Exception as e:  # the run's result is safe; only the report of it is lost
         logger.warning(f"could not report the end of {run_dir}: {e!r}")

@@ -171,6 +171,16 @@ uv run scut …                    # the CLI from this checkout
   (`Iterator[tuple[str, dict[...]]]`), becomes a small frozen dataclass whose fields
   have names and `#:` comments, as clippy's `type_complexity` would have it.
   `test_toolchain.py` checks every annotation under `src/`, with no exceptions.
+- **No guessing what untyped data means from its shape.** `isinstance(value, dict)` /
+  `isinstance(value, list)` over the values of a `dict[str, Any]`, to decide how to show
+  or use them, hides what each case stands for: the reader cannot tell which fields are
+  counts, which are run dirs, and which are something nobody meant to handle. Give the
+  data a type instead: a frozen dataclass per variant whose fields say what they are, and
+  a method on it for what is done with them (`alerts.CampaignFinished.lines` renders the
+  counts it knows it has). JSON becomes such a type once, in its `from_json`, which may
+  check types to be lenient with records other scut versions wrote; past that, code
+  calls methods. A record of a variant this scut does not know is its own type too
+  (`alerts.UnknownDetail`), not a fall-through branch.
 - **Errors**:
   - `raise ScutError("one line that says what and why")` when scut cannot go on.
     Inside an `except`, add `from e` if the original adds detail, `from None` if the

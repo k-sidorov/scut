@@ -13,7 +13,7 @@ import pytest
 from test_schedule import FakeSystemd, build_sleeper
 
 from scut import agent_help, alerts, cli, clock, systemd
-from scut.alerts import Alert, CampaignRef, Severity
+from scut.alerts import Alert, CampaignRef, ScheduleEnded, Severity
 from scut.config import Refusal
 from scut.submit import local, outcome, slurm
 from scut.wrap import OUTCOME_FILE
@@ -80,6 +80,11 @@ def test_an_unknown_kind_is_a_programming_error():
         alerts.emit("campaign.exploded", key="x")
 
 
+def test_a_kind_takes_only_its_own_detail_type():
+    with pytest.raises(TypeError, match=re.escape("campaign.finished takes a CampaignFinished")):
+        alerts.emit("campaign.finished", key="x", detail=ScheduleEnded(id="s"))
+
+
 def test_an_unwritable_store_is_a_warning_not_an_error(tmp_path, monkeypatch):
     blocker = tmp_path / "file"
     blocker.write_text("")
@@ -95,7 +100,7 @@ def _alert(kind: str, detail: dict, campaign: CampaignRef | None = LIFT) -> Aler
         severity=alerts.CATALOGUE[kind].severity,
         at="2026-10-30T12:00:00+01:00",
         host="h",
-        detail=detail,
+        detail=alerts.CATALOGUE[kind].parse(detail),
         campaign=campaign,
     )
 
@@ -113,6 +118,46 @@ def test_subject_names_the_campaign_and_stays_one_short_line():
 def test_every_kind_renders_a_subject_even_from_an_empty_detail(kind):
     """An older scut's detail may lack fields a newer renderer reads."""
     assert _alert(kind, {}).subject.startswith("lift#3: ")
+
+
+@pytest.mark.parametrize(
+    ("kind", "detail"),
+    [
+        ("campaign.finished", {"counts": {"done": 3}, "tasks": 3, "not_produced": 0}),
+        (
+            "array.finished",
+            {
+                "array_job_id": "900",
+                "tasks": 2,
+                "failed": 1,
+                "total": 4,
+                "span": [1, 2],
+                "failed_by_host": {"cmp1": 1},
+                "failed_run_dirs": ["/runs/a"],
+                "look": "scut status x",
+            },
+        ),
+        (
+            "campaign.halted",
+            {
+                "at": "2026-11-06T10:00:00+01:00",
+                "node": "cmp1",
+                "task": "a",
+                "run_dir": "/runs/a",
+                "when": "start",
+                "changed": [{"dependency": "solver", "path": "/s", "expected": "e", "found": None}],
+            },
+        ),
+        ("schedule.failed", {"id": "s", "outcome": "failed", "ran": 2, "failed": 1}),
+        ("campaign.halted", {"not": "a halt record"}),
+    ],
+)
+def test_each_kind_reads_back_its_detail_with_fields_it_does_not_know(kind, detail):
+    """The stored ``detail`` is a contract for agents: it reads back as written."""
+    record = {**detail, "from_a_newer_scut": 1}
+    parsed = alerts.CATALOGUE[kind].parse(record)
+    assert parsed.to_json() == record
+    assert parsed.what()
 
 
 def test_severities_compare_like_log_levels():
@@ -189,13 +234,15 @@ def test_scut_alerts_kinds_prints_the_catalogue(capsys):
 
 
 def test_scut_alerts_show_gives_one_alert_with_its_meaning(capsys):
-    a = alerts.emit("schedule.missed", key="warn", detail={"id": "missed-one"}, campaign=LIFT)
+    a = alerts.emit(
+        "schedule.missed", key="warn", detail=ScheduleEnded(id="missed-one"), campaign=LIFT
+    )
     assert a is not None
     assert cli.main(["alerts", "show", a.id[:8], "--json"]) == 0
     shown = json.loads(capsys.readouterr().out)["alert"]
     assert shown["id"] == a.id
     assert shown["means"] == alerts.CATALOGUE["schedule.missed"].means
-    assert shown["detail"] == {"id": "missed-one"}
+    assert shown["detail"] == {"id": "missed-one", "outcome": "missed"}
     alerts.ack([a.id])
     assert cli.main(["alerts", "show", a.id]) == 0
     out = capsys.readouterr().out
@@ -231,7 +278,7 @@ def test_a_local_run_that_finishes_the_campaign_emits_campaign_finished(tmp_path
     assert a.subject.endswith(": finished, 3 of 4 done, 1 failed")
     assert a.campaign is not None
     assert a.campaign.tasks_path == str(tasks)
-    assert a.detail["counts"] == {"done": 3, "failed": 1}
+    assert a.detail == alerts.CampaignFinished(counts={"done": 3, "failed": 1}, tasks=4)
 
 
 def test_a_timed_local_run_emits_its_schedule_alert(tmp_path):
@@ -265,7 +312,9 @@ def test_a_refused_timed_run_emits_schedule_failed_with_the_reason(tmp_path):
     [a] = alerts.load_all()
     assert a.kind == "schedule.failed"
     assert "refused to start" in a.subject
-    assert "no longer exists" in a.detail["error"]
+    assert isinstance(a.detail, ScheduleEnded)
+    assert a.detail.error is not None
+    assert "no longer exists" in a.detail.error
 
 
 def test_an_untimed_local_run_emits_no_schedule_alert(tmp_path):
@@ -301,7 +350,7 @@ def test_slurm_submit_emits_campaign_finished_once_reconcile_settles_the_last_ta
 
 def test_the_banner_is_on_stderr_and_json_stays_clean(tmp_path, capsys):
     tasks = build_sleeper(tmp_path)
-    alerts.emit("schedule.lost", key="lost", detail={"id": "lost-one"})
+    alerts.emit("schedule.lost", key="lost", detail=ScheduleEnded(id="lost-one"))
     capsys.readouterr()
     assert cli.main(["status", str(tasks), "--json"]) == 0
     out, err = capsys.readouterr()
@@ -312,7 +361,7 @@ def test_the_banner_is_on_stderr_and_json_stays_clean(tmp_path, capsys):
 
 
 def test_no_banner_with_help(capsys):
-    alerts.emit("schedule.lost", key="lost", detail={"id": "lost-one"})
+    alerts.emit("schedule.lost", key="lost", detail=ScheduleEnded(id="lost-one"))
     with pytest.raises(SystemExit):
         cli.main(["status", "--help"])
     assert "lost-one" not in capsys.readouterr().err
@@ -320,8 +369,8 @@ def test_no_banner_with_help(capsys):
 
 def test_warnings_stay_until_acked_and_info_is_shown_once(tmp_path, capsys):
     tasks = build_sleeper(tmp_path)
-    alerts.emit("campaign.finished", key="info", detail={"id": "all-done"})
-    alerts.emit("schedule.missed", key="warn", detail={"id": "missed-one"})
+    alerts.emit("schedule.done", key="info", detail=ScheduleEnded(id="all-done"))
+    alerts.emit("schedule.missed", key="warn", detail=ScheduleEnded(id="missed-one"))
     capsys.readouterr()
     cli.main(["status", str(tasks)])
     err = capsys.readouterr().err
@@ -339,7 +388,7 @@ def test_warnings_stay_until_acked_and_info_is_shown_once(tmp_path, capsys):
 def test_the_banner_shows_the_newest_few(tmp_path, capsys):
     tasks = build_sleeper(tmp_path)
     for i in range(5):
-        alerts.emit("schedule.missed", key=str(i), detail={"id": f"missed-{i}"})
+        alerts.emit("schedule.missed", key=str(i), detail=ScheduleEnded(id=f"missed-{i}"))
     capsys.readouterr()
     cli.main(["status", str(tasks)])
     err = capsys.readouterr().err
@@ -348,7 +397,7 @@ def test_the_banner_shows_the_newest_few(tmp_path, capsys):
 
 
 def test_scut_alerts_lists_and_acks(capsys):
-    a = alerts.emit("schedule.missed", key="warn", detail={"id": "missed-one"})
+    a = alerts.emit("schedule.missed", key="warn", detail=ScheduleEnded(id="missed-one"))
     assert a is not None
     capsys.readouterr()
     assert cli.main(["alerts", "--json"]) == 0

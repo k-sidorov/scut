@@ -472,7 +472,8 @@ def cmd_alerts_show(args: argparse.Namespace) -> int:
     print(f"noticed {a.at} on {a.host}" + (f", acknowledged {a.acked_at}" if a.acked_at else ""))
     if a.campaign:
         print(f"campaign: {a.campaign.tasks_path}")
-    print("detail: " + json.dumps(a.detail, indent=2))
+    for line in a.detail.lines():
+        print(line)
     return 0
 
 
