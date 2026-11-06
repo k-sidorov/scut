@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import multiprocessing
+import re
 import socket
 import subprocess
 from pathlib import Path
@@ -19,6 +20,7 @@ from test_schedule import build_sleeper
 
 from scut import alerts, notify, tally
 from scut.alerts import ArrayFinished, Severity
+from scut.config import ScutError
 from scut.model import TaskRef, TasksFile
 from scut.submit import slurm
 from scut.tasks import task_argv
@@ -49,7 +51,7 @@ def test_a_stale_hint_still_finds_the_next_free_number(tmp_path, monkeypatch):
     """A directory listing on NFS can lag; the exclusive create corrects it."""
     for i in range(3):
         tally.take_ticket(tmp_path, _run(i))
-    monkeypatch.setattr(Path, "iterdir", lambda _self: iter(()))
+    monkeypatch.setattr(tally, "listing", lambda _d: iter(()))
     assert tally.take_ticket(tmp_path, _run(3)) == 4
 
 
@@ -68,34 +70,56 @@ def warnings():
     logger.remove(sink)
 
 
-@pytest.mark.parametrize(
-    ("meddle", "named"),
-    [
-        (lambda d: (d / "notes.txt").write_text("hi"), "notes.txt"),
-        (lambda d: (d / "01").write_text("{}"), "01"),
-        (lambda d: (d / "2").unlink(), "no ticket 2"),
-    ],
-    ids=["a stray file", "not a ticket's name", "a gap"],
-)
-def test_a_meddled_ticket_directory_is_warned_about(tmp_path, warnings, meddle, named):
+@pytest.mark.parametrize("stray", ["notes.txt", "01", ".nfs000123"])
+def test_a_file_that_is_not_a_ticket_stops_the_count(tmp_path, stray):
+    for i in range(3):
+        tally.take_ticket(tmp_path, _run(i))
+    (tmp_path / stray).write_text("{}")
+    with pytest.raises(ScutError, match=re.escape(f"holds {stray!r}, which is not a tally ticket")):
+        tally.take_ticket(tmp_path, _run(3))
+    assert not (tmp_path / "4").exists(), "a ticket was taken in a meddled directory"
+
+
+def test_the_count_stops_at_the_first_stray_without_reading_the_rest(tmp_path, monkeypatch):
+    """A directory a runaway loop filled with files is not read to the end."""
+    read: list[str] = []
+
+    def polluted(_directory):
+        for name in ["1", "2", "junk-0", *(f"junk-{i}" for i in range(1, 100_000))]:
+            read.append(name)
+            yield name
+
+    monkeypatch.setattr(tally, "listing", polluted)
+    with pytest.raises(ScutError, match="'junk-0'"):
+        tally.count_tickets(tmp_path)
+    assert read == ["1", "2", "junk-0"]
+
+
+def test_a_gap_is_warned_about(tmp_path, warnings):
     for i in range(3):
         tally.take_ticket(tmp_path, _run(i))
     assert warnings == []
-    meddle(tmp_path)
+    (tmp_path / "2").unlink()
     tally.take_ticket(tmp_path, _run(3))
     [warning] = warnings
-    assert named in warning
-    assert "something other than scut changed it" in warning
+    assert "has no ticket 2 below ticket 3" in warning
 
 
 def test_a_listing_that_lags_is_not_meddling(tmp_path, monkeypatch, warnings):
     """A listing read while others take tickets can miss one that exists."""
     for i in range(3):
         tally.take_ticket(tmp_path, _run(i))
-    lagging = [tmp_path / "1", tmp_path / "3"]  # misses 2, which is there
-    monkeypatch.setattr(Path, "iterdir", lambda _self: iter(lagging))
+    monkeypatch.setattr(tally, "listing", lambda _d: iter(["1", "3"]))  # misses 2, which is there
     assert tally.take_ticket(tmp_path, _run(3)) == 4
     assert warnings == []
+
+
+def test_a_meddled_directory_does_not_fail_the_run(campaign, monkeypatch):
+    tasks, data = campaign
+    stray = tasks.parent / "finished" / "arrays" / "900" / "stray"
+    stray.parent.mkdir(parents=True)
+    stray.write_text("")
+    assert run_task(monkeypatch, tasks, data, 1, "900", 1) == 0
 
 
 def test_claim_happens_once(tmp_path):
