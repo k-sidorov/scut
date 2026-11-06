@@ -8,14 +8,20 @@ is no push, only the banner.
 
 ```toml
 [desktop]                         # notify-send
-min_severity = "warning"          # the default everywhere; "info" opts in to success
+min_severity = "warning"          # the default on every channel but [slurm]; "info": success too
 
 [mail]                            # the `mail` command; works on DelftBlue's nodes
 to = "me@example.org"
+format = "text"                   # or "html" (through sendmail)
+emoji = false                     # true starts the subject with ✅, ⚠️ or ❌
 
 [[webhook]]
 url = "https://ntfy.sh/<an-unguessable-topic>"
 format = "ntfy"                   # or "json" (the record as is), or "text" (Slack, Mattermost)
+
+[[webhook]]
+url_file = "secrets/slack"        # the URL kept in a file of its own (relative to here)
+format = "text"
 
 [[command]]                       # anything else: argv, the alert as JSON on stdin
 argv = ["/home/me/bin/scut-alert-to-matrix"]
@@ -34,6 +40,18 @@ and a failed push is retried by later scut commands (at most every
 record says it gave up.  A duplicate push is a nuisance; a lost one is the
 silent failure alerts exist to remove.  Nothing here is ever fatal to the run
 or command that triggered it.
+
+Secrets.  A webhook URL is a bearer credential, so it may live outside
+``alerts.toml``, in a file named by ``url_file``: the config can then be shown
+or kept in a dotfiles repository without the secret.  This is the file-based
+convention of systemd's credentials rather than an environment variable, because environment
+variables leak by design here: Slurm copies the submitting shell's environment
+into the job (and may store it in its accounting database), a systemd timer
+does not have it at all, every child process inherits it, and ``env`` prints
+it (https://systemd.io/CREDENTIALS/, "Why not environment variables";
+OWASP's Secrets Management Cheat Sheet).  `exposures` names any file holding a
+secret that others can read, as ssh does for a private key, since a home
+directory on a shared cluster is often readable by a whole group.
 """
 
 from __future__ import annotations
@@ -50,6 +68,8 @@ from collections.abc import Iterator
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from email.header import Header
+from email.message import EmailMessage
+from html import escape
 from pathlib import Path
 from typing import Any, Literal
 
@@ -61,6 +81,7 @@ from .config import ScutError
 
 DEFAULT_SEVERITY = Severity.WARNING
 WEBHOOK_FORMATS = ("ntfy", "json", "text")
+MAIL_FORMATS = ("text", "html")
 WEBHOOK_TIMEOUT = 5  # seconds
 COMMAND_TIMEOUT = 10  # seconds, also for `mail` and `notify-send`
 #: ``[slurm] mail`` -> sbatch's ``--mail-type``.  Slurm sends one summary mail per
@@ -70,6 +91,18 @@ RETRY_EVERY = timedelta(minutes=5)
 GIVE_UP_AFTER = timedelta(hours=24)
 
 WebhookFormat = Literal["ntfy", "json", "text"]
+MailFormat = Literal["text", "html"]
+
+#: The same three ntfy shows for its tags (white_check_mark, warning, x).
+SEVERITY_EMOJI = {
+    "info": "\N{WHITE HEAVY CHECK MARK}",
+    "warning": "\N{WARNING SIGN}\N{VARIATION SELECTOR-16}",
+    "error": "\N{CROSS MARK}",
+}
+#: The colour of the bar beside an HTML mail's subject.
+SEVERITY_COLOUR = {"info": "#2e7d32", "warning": "#ed6c02", "error": "#d32f2f"}
+#: Where sendmail lives when it is not on PATH, which for /usr/sbin is usual.
+SENDMAIL_PLACES = ("/usr/sbin/sendmail", "/usr/lib/sendmail")
 
 
 @dataclass(frozen=True, slots=True)
@@ -78,6 +111,17 @@ class DesktopChannel:
 
     min_severity: Severity
 
+    def send(self, alert: Alert) -> None:
+        # A user service started by an --at timer inherits the user manager's
+        # environment, which has the bus address in a desktop session.
+        if not os.environ.get("DBUS_SESSION_BUS_ADDRESS"):
+            raise DeliveryError("desktop: no session bus here (DBUS_SESSION_BUS_ADDRESS unset)")
+        urgency = {"info": "low", "warning": "normal", "error": "critical"}[alert.severity.label]
+        _run(
+            ["notify-send", "--app-name=scut", f"--urgency={urgency}", alert.subject, body(alert)],
+            "desktop",
+        )
+
 
 @dataclass(frozen=True, slots=True)
 class MailChannel:
@@ -85,6 +129,43 @@ class MailChannel:
 
     to: str
     min_severity: Severity
+    #: "text" goes through ``mail``; "html" needs ``sendmail``, since ``mail``
+    #: implementations disagree on how (and whether) to set a Content-Type.
+    format: MailFormat
+    #: Whether the subject starts with the severity's emoji.  Off by default:
+    #: some readers find them noise in a mailbox, or their client shows boxes.
+    emoji: bool
+
+    def subject(self, alert: Alert) -> str:
+        if not self.emoji:
+            return alert.subject
+        return f"{SEVERITY_EMOJI[alert.severity.label]} {alert.subject}"
+
+    def send(self, alert: Alert) -> None:
+        if self.format == "html":
+            self._send_html(alert)
+            return
+        mailer = shutil.which("mail")
+        if mailer is None:
+            raise DeliveryError("mail: no `mail` command on this machine")
+        _run([mailer, "-s", self.subject(alert), self.to], "mail", body(alert) + "\n")
+
+    def _send_html(self, alert: Alert) -> None:
+        sendmail = _sendmail()
+        if sendmail is None:
+            raise DeliveryError(
+                'mail: format = "html" needs sendmail, and this machine has none; '
+                'use format = "text"'
+            )
+        msg = EmailMessage()
+        msg["To"] = self.to
+        msg["Subject"] = self.subject(alert)
+        # Plain text first, HTML as the alternative a capable client prefers
+        # (RFC 2046, 5.1.4: the last part is the preferred one).
+        msg.set_content(body(alert) + "\n")
+        msg.add_alternative(html_body(alert), subtype="html")
+        # -t: recipients from the headers; -i: a line with a lone "." is not the end.
+        _run([sendmail, "-t", "-i"], "mail", msg.as_string())
 
 
 @dataclass(frozen=True, slots=True)
@@ -94,6 +175,45 @@ class WebhookChannel:
     url: str
     format: WebhookFormat
     min_severity: Severity
+    #: The file the URL was read from: ``alerts.toml`` itself, or its ``url_file``.
+    url_from: Path
+
+    def send(self, alert: Alert) -> None:
+        headers = {"User-Agent": "scut"}
+        if self.format == "ntfy":
+            data = body(alert).encode()
+            # Header values are latin-1 on the wire; ntfy decodes RFC 2047 for the rest.
+            title = alert.subject
+            headers["Title"] = title if title.isascii() else Header(title, "utf-8").encode()
+            headers["Priority"] = {"info": "default", "warning": "high", "error": "urgent"}[
+                alert.severity.label
+            ]
+            headers["Tags"] = {"info": "white_check_mark", "warning": "warning", "error": "x"}[
+                alert.severity.label
+            ]
+        elif self.format == "text":
+            data = json.dumps({"text": f"{alert.subject}\n{body(alert)}"}).encode()
+            headers["Content-Type"] = "application/json"
+        else:
+            data = json.dumps(alert.to_json()).encode()
+            headers["Content-Type"] = "application/json"
+        # The scheme is checked to be http(s) when the config is read, not file: or ftp:.
+        request = urllib.request.Request(  # noqa: S310 -- see above
+            self.url, data=data, headers=headers, method="POST"
+        )
+        where = f"webhook {redact(self.url)}"
+        try:
+            with urllib.request.urlopen(request, timeout=WEBHOOK_TIMEOUT):  # noqa: S310 -- see above
+                pass
+        except urllib.error.HTTPError as e:
+            # An HTTPError is also the response, and holds its connection open;
+            # left to the garbage collector, that is a ResourceWarning (3.14 shows it).
+            e.close()
+            raise DeliveryError(f"{where}: HTTP {e.code} {e.reason}") from None
+        except urllib.error.URLError as e:
+            raise DeliveryError(f"{where}: {e.reason}") from None
+        except (TimeoutError, OSError) as e:
+            raise DeliveryError(f"{where}: {e}") from None
 
 
 @dataclass(frozen=True, slots=True)
@@ -102,6 +222,9 @@ class CommandChannel:
 
     argv: list[str]
     min_severity: Severity
+
+    def send(self, alert: Alert) -> None:
+        _run(self.argv, f"command {self.argv[0]}", json.dumps(alert.to_json()))
 
 
 SlurmMailMode = Literal["failures", "all"]
@@ -158,20 +281,29 @@ def validate(raw: dict[str, Any], path: Path) -> AlertsConfig:
         desktop = DesktopChannel(_severity(table, path, "desktop"))
     if "mail" in raw:
         table = _table(raw["mail"], path, "mail")
-        _known(table, {"to", "min_severity"}, path, "mail")
-        mail = MailChannel(_string(table, "to", path, "mail"), _severity(table, path, "mail"))
+        _known(table, {"to", "format", "emoji", "min_severity"}, path, "mail")
+        mail_format = table.get("format", "text")
+        if mail_format not in MAIL_FORMATS:
+            known = ", ".join(MAIL_FORMATS)
+            raise ScutError(f"{path}: [mail] format {mail_format!r} is not one of {known}")
+        emoji = table.get("emoji", False)
+        if not isinstance(emoji, bool):
+            raise ScutError(f"{path}: [mail] emoji must be true or false")
+        mail = MailChannel(
+            _string(table, "to", path, "mail"), _severity(table, path, "mail"), mail_format, emoji
+        )
     webhooks = []
     for i, table in enumerate(_tables(raw.get("webhook", []), path, "webhook"), 1):
         where = f"webhook {i}"
-        _known(table, {"url", "format", "min_severity"}, path, where)
-        url = _string(table, "url", path, where)
+        _known(table, {"url", "url_file", "format", "min_severity"}, path, where)
+        url, url_from = _webhook_url(table, path, i)
         if urllib.parse.urlsplit(url).scheme not in ("http", "https"):
             raise ScutError(f"{path}: [[webhook]] {i}: url must start with http:// or https://")
         fmt = table.get("format", "json")
         if fmt not in WEBHOOK_FORMATS:
             known = ", ".join(WEBHOOK_FORMATS)
             raise ScutError(f"{path}: [[webhook]] {i}: format {fmt!r} is not one of {known}")
-        webhooks.append(WebhookChannel(url, fmt, _severity(table, path, where)))
+        webhooks.append(WebhookChannel(url, fmt, _severity(table, path, where), url_from))
     commands = []
     for i, table in enumerate(_tables(raw.get("command", []), path, "command"), 1):
         where = f"command {i}"
@@ -193,6 +325,26 @@ def validate(raw: dict[str, Any], path: Path) -> AlertsConfig:
         if slurm_mail not in SLURM_MAIL_TYPES:
             raise ScutError(f'{path}: [slurm] mail must be "failures" or "all", not {slurm_mail!r}')
     return AlertsConfig(desktop, mail, tuple(webhooks), tuple(commands), slurm_mail)
+
+
+def _webhook_url(table: dict[str, Any], path: Path, i: int) -> tuple[str, Path]:
+    """A webhook's URL, from ``url`` or from the file ``url_file`` names.
+
+    -> the URL and the file it came from.  A relative ``url_file`` is relative
+    to ``alerts.toml``'s directory, so ``"secrets/slack"`` works on every machine."""
+    if ("url" in table) == ("url_file" in table):
+        raise ScutError(f"{path}: [[webhook]] {i}: needs url or url_file, one of them")
+    if "url" in table:
+        return _string(table, "url", path, f"webhook {i}"), path
+    name = _string(table, "url_file", path, f"webhook {i}")
+    secret = path.parent / Path(name).expanduser()
+    try:
+        url = secret.read_text().strip()
+    except OSError as e:
+        raise ScutError(f"{path}: [[webhook]] {i}: cannot read url_file {secret}: {e}") from None
+    if not url:
+        raise ScutError(f"{path}: [[webhook]] {i}: url_file {secret} is empty")
+    return url, secret
 
 
 def _known(table: dict[str, Any], keys: set[str], path: Path, where: str) -> None:
@@ -253,12 +405,38 @@ def channels(cfg: AlertsConfig) -> Iterator[tuple[str, Channel]]:
 def body(alert: Alert) -> str:
     """A few plain lines: what, where, what the kind's detail says (its
     `lines`), and how to look and to clear it."""
-    lines = [f"{alert.severity.label}: {alert.kind}, noticed {alert.at} on {alert.host}"]
+    return "\n".join([_noticed(alert), *_facts(alert), _ack(alert)])
+
+
+def html_body(alert: Alert) -> str:
+    """The same as `body`, for a mail client that shows HTML.
+
+    Inline styles only: mail clients drop ``<style>`` blocks and external sheets."""
+    colour = SEVERITY_COLOUR[alert.severity.label]
+    facts = "".join(f"<li>{escape(fact)}</li>" for fact in _facts(alert))
+    return (
+        '<html><body style="font-family: sans-serif">'
+        f'<p style="border-left: 4px solid {colour}; padding-left: 8px">'
+        f"<b>{escape(alert.subject)}</b><br>{escape(_noticed(alert))}</p>"
+        f"<ul>{facts}</ul>"
+        f"<p>To clear it: <code>{escape(_ack(alert))}</code></p>"
+        "</body></html>\n"
+    )
+
+
+def _noticed(alert: Alert) -> str:
+    return f"{alert.severity.label}: {alert.kind}, noticed {alert.at} on {alert.host}"
+
+
+def _facts(alert: Alert) -> list[str]:
+    lines = []
     if alert.campaign:
         lines.append(f"campaign: {alert.campaign.tasks_path}")
-    lines += alert.detail.lines()
-    lines.append(f"scut alerts ack {alert.id[:12]}")
-    return "\n".join(lines)
+    return lines + alert.detail.lines()
+
+
+def _ack(alert: Alert) -> str:
+    return f"scut alerts ack {alert.id[:12]}"
 
 
 def redact(url: str) -> str:
@@ -268,19 +446,14 @@ def redact(url: str) -> str:
 
 
 # --------------------------------------------------------------------------
-# the channels; each raises DeliveryError on failure
+# running a channel's program; each channel's `send` raises DeliveryError on failure
 # --------------------------------------------------------------------------
 
 
-def send(channel: Channel, alert: Alert) -> None:
-    if isinstance(channel, DesktopChannel):
-        _desktop(alert)
-    elif isinstance(channel, MailChannel):
-        _mail(channel, alert)
-    elif isinstance(channel, WebhookChannel):
-        _webhook(channel, alert)
-    else:
-        _command(channel, alert)
+def _sendmail() -> str | None:
+    return shutil.which("sendmail") or next(
+        (p for p in SENDMAIL_PLACES if os.access(p, os.X_OK)), None
+    )
 
 
 def _run(argv: list[str], what: str, stdin: str = "") -> None:
@@ -295,67 +468,6 @@ def _run(argv: list[str], what: str, stdin: str = "") -> None:
     if r.returncode != 0:
         tail = r.stderr.strip().splitlines()[-1:] or [""]
         raise DeliveryError(f"{what}: exit {r.returncode} {tail[0]}".rstrip())
-
-
-def _desktop(alert: Alert) -> None:
-    # A user service started by an --at timer inherits the user manager's
-    # environment, which has the bus address in a desktop session.
-    if not os.environ.get("DBUS_SESSION_BUS_ADDRESS"):
-        raise DeliveryError("desktop: no session bus here (DBUS_SESSION_BUS_ADDRESS unset)")
-    urgency = {"info": "low", "warning": "normal", "error": "critical"}[alert.severity.label]
-    _run(
-        ["notify-send", "--app-name=scut", f"--urgency={urgency}", alert.subject, body(alert)],
-        "desktop",
-    )
-
-
-def _mail(channel: MailChannel, alert: Alert) -> None:
-    mailer = shutil.which("mail")
-    if mailer is None:
-        raise DeliveryError("mail: no `mail` command on this machine")
-    _run([mailer, "-s", alert.subject, channel.to], "mail", body(alert) + "\n")
-
-
-def _command(channel: CommandChannel, alert: Alert) -> None:
-    _run(channel.argv, f"command {channel.argv[0]}", json.dumps(alert.to_json()))
-
-
-def _webhook(channel: WebhookChannel, alert: Alert) -> None:
-    headers = {"User-Agent": "scut"}
-    if channel.format == "ntfy":
-        data = body(alert).encode()
-        # Header values are latin-1 on the wire; ntfy decodes RFC 2047 for the rest.
-        title = alert.subject
-        headers["Title"] = title if title.isascii() else Header(title, "utf-8").encode()
-        headers["Priority"] = {"info": "default", "warning": "high", "error": "urgent"}[
-            alert.severity.label
-        ]
-        headers["Tags"] = {"info": "white_check_mark", "warning": "warning", "error": "x"}[
-            alert.severity.label
-        ]
-    elif channel.format == "text":
-        data = json.dumps({"text": f"{alert.subject}\n{body(alert)}"}).encode()
-        headers["Content-Type"] = "application/json"
-    else:
-        data = json.dumps(alert.to_json()).encode()
-        headers["Content-Type"] = "application/json"
-    # The scheme is checked to be http(s) when the config is read, not file: or ftp:.
-    request = urllib.request.Request(  # noqa: S310 -- see above
-        channel.url, data=data, headers=headers, method="POST"
-    )
-    where = f"webhook {redact(channel.url)}"
-    try:
-        with urllib.request.urlopen(request, timeout=WEBHOOK_TIMEOUT):  # noqa: S310 -- see above
-            pass
-    except urllib.error.HTTPError as e:
-        # An HTTPError is also the response, and holds its connection open;
-        # left to the garbage collector, that is a ResourceWarning (3.14 shows it).
-        e.close()
-        raise DeliveryError(f"{where}: HTTP {e.code} {e.reason}") from None
-    except urllib.error.URLError as e:
-        raise DeliveryError(f"{where}: {e.reason}") from None
-    except (TimeoutError, OSError) as e:
-        raise DeliveryError(f"{where}: {e}") from None
 
 
 # --------------------------------------------------------------------------
@@ -394,7 +506,7 @@ def deliver(
         changed = True
         stamp = clock.iso(current)
         try:
-            send(channel, alert)
+            channel.send(alert)
         except DeliveryError as e:
             logger.warning(f"could not push alert {alert.id[:12]}: {e}")
             failures[name] = DeliveryFailure(
@@ -427,6 +539,31 @@ def give_up_if_due(alert: Alert, current: datetime) -> Alert | None:
     return replace(alert, failed_deliveries=failures)
 
 
+def advice(cfg: AlertsConfig) -> list[str]:
+    """What `scut alerts test` says about the config besides whether each channel works."""
+    from . import host
+
+    notes = [
+        f"{f} holds a webhook URL and can be read by others (mode "
+        f"{f.stat().st_mode & 0o777:03o}); chmod 600 it"
+        for f in exposures(cfg)
+    ]
+    if cfg.desktop and host.has_slurm():
+        # Only here, not on every push: someone may forward notifications over
+        # ssh on purpose, and one note when they test the setup is enough.
+        notes.append(
+            "[desktop] is set up on a machine with Slurm; a login node has no desktop "
+            "session unless you forward one over ssh, so [mail] is the channel that works here"
+        )
+    return notes
+
+
+def exposures(cfg: AlertsConfig) -> list[Path]:
+    """Files holding a webhook URL that the group or others may read."""
+    files = sorted({w.url_from for w in cfg.webhooks})
+    return [f for f in files if f.exists() and f.stat().st_mode & 0o077]
+
+
 def try_all(cfg: AlertsConfig) -> dict[str, str]:
     """Push a made-up alert to every channel, whatever its `min_severity`.
 
@@ -448,7 +585,7 @@ def try_all(cfg: AlertsConfig) -> dict[str, str]:
     out = {}
     for name, channel in channels(cfg):
         try:
-            send(channel, alert)
+            channel.send(alert)
         except DeliveryError as e:
             out[name] = str(e)
         else:

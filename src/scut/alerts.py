@@ -708,17 +708,11 @@ def _save_delivery(alert: Alert) -> None:
 def retry_pushes(current: datetime | None = None) -> None:
     """Retry pushes that failed, for unacknowledged alerts younger than
     `notify.GIVE_UP_AFTER`; mark older ones as given up."""
-    from . import host, notify
+    from . import notify
 
     cfg = _config()
     if cfg is None:
         return
-    if cfg.desktop and host.has_slurm():
-        _say_once(
-            "desktop-on-slurm",
-            f"{notify.config_path()} sets up [desktop], but this machine has Slurm: there "
-            f"is no desktop session on a login node; use [mail] here",
-        )
     current = current or clock.now()
     for a in unacknowledged():
         if current - datetime.fromisoformat(a.at) >= notify.GIVE_UP_AFTER:
@@ -729,14 +723,16 @@ def retry_pushes(current: datetime | None = None) -> None:
             _save_delivery(updated)
 
 
-def _say_once(name: str, message: str) -> None:
-    """A warning that is logged once per user, remembered by a file in the state dir."""
+def first_time(name: str) -> bool:
+    """True once per user for `name`, remembered by a file in the state dir.
+
+    For advice worth giving once, not on every command."""
     marker = store_dir().parent / f"said-{name}"
     if marker.exists():
-        return
-    logger.warning(message)
+        return False
     marker.parent.mkdir(parents=True, exist_ok=True)
     marker.touch()
+    return True
 
 
 def _create(alert: Alert) -> bool:

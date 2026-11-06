@@ -295,9 +295,16 @@ scut records what happened while nobody was watching as alerts, in a per-user st
   that they told you to clear. Never `--all` on your own: other campaigns' alerts are in
   the same store.
 - Pushing alerts (desktop, mail, webhooks, a command) is set up in
-  `~/.config/scut/alerts.toml`. It is the user's file: read it to know where alerts go, but
-  do not create or edit it without asking. Webhook URLs in it are secrets; never print
-  them. After the user changes it, `scut alerts test --json` checks every channel.
+  `~/.config/scut/alerts.toml`. **Everything under `~/.config/scut` is the user's, and
+  holds secrets** (webhook URLs, in the file or in the `url_file`s it names). Do not read,
+  print, create or edit anything there, even when asked to debug alerts: ask the user what
+  it sets up, and suggest changes for them to make. After they change it,
+  `scut alerts test --json` checks every channel (`channels`) and says what else to fix
+  (`advice`); it pushes a test alert, so run it only when they ask.
+- If `scut agent-help` ends with **"Tell the user, before anything else"** (`tell_the_user`
+  with `--json`), relay it to the user first. It recommends settings that stop you reading
+  `~/.config/scut`; never add them yourself. A harness other than Claude Code gets no such
+  note: if yours can deny you a directory, recommend that the user deny `~/.config/scut`.
 - `scut alerts show ID --json` gives one alert in full, with `means`, what its kind means.
   `scut alerts kinds --json` gives the table below.
 - **Mute a campaign nobody needs to hear about**: a smoke test, or a throwaway run you

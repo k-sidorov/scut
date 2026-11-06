@@ -19,7 +19,7 @@ from pathlib import Path
 
 import pytest
 
-from scut import __version__, agent_help, cli, clock, host, systemd
+from scut import __version__, agent_help, cli, clock, host, notify, systemd
 from scut.config import Refusal, ScutError
 from scut.submit import common, local, outcome
 
@@ -529,6 +529,63 @@ def test_skill_staleness_follows_the_manual_not_the_version(tmp_path, monkeypatc
     p.write_text(fresh.replace(f" {agent_help._text_hash()};", ";"))
     agent_help.warn_if_skill_stale()
     assert len(warnings) == 2
+
+
+def test_agent_help_under_claude_code_asks_once_to_recommend_a_deny_rule(monkeypatch, capsys):
+    monkeypatch.setenv("CLAUDECODE", "1")
+    assert cli.main(["agent-help", "--json"]) == 0
+    advice = json.loads(capsys.readouterr().out)["tell_the_user"]
+    assert f'"Read(/{notify.config_path().parent}/**)"' in advice  # an absolute rule: //
+    assert "Do not add the rules yourself" in advice
+    # Said once per user, not on every session.
+    assert cli.main(["agent-help", "--json"]) == 0
+    assert "tell_the_user" not in json.loads(capsys.readouterr().out)
+
+
+def test_agent_help_outside_claude_code_recommends_nothing(capsys):
+    assert cli.main(["agent-help", "--json"]) == 0
+    assert "tell_the_user" not in json.loads(capsys.readouterr().out)
+
+
+@pytest.mark.parametrize(
+    ("rule", "covers"),
+    [
+        ("Read(~/.config/scut/**)", True),
+        ("Read(~/.config/**)", True),
+        ("Read(~/**)", True),
+        ("Read(//**)", True),
+        ("Edit(~/.config/scut/**)", False),  # stops writes, not reads
+        ("Read(~/.config/scut/alerts.toml)", False),  # not the url_files beside it
+        ("Read(/.config/scut/**)", False),  # relative to ~/.claude, not to ~
+        ("Read(~/.config/scutter/**)", False),
+    ],
+)
+def test_a_deny_rule_is_recognised_only_if_it_covers_the_config_dir(
+    tmp_path, monkeypatch, rule, covers
+):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / ".config"))
+    settings = tmp_path / "settings.json"
+    settings.write_text(json.dumps({"permissions": {"deny": ["Bash(rm:*)", rule]}}))
+    assert agent_help._denies_reading(settings, tmp_path / ".config" / "scut") is covers
+
+
+def test_a_missing_or_odd_settings_file_is_no_deny_rule(tmp_path):
+    settings = tmp_path / "settings.json"
+    assert not agent_help._denies_reading(settings, tmp_path)
+    for text in ("not json", "[]", '{"permissions": []}', '{"permissions": {"deny": "x"}}'):
+        settings.write_text(text)
+        assert not agent_help._denies_reading(settings, tmp_path)
+
+
+def test_agent_help_says_nothing_when_the_rule_is_there(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("CLAUDECODE", "1")
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+    config_dir = notify.config_path().parent
+    rule = f"Read(/{config_dir}/**)"  # // and an absolute path
+    (tmp_path / "settings.json").write_text(json.dumps({"permissions": {"deny": [rule]}}))
+    assert cli.main(["agent-help"]) == 0
+    assert "## Tell the user" not in capsys.readouterr().out
 
 
 def build_one(root: Path, command: list[str]) -> Path:

@@ -636,13 +636,15 @@ you share with coauthors, and each machine (your laptop, the cluster) has its ow
 
 [mail]                             # through the `mail` command; on DelftBlue, /bin/mail
 to = "you@tudelft.nl"
+format = "text"                    # or "html" (sent through sendmail)
+emoji = false                      # true starts the subject with ✅, ⚠️ or ❌
 
 [[webhook]]                        # ntfy: install the app, subscribe to a topic nobody
 url = "https://ntfy.sh/scut-7f3a9c2e41"   # can guess; the topic name is the password
 format = "ntfy"
 
-[[webhook]]                        # a Slack or Mattermost incoming webhook
-url = "https://hooks.slack.com/services/..."
+[[webhook]]                        # a Slack or Mattermost incoming webhook, its URL
+url_file = "secrets/slack"         # in a file of its own, next to this one (see below)
 format = "text"                    # "json" posts the alert record as it is
 
 [[command]]                        # anything else (Matrix, Telegram, a sound...): the
@@ -650,8 +652,10 @@ argv = ["/home/you/bin/scut-alert"]  # alert as JSON on stdin; never run through
 min_severity = "error"
 ```
 
-- **Success is opt-in.** Every channel takes `min_severity`, `warning` by default; set
-  `"info"` to also hear about campaigns that finished cleanly.
+- **Success is opt-in.** Every channel above takes `min_severity`, `warning` by default;
+  set `"info"` to also hear about campaigns that finished cleanly. `[slurm]` (see
+  [On Slurm](#on-slurm)) is the exception: its `mail = "failures"` or `"all"` plays that
+  part, since Slurm, not scut, decides when it mails.
 - `scut alerts test` pushes a test alert to every channel and says which ones work. Run
   it once after editing the file, not when you are waiting for a real alert.
 - **The process that notices an event pushes it at once.** A push that fails is retried by
@@ -661,6 +665,39 @@ min_severity = "error"
 - Without the file, nothing is pushed and the banner is all there is.
 - On a cluster, compute nodes usually have no network, so webhooks only go out from the
   login node, when a scut command runs there. `[mail]` works from the nodes too.
+  `[desktop]` only works on a cluster if you forward notifications over ssh; `scut alerts
+  test` mentions it, and otherwise scut leaves it to you.
+
+#### Keeping the secrets secret
+
+A webhook URL is a password: whoever has it can post to your channel (or, for ntfy, read
+it). So:
+
+- **Keep it in a file of its own** with `url_file` (relative to `alerts.toml`, or `~/...`)
+  and `chmod 600` that file. The rest of `alerts.toml` can then be read, or kept in a
+  dotfiles repository, without the secret. `scut alerts test` warns about a file holding a
+  URL that others can read: home directories on a shared cluster often are readable by
+  your whole group. Environment variables are not offered, on purpose: Slurm copies your
+  shell's environment into every job, a timed run's systemd service never sees it, and
+  every program scut starts would inherit it (see
+  [systemd's notes on credentials](https://systemd.io/CREDENTIALS/) and
+  [OWASP's Secrets Management Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Secrets_Management_Cheat_Sheet.html)).
+- **Keep AI agents out of `~/.config/scut`.** `scut agent-help` tells agents not to touch
+  it, which works most of the time. For Claude Code, a rule in `~/.claude/settings.json`
+  enforces it:
+
+  ```json
+  { "permissions": { "deny": ["Read(~/.config/scut/**)", "Edit(~/.config/scut/**)"] } }
+  ```
+
+  It stops the agent's file tools and the shell commands Claude Code recognises (`cat`,
+  `sed`, `tee`, redirections), but not scut, which still reads its config when it pushes.
+  Without it, the first `scut agent-help` an agent runs asks the agent to recommend it to
+  you. It is not watertight: a script the agent writes (`python3 -c 'open(...)'`) is not
+  stopped. Claude Code's sandbox (`sandbox.filesystem.denyRead`) would stop that too, but
+  also scut when the agent runs it, so alerts from those runs would not be pushed. See
+  [Claude Code's permissions](https://code.claude.com/docs/en/permissions) and
+  [sandboxing](https://code.claude.com/docs/en/sandboxing).
 
 ### Muting a campaign
 
@@ -713,6 +750,8 @@ mail = "failures"        # an array mails if any of its tasks failed; "all": als
   `mail = "failures"` is the pairing to use: scut's mails for what finished, Slurm's for
   what was killed.
 - Without `[slurm]`, Slurm sends no mail.
+- Slurm writes these mails itself, so `[slurm]` takes no `min_severity`, and `[mail]`'s
+  `format` and `emoji` do not apply to them.
 - There is no `mail_user`: DelftBlue refuses `--mail-user` and always mails your TU Delft
   address.
 

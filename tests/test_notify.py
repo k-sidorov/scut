@@ -7,6 +7,8 @@ faked through ``subprocess.run``.
 
 from __future__ import annotations
 
+import email
+import email.policy
 import json
 import subprocess
 import sys
@@ -120,6 +122,53 @@ def test_a_bad_config_names_the_file_and_the_key(text, complaint):
         notify.load()
     assert str(path) in str(e.value)
     assert complaint in str(e.value)
+
+
+def test_a_webhook_url_can_be_kept_in_a_file_beside_the_config():
+    path = write_config('[[webhook]]\nurl_file = "secrets/hook"\n')
+    secret = path.parent / "secrets" / "hook"
+    secret.parent.mkdir()
+    secret.write_text("https://hooks.example.org/T0/B0/xyz\n")
+    secret.chmod(0o600)
+    path.chmod(0o644)  # no secret in it, so readable is fine
+    cfg = notify.load()
+    assert cfg is not None
+    assert cfg.webhooks[0].url == "https://hooks.example.org/T0/B0/xyz"
+    assert notify.exposures(cfg) == []
+
+
+def test_a_file_holding_a_url_that_others_can_read_is_named(tmp_path):
+    path = write_config(
+        f'[[webhook]]\nurl_file = "{tmp_path / "hook"}"\n[[webhook]]\nurl = "https://x/y"\n'
+    )
+    (tmp_path / "hook").write_text("https://x/z")
+    (tmp_path / "hook").chmod(0o640)
+    path.chmod(0o600)
+    cfg = notify.load()
+    assert cfg is not None
+    assert notify.exposures(cfg) == [tmp_path / "hook"]
+    path.chmod(0o604)
+    assert notify.exposures(cfg) == sorted([tmp_path / "hook", path])
+    assert "chmod 600" in notify.advice(cfg)[0]
+
+
+@pytest.mark.parametrize(
+    ("text", "complaint"),
+    [
+        (
+            '[[webhook]]\nurl = "https://x/y"\nurl_file = "f"\n',
+            "needs url or url_file, one of them",
+        ),
+        ('[[webhook]]\nformat = "json"\n', "needs url or url_file, one of them"),
+        ('[[webhook]]\nurl_file = "missing"\n', "cannot read url_file"),
+        ('[mail]\nto = "a"\nformat = "rtf"\n', "format 'rtf' is not one of text, html"),
+        ('[mail]\nto = "a"\nemoji = "yes"\n', "emoji must be true or false"),
+    ],
+)
+def test_bad_secrets_and_mail_options_are_refused(text, complaint):
+    write_config(text)
+    with pytest.raises(ScutError, match=complaint):
+        notify.load()
 
 
 def test_a_bad_config_is_a_warning_and_the_alert_is_still_recorded(monkeypatch):
@@ -313,14 +362,80 @@ def test_desktop_without_a_session_bus_is_a_failed_delivery(monkeypatch, fake_ru
     assert fake_run == []
 
 
-def test_desktop_on_a_slurm_host_is_warned_about_once(monkeypatch):
+def test_desktop_on_a_slurm_host_is_pushed_to_as_configured(monkeypatch, fake_run):
+    """Someone may forward notifications over ssh on purpose: no nagging when pushing."""
     monkeypatch.setattr(host, "has_slurm", lambda: True)
+    monkeypatch.setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/forwarded")
     write_config("[desktop]\n")
     warnings: list[str] = []
     monkeypatch.setattr("scut.alerts.logger.warning", warnings.append)
+    alerts.emit("schedule.lost", key="k")
     alerts.retry_pushes()
-    alerts.retry_pushes()
-    assert len([w for w in warnings if "no desktop session" in w]) == 1
+    assert len(fake_run) == 1
+    assert warnings == []
+
+
+def test_alerts_test_mentions_desktop_on_a_slurm_host(monkeypatch, fake_run, capsys):
+    monkeypatch.setattr(host, "has_slurm", lambda: True)
+    monkeypatch.setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/forwarded")
+    write_config("[desktop]\n")
+    assert cli.main(["alerts", "test", "--json"]) == 0
+    [note] = json.loads(capsys.readouterr().out)["advice"]
+    assert "forward one over ssh" in note
+
+
+def test_mail_with_emoji_starts_the_subject_with_the_severity(monkeypatch, fake_run):
+    monkeypatch.setattr("scut.notify.shutil.which", lambda _: "/bin/mail")
+    write_config('[mail]\nto = "me@example.org"\nemoji = true\n')
+    alerts.emit("schedule.lost", key="k")
+    [(argv, _)] = fake_run
+    assert argv[2] == f"\N{CROSS MARK} {LOST}"
+
+
+def test_mail_as_html_goes_through_sendmail_with_a_plain_alternative(monkeypatch, fake_run):
+    monkeypatch.setattr(
+        "scut.notify.shutil.which",
+        lambda name: "/usr/sbin/sendmail" if name == "sendmail" else None,
+    )
+    write_config('[mail]\nto = "me@example.org"\nformat = "html"\n')
+    a = alerts.emit("schedule.lost", key="k")
+    assert a is not None
+    assert "mail" in a.delivered
+    [(argv, stdin)] = fake_run
+    assert argv == ["/usr/sbin/sendmail", "-t", "-i"]
+    msg = email.message_from_string(stdin, policy=email.policy.default)
+    assert msg["To"] == "me@example.org"
+    assert msg["Subject"] == LOST
+    assert msg.get_content_type() == "multipart/alternative"
+    plain, html = (part.get_content() for part in msg.iter_parts())
+    assert f"scut alerts ack {a.id[:12]}" in plain
+    assert f"<code>scut alerts ack {a.id[:12]}</code>" in html
+
+
+def test_mail_as_html_without_sendmail_says_to_use_text(monkeypatch, fake_run):
+    monkeypatch.setattr("scut.notify.shutil.which", lambda _: None)
+    monkeypatch.setattr("scut.notify.SENDMAIL_PLACES", ())
+    write_config('[mail]\nto = "me@example.org"\nformat = "html"\n')
+    a = alerts.emit("schedule.lost", key="k")
+    assert a is not None
+    assert 'use format = "text"' in a.failed_deliveries["mail"].error
+    assert fake_run == []
+
+
+def test_html_mail_escapes_what_it_shows():
+    a = alerts.Alert(
+        id="0" * 64,
+        key="k",
+        kind="test",
+        severity=alerts.Severity.INFO,
+        at="2026-11-06T00:00:00+00:00",
+        host="h",
+        detail=alerts.UnknownDetail({"note": "<script>"}),
+        unknown={"subject": "a & b"},
+    )
+    html = notify.html_body(a)
+    assert "&lt;script&gt;" in html
+    assert "a &amp; b" in html
 
 
 # --------------------------------------------------------------------------
