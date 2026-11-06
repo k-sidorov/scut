@@ -110,6 +110,25 @@ Each `${name}` is resolved **`-D` → remembered → prompt → error**:
   mismatched dependency, an extension that would change a task), but not when it fails with
   an error, so a typo that globbed 0 files is not kept. After a refusal, fix its cause and
   run `scut build --reprompt`: confirm the paths, correct the value that was wrong.
+- With the `tui` extra installed, the prompt is a **form** instead: every variable on one
+  screen, in file order, under your shell prompt. `-D` values are shown locked, remembered
+  ones filled in (a path that has gone is flagged), missing ones empty. Tab completes paths;
+  under each variable is the first line that uses it; ^T (or a click) shows every one,
+  ^O does so for all variables at once.
+  A form taller than the terminal scrolls its variables, keeping the counts below in view.
+  Below the variables, as you type: each `[input.*]` glob with the files it matches (or
+  the variable it waits for), the arms, and the tasks they make. The task count appears
+  as soon as the globs are filled, marked "if it builds" until every value is in, since
+  a value such as a solver's path decides whether the build works, not its size.
+  Each `[dependency.*]` is checked as soon as its values are in, by the rules the build
+  applies: a work tree's branch and commit, whether it is at its `expect`, and whether it
+  is dirty (a refusal to come, or a warning with `--allow-dirty`); whether a `file` is
+  there and executable, and a `command` on `PATH`. So is each program's first token,
+  which every task starts. Nothing is hashed or run until you build.
+  Esc aborts and remembers nothing. After the build it prints the equivalent
+  `scut build ... -D...` command, which builds the same without asking. `-i` shows the form
+  even when nothing is missing, to review the remembered values; `SCUT_NO_TUI=1` keeps the
+  line prompts.
 
 ### Dependencies the command doesn't name
 
