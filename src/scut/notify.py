@@ -70,6 +70,17 @@ class DesktopChannel:
 
     min_severity: Severity
 
+    def send(self, alert: Alert) -> None:
+        # A user service started by an --at timer inherits the user manager's
+        # environment, which has the bus address in a desktop session.
+        if not os.environ.get("DBUS_SESSION_BUS_ADDRESS"):
+            raise DeliveryError("desktop: no session bus here (DBUS_SESSION_BUS_ADDRESS unset)")
+        urgency = {"info": "low", "warning": "normal", "error": "critical"}[alert.severity.label]
+        _run(
+            ["notify-send", "--app-name=scut", f"--urgency={urgency}", alert.subject, body(alert)],
+            "desktop",
+        )
+
 
 @dataclass(frozen=True, slots=True)
 class MailChannel:
@@ -77,6 +88,12 @@ class MailChannel:
 
     to: str
     min_severity: Severity
+
+    def send(self, alert: Alert) -> None:
+        mailer = shutil.which("mail")
+        if mailer is None:
+            raise DeliveryError("mail: no `mail` command on this machine")
+        _run([mailer, "-s", alert.subject, self.to], "mail", body(alert) + "\n")
 
 
 @dataclass(frozen=True, slots=True)
@@ -87,6 +104,43 @@ class WebhookChannel:
     format: WebhookFormat
     min_severity: Severity
 
+    def send(self, alert: Alert) -> None:
+        headers = {"User-Agent": "scut"}
+        if self.format == "ntfy":
+            data = body(alert).encode()
+            # Header values are latin-1 on the wire; ntfy decodes RFC 2047 for the rest.
+            title = alert.subject
+            headers["Title"] = title if title.isascii() else Header(title, "utf-8").encode()
+            headers["Priority"] = {"info": "default", "warning": "high", "error": "urgent"}[
+                alert.severity.label
+            ]
+            headers["Tags"] = {"info": "white_check_mark", "warning": "warning", "error": "x"}[
+                alert.severity.label
+            ]
+        elif self.format == "text":
+            data = json.dumps({"text": f"{alert.subject}\n{body(alert)}"}).encode()
+            headers["Content-Type"] = "application/json"
+        else:
+            data = json.dumps(alert.to_json()).encode()
+            headers["Content-Type"] = "application/json"
+        # The scheme is checked to be http(s) when the config is read, not file: or ftp:.
+        request = urllib.request.Request(  # noqa: S310 -- see above
+            self.url, data=data, headers=headers, method="POST"
+        )
+        where = f"webhook {redact(self.url)}"
+        try:
+            with urllib.request.urlopen(request, timeout=WEBHOOK_TIMEOUT):  # noqa: S310 -- see above
+                pass
+        except urllib.error.HTTPError as e:
+            # An HTTPError is also the response, and holds its connection open;
+            # left to the garbage collector, that is a ResourceWarning (3.14 shows it).
+            e.close()
+            raise DeliveryError(f"{where}: HTTP {e.code} {e.reason}") from None
+        except urllib.error.URLError as e:
+            raise DeliveryError(f"{where}: {e.reason}") from None
+        except (TimeoutError, OSError) as e:
+            raise DeliveryError(f"{where}: {e}") from None
+
 
 @dataclass(frozen=True, slots=True)
 class CommandChannel:
@@ -94,6 +148,9 @@ class CommandChannel:
 
     argv: list[str]
     min_severity: Severity
+
+    def send(self, alert: Alert) -> None:
+        _run(self.argv, f"command {self.argv[0]}", json.dumps(alert.to_json()))
 
 
 @dataclass(frozen=True, slots=True)
@@ -249,19 +306,8 @@ def redact(url: str) -> str:
 
 
 # --------------------------------------------------------------------------
-# the channels; each raises DeliveryError on failure
+# running a channel's program; each channel's `send` raises DeliveryError on failure
 # --------------------------------------------------------------------------
-
-
-def send(channel: Channel, alert: Alert) -> None:
-    if isinstance(channel, DesktopChannel):
-        _desktop(alert)
-    elif isinstance(channel, MailChannel):
-        _mail(channel, alert)
-    elif isinstance(channel, WebhookChannel):
-        _webhook(channel, alert)
-    else:
-        _command(channel, alert)
 
 
 def _run(argv: list[str], what: str, stdin: str = "") -> None:
@@ -276,67 +322,6 @@ def _run(argv: list[str], what: str, stdin: str = "") -> None:
     if r.returncode != 0:
         tail = r.stderr.strip().splitlines()[-1:] or [""]
         raise DeliveryError(f"{what}: exit {r.returncode} {tail[0]}".rstrip())
-
-
-def _desktop(alert: Alert) -> None:
-    # A user service started by an --at timer inherits the user manager's
-    # environment, which has the bus address in a desktop session.
-    if not os.environ.get("DBUS_SESSION_BUS_ADDRESS"):
-        raise DeliveryError("desktop: no session bus here (DBUS_SESSION_BUS_ADDRESS unset)")
-    urgency = {"info": "low", "warning": "normal", "error": "critical"}[alert.severity.label]
-    _run(
-        ["notify-send", "--app-name=scut", f"--urgency={urgency}", alert.subject, body(alert)],
-        "desktop",
-    )
-
-
-def _mail(channel: MailChannel, alert: Alert) -> None:
-    mailer = shutil.which("mail")
-    if mailer is None:
-        raise DeliveryError("mail: no `mail` command on this machine")
-    _run([mailer, "-s", alert.subject, channel.to], "mail", body(alert) + "\n")
-
-
-def _command(channel: CommandChannel, alert: Alert) -> None:
-    _run(channel.argv, f"command {channel.argv[0]}", json.dumps(alert.to_json()))
-
-
-def _webhook(channel: WebhookChannel, alert: Alert) -> None:
-    headers = {"User-Agent": "scut"}
-    if channel.format == "ntfy":
-        data = body(alert).encode()
-        # Header values are latin-1 on the wire; ntfy decodes RFC 2047 for the rest.
-        title = alert.subject
-        headers["Title"] = title if title.isascii() else Header(title, "utf-8").encode()
-        headers["Priority"] = {"info": "default", "warning": "high", "error": "urgent"}[
-            alert.severity.label
-        ]
-        headers["Tags"] = {"info": "white_check_mark", "warning": "warning", "error": "x"}[
-            alert.severity.label
-        ]
-    elif channel.format == "text":
-        data = json.dumps({"text": f"{alert.subject}\n{body(alert)}"}).encode()
-        headers["Content-Type"] = "application/json"
-    else:
-        data = json.dumps(alert.to_json()).encode()
-        headers["Content-Type"] = "application/json"
-    # The scheme is checked to be http(s) when the config is read, not file: or ftp:.
-    request = urllib.request.Request(  # noqa: S310 -- see above
-        channel.url, data=data, headers=headers, method="POST"
-    )
-    where = f"webhook {redact(channel.url)}"
-    try:
-        with urllib.request.urlopen(request, timeout=WEBHOOK_TIMEOUT):  # noqa: S310 -- see above
-            pass
-    except urllib.error.HTTPError as e:
-        # An HTTPError is also the response, and holds its connection open;
-        # left to the garbage collector, that is a ResourceWarning (3.14 shows it).
-        e.close()
-        raise DeliveryError(f"{where}: HTTP {e.code} {e.reason}") from None
-    except urllib.error.URLError as e:
-        raise DeliveryError(f"{where}: {e.reason}") from None
-    except (TimeoutError, OSError) as e:
-        raise DeliveryError(f"{where}: {e}") from None
 
 
 # --------------------------------------------------------------------------
@@ -372,7 +357,7 @@ def deliver(
         changed = True
         stamp = clock.iso(current)
         try:
-            send(channel, alert)
+            channel.send(alert)
         except DeliveryError as e:
             logger.warning(f"could not push alert {alert.id[:12]}: {e}")
             failures[name] = DeliveryFailure(
@@ -426,7 +411,7 @@ def try_all(cfg: AlertsConfig) -> dict[str, str]:
     out = {}
     for name, channel in channels(cfg):
         try:
-            send(channel, alert)
+            channel.send(alert)
         except DeliveryError as e:
             out[name] = str(e)
         else:
