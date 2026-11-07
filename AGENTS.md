@@ -129,7 +129,7 @@ constraint is genuinely in the way, stop and ask.
 |---|---|---|
 | **Tasks are instance-major**, and Slurm chunks are whole per-input blocks | arms of a comparison must share an array and a node pool, or hardware confounds the result | `test_invariants.py` (ordering, chunking) |
 | **Run names are unique by construction** (glob-relative path); a collision is refused | naming by stem once overwrote results silently | `test_invariants.py` (names, collision) |
-| **A rerun never overwrites**: new numbered dir, `latest` repointed | the filesystem listing is the state | `test_invariants.py` (reruns) |
+| **The filesystem is the database, one file per fact**; a rerun never overwrites: new numbered dir, `latest` repointed | NFS makes create/link/rename atomic and nothing else; one corrupt file must not take the campaign with it | `test_invariants.py` (reruns) |
 | **A killed run keeps its data**: events flushed per line, signals forwarded, wrapper never outlives its program | the runs you most need are the ones killed at the wall clock | `test_invariants.py` (killed run, short run) |
 | **`wrap.py` and `parsers/` are stdlib-only and run on Python 3.9** | they run under the compute node's `python3`, without scut installed | `test_toolchain.py`, ruff `per-file-target-version`, `test_wrap_floor.py` |
 | **Nothing runs through a shell**: argv lists only | quoting bugs and injection; configs are token lists for this reason | ruff `S602`/`S604`/`S605`, no ignores |

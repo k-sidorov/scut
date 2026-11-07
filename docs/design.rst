@@ -12,8 +12,24 @@ Why it exists, and why not something else
 
 It grew out of a pile of scripts written after `gourd
 <https://github.com/ConSol-Lab/gourd>`__ (ConSol-Lab), which did this job well,
-stopped being maintained (its last commit is from June 2025). scut is the same
-shape, quite a bit smaller, and this time the parts that matter have tests.
+stopped being maintained (its last commit is from June 2025). What scut kept
+from gourd is the central idea: the runs are declared in a TOML file, and the
+tool expands and tracks them. It goes well beyond that:
+
+- **Variables.** Everything that differs between machines is a
+  ``${variable}`` supplied at build time, so one committed config builds on
+  any cluster, and the campaign records each value and where it came from
+  (:doc:`variables`).
+- **Factors.** Named factors whose levels multiply into the task set, so a
+  comparison is declared once rather than spelled out per program.
+- **Dependencies.** The code and binaries a campaign runs are fingerprinted
+  at build and checked before anything runs, and again by every run; a
+  change halts the campaign instead of mixing two versions in one result.
+- **The cluster's own rules.** Quota read from Slurm's limit hierarchy,
+  arrays cut to whole per-input blocks, the hardware each run landed on
+  (:doc:`slurm`).
+
+And the parts that matter have tests.
 
 Three maintained tools come close enough that the question comes up, and each
 is the better choice somewhere:
@@ -30,7 +46,7 @@ is the better choice somewhere:
        collection and checking, reports
      - MiniZinc only; no quota-aware splitting of a large campaign
    * - `Row <https://row.readthedocs.io/>`__
-     - the workflow model: products, idempotent completion, extending sweeps
+     - keeping the arms of a comparison on one node, by construction
      - no job arrays, so few submissions *or* high concurrency, never both
    * - `copperbench <https://github.com/tlyphed/copperbench>`__
      - measurement: runtimes that do not depend on what else the node is doing
@@ -124,27 +140,48 @@ us owning the impedance mismatch — and this project's two worst data losses (r
 directories named by stem silently overwriting each other; a confounded submission order
 voiding an entire ablation) were both joins between two representations that disagreed.
 
-**What Row is better at, and we should steal:**
+**Where Row is stronger: blocking is declarative.** ``sort_by`` +
+``split_by_sort_key`` puts all of an instance's arms into one group, so one
+job, on one node. The arms of a comparison then share their hardware exactly,
+by construction, which is the property :ref:`invariant 1 <invariants>` is
+about. scut only approximates it: an instance's arms are adjacent elements of
+one array, so they usually land on the same node (about 81 % did in the
+campaign that measured it), and ``scut nodes`` reports the rest.
 
-- *Completion is idempotent.* A directory is done when its products exist; everything else
-  is eligible again next submit, so transient failures self-heal. ``scut`` sets a task to
-  ``submitted``, and only a finished run's ``outcome.json`` (the sentinel, now stolen) moves it
-  on. **A run whose wrapper was itself SIGKILLed, or lost to a node failure, still stays
-  submitted forever and is never retried.**
-- *Sweeps extend incrementally.* Add inputs, and only the new points run. Stolen in part:
-  ``scut build --extend`` appends new inputs to a campaign, but refuses new arms of existing
-  inputs by default (invariant 1).
-- *The parameter point is the record, not the path.* ``scut`` is halfway there: ``tasks.json``
-  carries each task's ``factors`` explicitly. A per-run statepoint beside ``argv.json`` would
-  finish the job and make provenance independent of directory naming.
-- *Blocking is declarative.* ``sort_by`` + ``split_by_sort_key`` puts an instance's arms in one
-  job on one node by construction. ``scut`` approximates it by ordering (~81 % co-located)
-  and measures the rest with ``scut nodes`` — adequate, and it costs nothing new.
+scut cannot take Row's answer, because packing the arms into one job runs
+them one after another in the same allocation, and then the order of the arms
+becomes part of the measurement:
 
-**What would reopen this:** runs long enough that per-job overhead is negligible with only
-tens of concurrent jobs; an array-emitting backend in Row (a fork or a substantial upstream
-PR, not a config change); or a cluster quota model where array elements stop being the
-efficient unit.
+- **Warm state favours the later arms.** The first arm reads the instance,
+  the program binary and its libraries from the shared filesystem; the arms
+  after it find them in the node's page cache. On ``/scratch``, whose latency
+  depends on everyone else's load, that difference can exceed the effect
+  being measured, and it always points the same way.
+- **The arms share one wall-clock budget.** An arm that runs to its time
+  limit leaves less for the ones after it, and when Slurm kills the job at
+  its limit, every arm not yet finished is lost with it, not just the one that
+  overran (:ref:`invariant 4 <invariants>` keeps a killed run's data, not the
+  data of runs that never started).
+- **A long job backfills worse.** Five arms of five minutes are one
+  25-minute job instead of five five-minute array elements, and the short
+  shape is what a contended cluster schedules soonest.
+
+Running the arms side by side in one job instead would avoid the order, but
+they would then compete for the node's memory bandwidth and caches, and an
+allocation of several CPUs queues longer than single-CPU array elements.
+scut keeps one run per array element, and measures how well co-location
+worked instead of forcing it.
+
+**Completion** works differently, too. Row derives it from products: a
+directory is done when its declared products exist, and everything else is
+eligible again on the next submit. scut records it: every run's wrapper writes
+an ``outcome.json`` that settles the task (``done`` or ``failed``, with
+``produced`` checked against the declared products), and a run stopped because
+a dependency changed is halted and goes back to ``pending``. One case is not
+settled yet: a run whose wrapper was itself SIGKILLed, or lost to a node
+failure, writes nothing and stays ``submitted``. Its design is `#16
+<https://github.com/k-sidorov/scut/issues/16>`__: a recorded ``lost`` status
+from Slurm's accounting, and ``scut requeue``.
 
 Why not copperbench?
 --------------------
@@ -200,14 +237,37 @@ They do not exclude each other. On an isolated cluster, ``scut``'s ordering stil
 isolation cannot: differences between nodes, and drift over the days a campaign spends in
 the queue.
 
-**What copperbench does better, and we could steal without admin rights:**
+**What copperbench measures more cleanly**, apart from isolation:
 
-- recording per run what the node actually was;
-- limits enforced on the whole process tree, not just the Slurm walltime;
-- inputs staged to node-local memory before the clock starts.
+- **Limits on the program, not the job.** ``runsolver`` limits the CPU time
+  and memory of the whole process tree a run starts: the solver, and any
+  helper it forks. So every run gets the same CPU budget however busy the
+  node is, and the same run always stops at the same point. scut's limit is
+  Slurm's ``time_limit_minutes``, which is wall-clock time for the whole array
+  element. On a busy node a run gets less CPU in the same wall-clock time, and
+  a run that overruns is killed by Slurm (with SIGTERM and a grace period,
+  which invariant 4 relies on). Whether a time-out is a property of the solver
+  or of the neighbours then depends on the node. A CPU-time limit that is the
+  same on every node is up to the program (most solvers take one), and
+  ``scut nodes`` shows on which nodes the time-outs happened. Enforcing one
+  in the wrapper would need it to watch the process tree, which it does not
+  do today.
+- **Inputs staged before the clock starts.** copperbench copies each run's
+  input files to ``/dev/shm``, memory on the node, and only then starts the
+  timed run, so the run never reads its input from the shared filesystem
+  while being timed. scut runs the program on its inputs where they are,
+  usually on ``/scratch``, whose latency depends on everyone else's I/O, and
+  the program's time includes that read. For a small instance this is noise;
+  for a large one it can be a real part of the time, and it differs between
+  nodes and hours. Staging would need nothing from the admins, but scut would
+  have to know which arguments are input files to copy.
 
-Staging *outputs* there too, as it does, would cost invariant 4: a run killed before its
-cleanup loses everything it wrote.
+Staging *outputs* there too, as copperbench does, would cost invariant 4: a
+run killed before its cleanup loses everything it wrote.
+
+Recording the node per run is not on this list: scut has it too. ``scut
+nodes`` reads from ``sacct`` which node each run was on, and from ``sinfo``
+that node's CPU features.
 
 **What would make it the better choice:** being more than a user of your cluster, such as a
 group-owned cluster, or admins willing to install the prolog and the resource layout.
@@ -231,9 +291,23 @@ pinned by a test in ``tests/test_invariants.py``:
    fixed prefix of its glob*, so ``testset_a/PSP7.dzn`` and ``testset_b/PSP7.dzn`` stay
    distinct. Naming by stem collapsed them, and the second silently overwrote the first's
    output. A name collision is now a hard refusal at build time, naming both files.
-3. **A rerun never overwrites a previous one.** Each ``build`` allocates the next integer
-   directory and repoints ``latest``. The filesystem listing is the state; there is no counter
-   to drift.
+3. **The filesystem is the database, one file per fact.** Each ``build`` allocates the
+   next integer directory and repoints ``latest``, so a rerun never overwrites a previous
+   one, and the listing is the state: there is no counter to drift. The same rule holds throughout. Each run settles itself in its own
+   ``outcome.json``, an alert is one file published by a hard link that cannot replace an
+   existing one, a finished task takes a numbered ticket by an exclusive create, a halt is
+   one ``HALTED.json``, and ``tasks.json`` is only ever replaced whole, by rename, by the one
+   command holding its lock; the runs never write it.
+
+   The reason is where scut runs. On a university cluster, the files the login and compute
+   nodes share live on NFS, where creating, hard-linking and renaming a file are atomic, and
+   appends from several hosts and file locks are not to be trusted. An embedded database
+   such as SQLite relies on exactly those locks (its documentation warns against network
+   filesystems, and its WAL mode needs every process on one host), and it keeps everything
+   in one file. An NFS hiccup that corrupts a file is then lethal to the whole campaign.
+   With one file per fact, it costs one run's record, and the rest of the campaign
+   survives it. The test pins the most visible case: a rerun never overwrites a previous
+   one.
 4. **A killed run keeps its data.** The event file is line-buffered and flushed per event,
    and the wrapper forwards ``SIGTERM``/``SIGXCPU`` to your program rather than dying and
    leaving it orphaned — because the runs you most want to inspect are the ones that hit the

@@ -364,7 +364,8 @@ things wrong, each of which once cost a real result and each pinned by a test in
 
 1. **An instance's arms stay together**: same array, same submission, mostly the same node.
 2. **Two runs can never share a directory.**
-3. **A rerun never overwrites a previous one.**
+3. **The filesystem is the database, one file per fact**: a rerun never overwrites a previous one,
+   and an NFS hiccup costs one run's record, not the campaign.
 4. **A killed run keeps its data.**
 
 ## Running locally, later
