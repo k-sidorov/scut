@@ -97,11 +97,13 @@ class Expected:
 def now_us() -> int:
     """The time, as integer microseconds since the Unix epoch: how scut writes every time.
 
-    An integer, because a JSON reader may parse a float into less precision
-    than was written.  Microseconds, because that is as far as the clock can be
-    trusted: ``time.time_ns()`` has nanosecond *resolution*, but reading the
-    clock and getting the value back into Python takes tens of nanoseconds
-    itself, so the last three digits would be noise posing as precision.
+    An integer, because JSON readers commonly hold numbers as IEEE 754 doubles,
+    which keep an integer exactly only up to 2**53 (RFC 8259, section 6):
+    microseconds since the epoch stay below that until about 2255, nanoseconds
+    passed it in April 1970.  Microseconds, because that is about as fine as
+    the clock is: PEP 564's annex measured ``time.time_ns()`` on Linux
+    advancing in steps of about 84 ns, so the last three digits of a
+    nanosecond count would be noise posing as precision.
     """
     return time.time_ns() // 1000
 

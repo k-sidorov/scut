@@ -26,6 +26,7 @@ docs = [
     "sphinx>=9.0.4",
     "sphinx-argparse>=0.6.1",
     "sphinx-design>=0.7.0",
+    "sphinxcontrib-bibtex>=2.7.0",
 ]
 # Exact versions live in uv.lock; the floors above are only for humans.
 

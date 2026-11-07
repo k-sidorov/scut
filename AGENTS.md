@@ -149,7 +149,9 @@ Also keep in mind, though nothing checks them:
   (pydantic, attrs, ...): dataclasses and `TypedDict` are the house style.
 - **Docs move with behaviour.** A change visible to users updates the `docs/` page it
   belongs to (the config is `config.rst`, `dependencies.rst` and `parsers.rst`; the
-  README is only a landing page), and a new feature gets a page or a section; a change
+  README is only a landing page), and a new feature gets a page or a section. A claim
+  that rests on someone else's measurement or documentation cites it: an entry in
+  `docs/references.bib` and `:cite:p:` where it is made. A change
   visible to agents operating scut updates `agent_help.md` (which also changes its hash,
   so installed skills report themselves stale; that is intended).
 

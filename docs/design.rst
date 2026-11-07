@@ -90,7 +90,7 @@ For a MiniZinc-only study whose array fits the quota, use mzn-bench.
 Why not Row?
 ------------
 
-`Row <https://row.readthedocs.io/>`__ (glotzerlab) is the obvious question to ask here. It is
+`Row <https://row.readthedocs.io/>`__ :cite:p:`row` is the obvious question to ask here. It is
 a mature, actively maintained Rust CLI for exactly this problem — a workspace of
 directories each carrying a JSON value, *actions* applying commands to *groups* of them,
 a directory *completed* when the action's declared products exist. It is a better workflow
@@ -186,8 +186,7 @@ from Slurm's accounting, and ``scut requeue``.
 Why not copperbench?
 --------------------
 
-`copperbench <https://github.com/tlyphed/copperbench>`__ comes from Fichte, Geibinger, Hecher
-and Schlögel, *Parallel Empirical Evaluations: Resilience despite Concurrency* (AAAI 2024).
+`copperbench <https://github.com/tlyphed/copperbench>`__ comes from :cite:t:`fichte2024parallel`.
 It is the closest tool in purpose: it turns a list of configurations and a list of
 instances into one Slurm job array, and wraps every run so that its runtime can be
 trusted. Its answer to noisy neighbours is the right one wherever it is available:
@@ -300,11 +299,16 @@ pinned by a test in ``tests/test_invariants.py``:
    command holding its lock; the runs never write it.
 
    The reason is where scut runs. On a university cluster, the files the login and compute
-   nodes share live on NFS, where creating, hard-linking and renaming a file are atomic, and
-   appends from several hosts and file locks are not to be trusted. An embedded database
-   such as SQLite relies on exactly those locks (its documentation warns against network
-   filesystems, and its WAL mode needs every process on one host), and it keeps everything
-   in one file. An NFS hiccup that corrupts a file is then lethal to the whole campaign.
+   nodes share live on NFS. There, an exclusive create (on NFSv3 and later), a hard link
+   and a rename that replaces a file are atomic :cite:p:`man-open,man-rename`, but appends
+   from more than one process "may lead to corrupted files" :cite:p:`man-open`, and file
+   locks are emulated over the network, with behaviour that depends on the mount
+   :cite:p:`man-flock`. An embedded database such as SQLite relies on exactly those
+   locks: its documentation warns that buggy locking, "especially [on] network
+   filesystems and NFS in particular", can corrupt a database
+   :cite:p:`sqlite-corrupt,sqlite-whentouse`, and its WAL mode "does not work over a
+   network filesystem" because every process must be on one host :cite:p:`sqlite-wal`.
+   And it keeps everything in one file. An NFS hiccup that corrupts a file is then lethal to the whole campaign.
    With one file per fact, it costs one run's record, and the rest of the campaign
    survives it. The test pins the most visible case: a rerun never overwrites a previous
    one.

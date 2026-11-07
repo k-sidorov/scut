@@ -61,3 +61,4 @@ finishes or fails without checking, set up :doc:`alerts`.
    cli
    agents
    design
+   references

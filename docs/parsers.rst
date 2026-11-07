@@ -18,9 +18,14 @@ absent:
        ctx.emit({"type": "meta", "exit": code})
 
 ``ctx.emit(dict)`` appends one JSON object and **flushes**, stamping it with ``_ts_us``: when it
-was emitted, in integer microseconds since the Unix epoch. Integers, because a JSON reader may
-parse a float into less precision than was written; microseconds, because the clock cannot be
-trusted to the nanosecond, as reading it takes tens of nanoseconds itself. The stock parser's
+was emitted, in integer microseconds since the Unix epoch. Integers, because JSON readers
+commonly hold numbers as IEEE 754 doubles, which keep an integer exactly only up to
+2\ :sup:`53` :cite:p:`rfc8259`: microseconds since the epoch stay below that until about the
+year 2255, while nanoseconds passed it in April 1970; a float of seconds, as
+``time.time()`` returns, has not had nanosecond precision since May 1970 :cite:p:`pep564`. Microseconds, too,
+because that is about as fine as the clock really is: measured from Python on Linux,
+``time.time_ns()`` advances in steps of about 84 ns :cite:p:`pep564`, so three more digits
+would be noise posing as precision. The stock parser's
 ``log_time_us``, when the program logged the line, is the same. ``ctx.start_time_us`` is when the
 run's ``Context`` was made, and names the events file in whole seconds;
 ``ctx.run_dir`` is the run's directory; ``ctx.state`` is yours to put anything in. Parsers are

@@ -30,7 +30,14 @@ copyright = "Konstantin Sidorov"  # noqa: A001 -- the name Sphinx reads
 release = __version__
 version = ".".join(__version__.split(".")[:2])
 
-extensions = ["sphinx_design", "sphinxarg.ext"]
+extensions = ["sphinx_design", "sphinxarg.ext", "sphinxcontrib.bibtex"]
+
+# One bibliography for the whole site, listed on references.rst; pages cite
+# into it with :cite:p: and :cite:t:.  A separate .bib (and page) can hold
+# papers that use scut, once there are some.
+bibtex_bibfiles = ["references.bib"]
+bibtex_default_style = "plain"
+bibtex_reference_style = "author_year"
 
 # docs/specs and docs/evaluations are local working notes, excluded from git.
 exclude_patterns = ["_build", "specs", "evaluations"]

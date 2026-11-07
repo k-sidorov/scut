@@ -91,7 +91,8 @@ quotes the list for the most common rules, and a program that parses
 differently sees different arguments. A ``.bat`` or ``.cmd`` file is run
 through ``cmd.exe`` whether or not you asked for a shell, which is how the
 2024 "BatBadBut" vulnerabilities in several languages' process APIs came
-about.
+about :cite:p:`batbadbut,cert-vu123335`; Rust's, for one, was CVE-2024-24576
+:cite:p:`rust-cve-2024-24576`.
 
 The lock and the files would behave differently
 -----------------------------------------------

@@ -43,7 +43,7 @@ The documentation is a Sphinx site under [`docs/`](docs/index.rst); build it wit
   types](docs/timing.rst); [handing a campaign to someone else](docs/handoff.rst);
   [troubleshooting](docs/troubleshooting.rst).
 - **Reference**: [what ends up on disk](docs/on-disk.rst); [scut and
-  Slurm](docs/slurm.rst); the CLI (generated from `scut --help`); [the design](docs/design.rst).
+  Slurm](docs/slurm.rst); the CLI (generated from `scut --help`); [the design](docs/design.rst); the works the docs cite ([`docs/references.bib`](docs/references.bib)).
 
 AI agents operating scut run `scut agent-help`, the manual versioned with the binary.
 
