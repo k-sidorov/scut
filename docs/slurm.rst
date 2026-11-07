@@ -42,8 +42,10 @@ The mapping
      - ``--time`` (``time_limit_minutes``), ``--cpus-per-task`` (``cpus``),
        ``--mem-per-cpu`` (``mem_per_cpu``), and always ``--ntasks=1``.
    * - ``[slurm]``
-     - ``partition`` → ``--partition``, ``experiment_name`` → ``--job-name``;
-       when set, ``account`` → ``--account``, ``qos`` → ``--qos`` and
+     - ``partition`` → ``--partition``; ``experiment_name`` names each
+       array ``--job-name=<experiment>-v<campaign>:<first>-<last>/<total>``
+       (``lift-v3:1-1000/6000``), which ``squeue``, ``sacct`` and Slurm's mail
+       show; when set, ``account`` → ``--account``, ``qos`` → ``--qos`` and
        ``constraint`` → ``--constraint``. Without ``account``, Slurm charges
        your default account, and scut reads that account's limits.
    * - task status ``submitted``
@@ -52,12 +54,11 @@ The mapping
        submit`` (in ``tasks.json``) or ``scut status`` (on screen), from the
        run's ``outcome.json``, not from Slurm.
    * - ``done`` / ``failed``
-     - the program's exit code, in ``outcome.json``. Slurm's own state says
-       less: a program that exits non-zero still leaves the job
-       ``COMPLETED``, because ``run_one`` returns normally; a halted run
-       raises, so Slurm records it ``FAILED``; the wall limit is
-       ``TIMEOUT``, after the wrapper has forwarded the signal and written
-       its outcome.
+     - the program's exit code, in ``outcome.json``. Slurm's state agrees:
+       when the program exits non-zero, or the run halts, ``run_one`` raises,
+       so Slurm records the array task ``FAILED`` (and its failure mail can
+       fire); the wall limit is ``TIMEOUT``, after the wrapper has forwarded
+       the signal and written its outcome.
    * - halts (``scut.halt``)
      - checked on the node: ``run_one`` compares the scut it imported with
        the one that submitted, and the wrapper checks declared files before
@@ -69,12 +70,12 @@ The mapping
      - ``sbatch`` on ``PATH``: with it, tasks go to Slurm only; without it,
        only to ``scut submit --local``.
    * - alerts
-     - no Slurm mail: scut passes no ``--mail-type`` or ``--mail-user``.
-       ``campaign.finished`` is noticed by the next ``scut submit``.
-
-Under review (#20), and not in this version: a failed run raises in
-``run_one``, so that Slurm records it ``FAILED``; arrays are named after the
-campaign and their range; and Slurm's own job mail can be turned on per user.
+     - the last task of an array, or of the campaign, reports it from the
+       node (numbered ticket files under ``finished/``), and mails it with
+       ``[mail]``. Slurm's own mail is off unless ``[slurm] mail`` in
+       ``alerts.toml`` asks for it: ``--mail-type=FAIL`` for ``"failures"``,
+       ``END,FAIL`` for ``"all"``, never for a muted campaign. scut never
+       passes ``--mail-user`` (:doc:`alerts`).
 
 Which limit applies
 ===================
