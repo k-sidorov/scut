@@ -43,7 +43,6 @@ DEFINING = (
     "parser",
     "redirect",
     "output_envs",
-    "wrapped",
     "products",
 )
 

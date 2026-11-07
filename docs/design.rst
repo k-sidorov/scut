@@ -273,5 +273,3 @@ Notes for the curious
   cluster, run it first, and paste its output (``--json`` for a machine) when asking for help.
 - **Slurm-only, on purpose.** The ``sacctmgr`` / ``sacct`` / ``submitit`` specifics are not hidden
   behind an abstraction — a scheduler abstraction over one scheduler is a liability.
-- **Legacy configs still parse.** The old ``binary`` + ``arguments`` form (where you spelled the
-  wrapper invocation yourself) is read, warned about, and passed through unwrapped.

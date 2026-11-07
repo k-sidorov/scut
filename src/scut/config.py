@@ -1,22 +1,13 @@
 """Reading an experiment config: ``${}`` substitution, then validation.
 
-Two program schemas are accepted, and the split is deliberate rather than
-transitional:
-
-**Current** -- the config describes the *experiment's own command*, and the
-wrapper is the tool's business::
+A program is the *experiment's own command*; the wrapper is the tool's
+business::
 
     [program.solve]
     command     = ["uv", "run", "python", "main.py", "--solver", "${solver}"]
     parser      = "parsers/mine.py"  # optional
     redirect    = true               # optional, default true
     output_envs = false              # optional, default false
-
-**Legacy** -- ``binary`` + ``arguments``, where the caller was expected to
-spell ``runwrap.py run --parser ... --redir`` themselves and bury the real
-command inside it.  Still read, so a config written against the old harness
-keeps working (and so the golden test in ``tests/`` can prove the extraction
-changed nothing), but it is not what the README documents.
 
 **From a config to TOML.** A config is TOML with ``${name}`` placeholders,
 and it need not be TOML until they are filled: a ``-D`` value can supply TOML
@@ -391,16 +382,9 @@ def validate(cfg: dict[str, Any], config_path: Path | str) -> Config:
             raise ScutError(f"{config_path} has no {key!r} — required")
 
     for pname, pcfg in cfg["program"].items():
-        legacy = "binary" in pcfg or "arguments" in pcfg
-        current = "command" in pcfg
-        if legacy and current:
-            raise ScutError(
-                f"[program.{pname}] mixes the current schema (`command`) with the "
-                f"legacy one (`binary`/`arguments`) — pick one"
-            )
-        if not legacy and not current:
-            raise ScutError(f"[program.{pname}] has neither `command` nor `binary`/`arguments`")
-        if current and not isinstance(pcfg["command"], list):
+        if "command" not in pcfg:
+            raise ScutError(f"[program.{pname}] has no `command`")
+        if not isinstance(pcfg["command"], list):
             raise ScutError(
                 f"[program.{pname}].command must be a list of tokens, not a string — "
                 f"scut never runs anything through a shell"
@@ -413,17 +397,6 @@ def validate(cfg: dict[str, Any], config_path: Path | str) -> Config:
             raise ScutError(
                 f"[program.{pname}].products must be a list of file names relative "
                 f"to the run dir (no absolute paths, no `..`)"
-            )
-        if legacy and products:
-            raise ScutError(
-                f"[program.{pname}] declares `products` with the legacy schema; scut "
-                f"does not run that wrapper, so it cannot check them — use `command`"
-            )
-        if legacy:
-            logger.warning(
-                f"[program.{pname}] uses the legacy `binary`/`arguments` schema. "
-                f"The current form is `command = [...]` plus an optional "
-                f'`parser = "..."`; scut runs the wrapper itself.'
             )
 
     factors = {name: factor_spec(name, raw) for name, raw in cfg.get("factors", {}).items()}
@@ -531,8 +504,7 @@ def _check_table_references(factors: dict[str, Factor], programs: dict[str, Any]
                         f"only use -D variables"
                     )
     for pname, pcfg in programs.items():
-        tokens = pcfg.get("command") or [pcfg.get("binary"), *pcfg.get("arguments", [])]
-        for tok in tokens:
+        for tok in pcfg["command"]:
             if not isinstance(tok, str):
                 continue
             for fname in _placeholders(tok):
@@ -591,35 +563,19 @@ def dependency_spec(name: str, dcfg: Any) -> DependencySpec:
 
 
 def program_spec(pcfg: dict[str, Any]) -> ProgramSpec:
-    """Normalise either schema into ``{command, parser, redirect, output_envs}``.
-
-    The legacy form's command *is* a wrapper invocation, so it is passed
-    through untouched and marked ``wrapped: False`` -- scut must not wrap an
-    invocation that already wraps itself, or the events file gets written
-    twice by two different wrappers.
-    """
-    if "command" in pcfg:
-        return ProgramSpec(
-            command=list(pcfg["command"]),
-            parser=pcfg.get("parser"),
-            redirect=bool(pcfg.get("redirect", True)),
-            # Off by default: env.txt is a few KB per run, which is real
-            # money across a six-thousand-task campaign, and most runs
-            # never need it.  Turn it on for the campaign where "it worked
-            # on my node and not on that one" is the question.
-            output_envs=bool(pcfg.get("output_envs", False)),
-            # Files the run must leave in its run dir to count as
-            # `produced`; checked by the wrapper after exit.
-            products=list(pcfg.get("products", [])),
-            wrapped=True,
-        )
+    """One ``[program.<name>]``, with its defaults filled in."""
     return ProgramSpec(
-        command=[pcfg["binary"], *list(pcfg.get("arguments", []))],
-        parser=None,
-        redirect=False,
-        output_envs=False,
-        products=[],
-        wrapped=False,
+        command=list(pcfg["command"]),
+        parser=pcfg.get("parser"),
+        redirect=bool(pcfg.get("redirect", True)),
+        # Off by default: env.txt is a few KB per run, which is real
+        # money across a six-thousand-task campaign, and most runs
+        # never need it.  Turn it on for the campaign where "it worked
+        # on my node and not on that one" is the question.
+        output_envs=bool(pcfg.get("output_envs", False)),
+        # Files the run must leave in its run dir to count as
+        # `produced`; checked by the wrapper after exit.
+        products=list(pcfg.get("products", [])),
     )
 
 

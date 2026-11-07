@@ -106,11 +106,11 @@ src/scut/
   agent_help.md      the manual for agents *using* scut
 tests/
   test_invariants.py the four invariants (docs/design.rst), one test each (or more)
-  test_golden.py     a legacy config must expand exactly as the old scripts did
+  test_golden.py     the old harness's config must expand exactly as its scripts did
   test_toolchain.py  checks on the repo itself: versioning, stdlib-only, host rules
   test_wrap_floor.py the wrapper under a real Python 3.9
   conftest.py        pins every test to "no Slurm on this machine"
-  fixtures/          sleeper (a test program), products, a legacy config
+  fixtures/          sleeper (a test program), products, the golden config, Slurm outputs (qos/)
 docs/                the Sphinx site, reStructuredText only; conf.py pins the host
 docs/specs/          design specs; pedantic-toolchain.md explains the tooling
 ```

@@ -208,7 +208,6 @@ def build_tasks(cfg: Config, experiments_folder: Path) -> tuple[list[Task], int]
                         "parser": spec.parser,
                         "redirect": spec.redirect,
                         "output_envs": spec.output_envs,
-                        "wrapped": spec.wrapped,
                         "kind": kind,
                         "file": fpath,
                         "run_dir": str(experiments_folder.joinpath(*parts)),
@@ -323,8 +322,6 @@ def task_argv(
 ) -> list[str]:
     """The exact argv the array runs for `task`; with `checks`, the wrapper
     halts the campaign when an expected file changed (see `scut.halt`)."""
-    if not task.get("wrapped", True):
-        return list(task["command"])  # legacy: already a wrapper invocation
     argv = [wrapper["wrapper_python"], wrapper["wrapper_path"], "run"]
     parser = task.get("parser")
     if parser:

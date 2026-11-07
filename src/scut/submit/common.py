@@ -49,10 +49,10 @@ def check_wrapper_python(data: TasksFile, tasks: list[Task]) -> None:
     """Refuse when the interpreter recorded at build time is gone.
 
     A retired software stack would otherwise fail every task in the queue,
-    one by one, instead of once here.  Legacy tasks name their own wrapper.
+    one by one, instead of once here.
     """
     python = data["wrapper_python"]
-    if any(t.get("wrapped", True) for t in tasks) and not os.access(python, os.X_OK):
+    if tasks and not os.access(python, os.X_OK):
         raise Refusal(
             f"the wrapper interpreter {python}, recorded when this campaign was "
             f"built, no longer exists",

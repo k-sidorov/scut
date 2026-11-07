@@ -57,7 +57,6 @@ class Task(TypedDict):
     # Older files predate these; readers default them (see `tasks.task_argv`).
     redirect: NotRequired[bool]
     output_envs: NotRequired[bool]
-    wrapped: NotRequired[bool]
     # Only present when the program declares products.
     products: NotRequired[list[str]]
     produced: NotRequired[bool]
@@ -355,7 +354,7 @@ class NodeChecks:
 
 @dataclass(frozen=True, slots=True)
 class ProgramSpec:
-    """One ``[program.<name>]``, either schema, normalised (see `config.program_spec`)."""
+    """One ``[program.<name>]``, with its defaults filled in (see `config.program_spec`)."""
 
     command: list[str]
     parser: str | None
@@ -363,8 +362,6 @@ class ProgramSpec:
     output_envs: bool
     #: Files the run must leave in its run dir to count as ``produced``.
     products: list[str]
-    #: False for the legacy schema, whose command already invokes a wrapper.
-    wrapped: bool
 
 
 @dataclass(frozen=True, slots=True)
