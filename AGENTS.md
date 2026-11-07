@@ -71,14 +71,18 @@ So do not add "quick fixes" to make it import or start elsewhere: an
 `if sys.platform == "win32"` branch, a fallback for a missing `fcntl`, a
 skipped signal. Each would turn a clear refusal into a run that looks fine
 and breaks an invariant (a lock that does not lock, a kill with no grace).
-Windows users run scut under WSL2. macOS is planned as a whole feature (#38),
-not piecemeal. A change for another platform is a design change: stop and
-ask.
+The refusal is `scut.entry`, the `scut` command's entry point: it checks
+`sys.platform` before `scut.cli` (and so `fcntl`) is even imported, and sends
+Windows users to WSL2 and macOS users to #38. It is the one place a platform
+is named; keep it importable everywhere. macOS is planned as a whole feature
+(#38), not piecemeal. A change for another platform is a design change: stop
+and ask.
 
 ## Layout
 
 ```
 src/scut/
+  entry.py           the `scut` command: refuses anything but Linux, then runs cli
   cli/__init__.py    argparse, one cmd_* per verb; the only place errors become exit codes
   cli/prompt.py      asking for missing ${name} values at a terminal
   config.py          ${} substitution, validation: tomllib dict -> model.Config; ScutError, Refusal

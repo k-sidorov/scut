@@ -130,14 +130,16 @@ users' clusters do not run, for programs (solvers, mostly) that are often
 built for Linux only. WSL2 gives Windows users the Linux implementation,
 tested, today.
 
-For the same reason, a pull request that makes scut *start* on Windows by
-skipping a lock, a signal or a process group will be declined: it would turn
-a clear "not supported" into runs that look fine and are not.
+For the same reason, ``scut`` started on Windows refuses before it reads its
+arguments, and points here (to WSL2). A pull request that makes it *start* on
+Windows by skipping a lock, a signal or a process group will be declined: it
+would turn a clear "not supported" into runs that look fine and are not.
 
 And macOS?
 ==========
 
 macOS has everything above except systemd, so it is a much smaller step:
 local runs, plus a launchd adapter for scheduled ones. It is planned for
-scut v2 (`#38 <https://github.com/k-sidorov/scut/issues/38>`__). The
-case-insensitive filesystem (macOS's default) applies there too.
+scut v2 (`#38 <https://github.com/k-sidorov/scut/issues/38>`__). Until then,
+``scut`` on macOS refuses to start and says so. The case-insensitive
+filesystem (macOS's default) applies there too.
