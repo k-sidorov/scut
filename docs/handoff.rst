@@ -10,7 +10,7 @@ The person running it
 =====================
 
 1. Get the config and the code it runs, at the commit to be measured. Declare
-   that code as a ``[dependency.*]`` in the config (see the README), so the
+   that code as a ``[dependency.*]`` in the config (:doc:`dependencies`), so the
    campaign records exactly which build ran.
 
 2. Install scut and check the machine (:doc:`install`):

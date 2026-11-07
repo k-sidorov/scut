@@ -332,7 +332,7 @@ Notes for the curious
   function raises, so ``sacct`` (and ``scut nodes``) shows it as ``FAILED``, not ``COMPLETED``,
   and Slurm's failure mail fires. Its exit code and output are in its run dir as before.
 - ``scut submit --local`` runs the tasks right here, no scheduler: with ``--jobs`` and
-  ``--at``, for real results from an idle machine of your own (see the README). A ``--jobs``
+  ``--at``, for real results from an idle machine of your own (:doc:`local`). A ``--jobs``
   above the physical cores it may use gets a warning: hyperthreads of one core slow each
   other down, which blurs every timing.
 - **One way of running per machine.** Where Slurm is (``sbatch`` on PATH), local runs

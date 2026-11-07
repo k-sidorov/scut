@@ -493,8 +493,8 @@ def cmd_alerts_test(args: argparse.Namespace) -> int:
     if cfg is None or not any(True for _ in notify.channels(cfg)):
         raise Refusal(
             f"no push channels: {notify.config_path()} does not exist or sets up none",
-            "write it as the README's section on alerts shows; without it, alerts are only "
-            "shown by the banner",
+            "write it as the Alerts page of scut's docs (docs/alerts.rst) shows; without it, "
+            "alerts are only shown by the banner",
         )
     results = notify.try_all(cfg)
     advice = notify.advice(cfg)

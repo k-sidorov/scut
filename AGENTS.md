@@ -147,8 +147,9 @@ Also keep in mind, though nothing checks them:
   acknowledges `info` ones), never a campaign's files.
 - **No new runtime dependencies without asking**, and no validation frameworks
   (pydantic, attrs, ...): dataclasses and `TypedDict` are the house style.
-- **Docs move with behaviour.** A change visible to users updates the README (the
-  config reference) or the `docs/` page it belongs to; a change
+- **Docs move with behaviour.** A change visible to users updates the `docs/` page it
+  belongs to (the config is `config.rst`, `dependencies.rst` and `parsers.rst`; the
+  README is only a landing page), and a new feature gets a page or a section; a change
   visible to agents operating scut updates `agent_help.md` (which also changes its hash,
   so installed skills report themselves stale; that is intended).
 

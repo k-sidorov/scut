@@ -19,19 +19,35 @@ landed on.
    scut nodes                           # which node ran what, and its CPU features
    scut collect --into corpus/          # the files the runs produced, uniquely named
 
-The README covers the config format, parsers and what ends up on disk. This
-site covers running scut on a particular cluster, and why it is built the way
-it is.
+Start with :doc:`install` and :doc:`config`; :doc:`campaign` then takes a
+campaign from a smoke test to collected results. To be told when a campaign
+finishes or fails without checking, set up :doc:`alerts`.
+
+.. toctree::
+   :maxdepth: 2
+   :caption: Getting started
+
+   install
+   linux-only
+   clusters/index
+
+.. toctree::
+   :maxdepth: 2
+   :caption: Writing an experiment
+
+   config
+   variables
+   dependencies
+   parsers
 
 .. toctree::
    :maxdepth: 2
    :caption: Running it
 
-   install
-   linux-only
-   clusters/index
-   variables
    campaign
+   local
+   alerts
+   chaining
    timing
    handoff
    troubleshooting
@@ -40,6 +56,7 @@ it is.
    :maxdepth: 2
    :caption: Reference
 
+   on-disk
    slurm
    cli
    agents
