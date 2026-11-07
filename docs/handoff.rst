@@ -44,6 +44,80 @@ The person running it
    ``outcome.json``, products), ``slurmlogs/``, ``nodes.tsv`` and
    ``sinfo.txt``.
 
+6. Write down its checksum, and send that along by a different route (an
+   email, a chat message), so the other side can tell that what arrived is
+   what left:
+
+   .. code-block:: bash
+
+      sha256sum campaign.tgz
+
+When the archive is too large to send
+-------------------------------------
+
+Thousands of runs add up: incompressible products, or a program that writes
+a lot to stdout, can make the archive tens or hundreds of gigabytes. Check
+first (``du -sh "$(readlink latest)"``), then pick from these, roughly in
+this order.
+
+**Send less.** Most of an archive is usually stdout, stderr and products,
+and the analysis often needs much less than all of it:
+
+- Send the small part first, so the analysis can start: ``tasks.json``,
+  ``nodes.tsv``, ``sinfo.txt``, ``doctor.json``, and every run's
+  ``outcome.json`` and ``events/``. Keep the rest on the cluster, and send
+  it once someone knows they need it. Find out how long the cluster keeps
+  it first: scratch is often cleared after a few weeks (see the cluster's
+  page under :doc:`clusters/index`).
+- Leave out what nobody will read: ``tar --exclude=stdout``, for example,
+  drops every run's raw stdout, if its events have what the analysis uses. Say in the
+  hand-over what was left out.
+- Compress harder. ``xz -T0`` (or ``zstd -19 -T0``, where installed) often
+  makes text-heavy run directories much smaller than ``gzip`` does. It
+  does nothing for products that are compressed already.
+
+**Split it.** Many services limit the size of one file, and a transfer of
+one huge file that fails at 90 % starts again from zero. Pieces of a few
+gigabytes can be sent, retried and checked one at a time:
+
+.. code-block:: bash
+
+   split -b 4G -d campaign.tgz campaign.tgz.part-
+   sha256sum campaign.tgz campaign.tgz.part-* > SHA256SUMS
+   # on the other side, once everything has arrived:
+   sha256sum -c SHA256SUMS --ignore-missing && cat campaign.tgz.part-* > campaign.tgz
+   sha256sum -c SHA256SUMS
+
+**Move it without a laptop in between.** Copying a large archive down to a
+laptop and up again doubles the transfer, over the slowest link.
+
+- ``rsync -avP --partial`` from one cluster to the other, if either can
+  reach the other over ssh. It resumes an interrupted transfer instead of
+  restarting it. Many clusters only allow outgoing ssh from their login
+  nodes or through a jump host; their documentation says which.
+- `Globus <https://www.globus.org/>`__, if both sites run an endpoint
+  (many research clusters do: check both clusters' documentation). It is
+  made for exactly this: large transfers between institutions, retried and
+  checked by the service, running while nobody is logged in.
+
+**Use a file-sharing service of the institution.** When the clusters cannot
+reach each other, a service either side's institution provides:
+
+- At TU Delft, staff can share through OneDrive or SharePoint
+  (Microsoft 365), and Dutch institutions also have SURF's services
+  (SURF FileSender for one-off transfers, Research Drive for longer-lived
+  shared folders). Look up the current size limits before you rely on one.
+- The other institution will have its own equivalents; the person receiving
+  can usually share a folder that the person sending uploads into, which
+  avoids needing an account on the other side.
+- Whatever the service, send the pieces and ``SHA256SUMS`` above, and check
+  them on arrival.
+
+Results that will back a publication are worth archiving properly once the
+analysis is settled, in a research data repository such as 4TU.ResearchData
+or Zenodo. That is a separate step from the hand-over, but the archive and
+its checksum are what it needs.
+
 The person analysing it
 =======================
 
