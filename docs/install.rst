@@ -64,7 +64,7 @@ that Python must be 3.9 or newer. ``scut build`` refuses an older one, and
       ``wrap.py`` then lives under ``/projects``, which ``scut doctor``
       reports as "not under $HOME"; that is fine as long as the compute nodes
       mount ``/projects``, which they are expected to (unconfirmed, see
-      :doc:`clusters`).
+      :doc:`clusters/m3`).
 
       **Python.** M3's documentation says the OS ``/usr/bin/python3`` "should
       be sufficient" (`M3 Python

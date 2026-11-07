@@ -1,0 +1,124 @@
+=========
+Monash M3
+=========
+
+Monash University's cluster, run by the eResearch Centre. Documentation:
+https://docs.erc.monash.edu/Compute/HPC/M3/. Facts below are from that
+documentation, read on 2026-11-03. Nobody has checked them on the machine
+yet. **Unconfirmed** marks what the documentation does not state, or states
+inconsistently. ``scut doctor`` on the machine answers most of those.
+Variables for a config are on :doc:`../variables`.
+
+.. _M3 resources: https://docs.erc.monash.edu/Compute/HPC/M3/RunningJobsOnM3/SpecifyingResources/
+.. _M3 partitions: https://docs.erc.monash.edu/Compute/HPC/M3/RunningJobsOnM3/PartitionsAndQOS/
+.. _M3 mon_qos: https://docs.erc.monash.edu/Compute/HPC/M3/Software/HelpfulCommands/mon_qos/
+.. _M3 quotas: https://docs.erc.monash.edu/Compute/HPC/M3/Files/StorageQuotas/
+.. _M3 dirs: https://docs.erc.monash.edu/Compute/HPC/M3/Files/KeyDirectories/
+.. _M3 python: https://docs.erc.monash.edu/Compute/HPC/M3/Software/Python/
+.. _M3 batch: https://docs.erc.monash.edu/Compute/HPC/M3/RunningJobsOnM3/BatchJobs/
+.. _M3 how: https://docs.erc.monash.edu/Compute/HPC/M3/GettingStarted/HowM3Works/
+.. _M3 overquota: https://docs.erc.monash.edu/Compute/HPC/M3/Files/RunOverQuota/
+
+Nodes and CPUs
+==============
+
+CPU partitions
+   ``comp``, the default: 79 nodes, up to 96 CPUs/node (`M3 partitions`_).
+   Also ``m3i``, ``m3j``, ``m3m``, ``short``, and others.
+
+CPU types within a partition
+   **Unconfirmed.** M3 has both Intel and AMD nodes: a sample lists a
+   ``comp`` node with ``amd,EPYC9534,r9`` and a ``peach`` node with
+   ``cascadelake,r9,Xeon-Gold-5220R,intel`` (`M3 resources`_). The docs do
+   not show whether ``comp`` itself mixes vendors. ``scut doctor`` lists each
+   partition's node features.
+
+Selecting a CPU type
+   ``--constraint``, e.g. ``intel``. Intel-built binaries can fail on AMD
+   with "illegal instruction" (`M3 resources`_). In scut:
+   ``[slurm] constraint`` (:doc:`../timing`).
+
+Hyper-threading
+   Off on all nodes (`M3 resources`_).
+
+Accounts, QOS and limits
+========================
+
+How scut reads these is on :doc:`../slurm`.
+
+``--account``
+   **Unconfirmed** whether it is required. The account is the project (e.g.
+   ``nq46``) (`M3 mon_qos`_); the sample batch script names none
+   (`M3 batch`_). scut does not need one: without ``[slurm] account`` the
+   default account is charged, and ``scut doctor`` shows which it is.
+
+QOS
+   About six per user. "You should never need to ask for a specific QoS"
+   (`M3 mon_qos`_). scut reads the quota from your default QOS.
+
+Account limits
+   A sample ``normal`` QOS has ``MaxJobsPU`` 1000 and ``MaxTRESPU`` cpu=250
+   (`M3 mon_qos`_). ``MaxSubmitPU`` is **unconfirmed**.
+
+Partition QOS
+   **Unconfirmed.**
+
+QOS flags
+   **Unconfirmed.**
+
+Maximum wall time
+   7 days in a sample ``normal`` QOS (`M3 mon_qos`_); **unconfirmed** as
+   current.
+
+``MaxArraySize``
+   Not stated. ``scut doctor`` shows it, and scut caps its arrays at it.
+
+Software
+========
+
+System ``python3``
+   ``/usr/bin/python3``, version not stated (`M3 python`_); a 3.7.3 sample
+   is old output (`M3 mon_qos`_). **Unconfirmed**; :doc:`../install` says
+   what to do if it is below 3.9.
+
+Storage
+=======
+
+Home
+   15 GB soft / 20 GB hard, not backed up (`M3 quotas`_). Keep uv's files
+   elsewhere (:doc:`../install`).
+
+Project storage
+   ``/projects/<id>``, 500 GB, backed up (`M3 quotas`_, `M3 dirs`_).
+   Compute nodes are expected to mount it; **unconfirmed**.
+
+Scratch
+   ``/scratch2/<id>``, 3 TB, not backed up. ``/scratch`` was retired in April
+   2025 (`M3 quotas`_, `M3 dirs`_).
+
+Per-job local disk
+   ``/tmp`` in a job is a larger local filesystem, deleted when the job ends
+   (`M3 dirs`_). The docs name both variables for redirecting temporary
+   files: ``TEMPDIR`` (`M3 dirs`_) and ``TMPDIR``, whose example uses the
+   retired ``/scratch`` (`M3 overquota`_). **Unconfirmed** which one jobs
+   get.
+
+Rules and behaviour
+===================
+
+Login nodes
+   "We will kill any heavyweight processes that we find on the login node and
+   notify you when this happens" (`M3 how`_).
+
+sbatch requirements
+   Not stated.
+
+Slurm mail
+   Not checked.
+
+Compute-node network
+   **Unconfirmed.**
+
+Accounting tools
+   ``sacct``, ``jobstats``, ``show_cluster``, ``mon_qos``, ``smux``
+   (`M3 mon_qos`_).

@@ -29,7 +29,7 @@ it is.
 
    install
    windows
-   clusters
+   clusters/index
    variables
    campaign
    timing

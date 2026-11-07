@@ -6,8 +6,8 @@ scut is a thin layer over Slurm: every scut concept is one Slurm mechanism,
 used in a particular way. This page says which, so that someone who knows
 Slurm can predict what scut will do on their cluster, and someone who does
 not can read ``squeue`` and ``sacct`` while a campaign runs. What differs
-between clusters is collected in :doc:`clusters`; this page holds only what
-holds everywhere.
+between clusters is on each cluster's page (:doc:`clusters/index`); this
+page holds only what holds everywhere.
 
 The mapping
 ===========
