@@ -91,8 +91,8 @@ quotes the list for the most common rules, and a program that parses
 differently sees different arguments. A ``.bat`` or ``.cmd`` file is run
 through ``cmd.exe`` whether or not you asked for a shell, which is how the
 2024 "BatBadBut" vulnerabilities in several languages' process APIs came
-about :cite:p:`batbadbut,cert-vu123335`; Rust's, for one, was CVE-2024-24576
-:cite:p:`rust-cve-2024-24576`.
+about :footcite:p:`batbadbut,cert-vu123335`; Rust's, for one, was CVE-2024-24576
+:footcite:p:`rust-cve-2024-24576`.
 
 The lock and the files would behave differently
 -----------------------------------------------
@@ -145,3 +145,7 @@ local runs, plus a launchd adapter for scheduled ones. It is planned for
 scut v2 (`#38 <https://github.com/k-sidorov/scut/issues/38>`__). Until then,
 ``scut`` on macOS refuses to start and says so. The case-insensitive
 filesystem (macOS's default) applies there too.
+
+.. rubric:: Sources
+
+.. footbibliography::

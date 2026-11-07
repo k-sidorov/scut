@@ -32,12 +32,16 @@ version = ".".join(__version__.split(".")[:2])
 
 extensions = ["sphinx_design", "sphinxarg.ext", "sphinxcontrib.bibtex"]
 
-# One bibliography for the whole site, listed on references.rst; pages cite
-# into it with :cite:p: and :cite:t:.  A separate .bib (and page) can hold
-# papers that use scut, once there are some.
+# One .bib for the whole site.  Pages cite with :footcite:p: / :footcite:t:,
+# which number each page's sources [1], [2], ... and list them at its foot
+# (`.. footbibliography::`), so a reader sees which source a claim rests on
+# without leaving the page; references.rst lists everything.  Author-year
+# labels were tried and dropped: most sources here are undated web pages by an
+# organisation, so every label read "SQLite project, n.d." and told nothing.
+# A separate .bib (and page) can hold papers that use scut, once there are some.
 bibtex_bibfiles = ["references.bib"]
 bibtex_default_style = "plain"
-bibtex_reference_style = "author_year"
+bibtex_foot_reference_style = "foot"
 
 # docs/specs and docs/evaluations are local working notes, excluded from git.
 exclude_patterns = ["_build", "specs", "evaluations"]

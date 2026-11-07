@@ -151,7 +151,8 @@ Also keep in mind, though nothing checks them:
   belongs to (the config is `config.rst`, `dependencies.rst` and `parsers.rst`; the
   README is only a landing page), and a new feature gets a page or a section. A claim
   that rests on someone else's measurement or documentation cites it: an entry in
-  `docs/references.bib` and `:cite:p:` where it is made. A change
+  `docs/references.bib`, `:footcite:p:` where it is made, and `.. footbibliography::` at
+  the foot of the page. A change
   visible to agents operating scut updates `agent_help.md` (which also changes its hash,
   so installed skills report themselves stale; that is intended).
 

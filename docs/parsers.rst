@@ -20,11 +20,11 @@ absent:
 ``ctx.emit(dict)`` appends one JSON object and **flushes**, stamping it with ``_ts_us``: when it
 was emitted, in integer microseconds since the Unix epoch. Integers, because JSON readers
 commonly hold numbers as IEEE 754 doubles, which keep an integer exactly only up to
-2\ :sup:`53` :cite:p:`rfc8259`: microseconds since the epoch stay below that until about the
+2\ :sup:`53` :footcite:p:`rfc8259`: microseconds since the epoch stay below that until about the
 year 2255, while nanoseconds passed it in April 1970; a float of seconds, as
-``time.time()`` returns, has not had nanosecond precision since May 1970 :cite:p:`pep564`. Microseconds, too,
+``time.time()`` returns, has not had nanosecond precision since May 1970 :footcite:p:`pep564`. Microseconds, too,
 because that is about as fine as the clock really is: measured from Python on Linux,
-``time.time_ns()`` advances in steps of about 84 ns :cite:p:`pep564`, so three more digits
+``time.time_ns()`` advances in steps of about 84 ns :footcite:p:`pep564`, so three more digits
 would be noise posing as precision. The stock parser's
 ``log_time_us``, when the program logged the line, is the same. ``ctx.start_time_us`` is when the
 run's ``Context`` was made, and names the events file in whole seconds;
@@ -63,3 +63,7 @@ what made the previous generation of parsers go stale every time a line was rewo
 adopting the convention does not mean adopting the dependency.
 
 Re-parsing costs nothing and needs no re-run: ``scut replay --parser new.py --root experiments/latest`` rebuilds every event file from the captured output.
+
+.. rubric:: Sources
+
+.. footbibliography::
