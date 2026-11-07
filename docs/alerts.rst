@@ -23,17 +23,57 @@ ends by showing the unacknowledged ones on stderr:
 
 - **Warnings and errors stay until you acknowledge them.** A campaign that finished with
   nothing failed is ``info``: shown once, then acknowledged by itself.
-- **What is recorded:** ``campaign.finished`` (by ``scut submit`` on Slurm once the last task has
-  reported, by the local runner otherwise), ``campaign.halted`` (by the node or local run
-  that halted it), and for a timed local run ``schedule.done``, ``failed``, ``interrupted``,
-  ``halted`` and ``missed``. A run that died without recording an end
-  (``schedule.lost``), or a timer that never fired, is noticed by the next scut command on
-  that machine. ``scut alerts kinds`` lists the full catalogue.
 - **Each event is one alert**, however many processes notice it: an alert's file is named
-  after the event, and created only if it does not exist yet.
+  after the event, and created only if it does not exist yet. ``scut alerts kinds`` lists
+  every kind.
 - The banner goes to stderr only, so ``--json`` output stays one object. Read-only commands
   (``plan``, ``status``, ...) may write to the alert store, by recording or acknowledging an
   alert; they still never write ``tasks.json``.
+
+.. _alerts-issued:
+
+Who issues an alert, with no daemon
+-----------------------------------
+
+Nothing of scut keeps running to watch a campaign: login nodes are shared, and a
+process left polling there gets killed and reported. An alert is recorded, and pushed to your channels, by a scut process that is
+running anyway, at the moment it notices the event. There are three such processes:
+
+**The job of the task that finishes.** On Slurm, every array task runs scut's
+``run_one`` inside its own job: it starts the wrapper, waits for it, and, once the
+wrapper has written the run's ``outcome.json``, takes a numbered ticket under
+``<campaign>/finished/`` (:ref:`below <alerts-on-slurm>`). The task that takes the last
+ticket of its array records ``array.finished``; the one that takes the last ticket of
+the campaign records ``campaign.finished``. Each pushes its alert from the node, in the
+same job, before the job ends: that is why these arrive within seconds of the last
+program exiting, with no process left behind. A task whose run halts the campaign
+records ``campaign.halted`` the same way. The wrapper itself never records alerts: it
+is standard-library only, and writes files that scut reads.
+
+**The local runner.** ``scut submit --local``, run by you or by a systemd timer, records
+``campaign.finished`` when its last task ends, ``campaign.halted`` when a run halts, and
+for a timed run how it went: ``schedule.done``, ``failed``, ``interrupted``, ``halted``,
+or ``missed`` when it started too late to run (``--grace``, :doc:`local`).
+
+**Any later scut command.** Every command ends with the banner, and the banner looks
+for what nobody could have recorded at the time: a timed run that died without
+recording an end (``schedule.lost``), or a timer that never fired at all
+(``schedule.missed``).
+It also retries pushes that failed, at most every 5 minutes, for a day. ``scut submit``
+on Slurm also settles the campaign from the runs' ``outcome.json`` files and records
+``campaign.finished`` if the nodes have not, as a fallback (the alert is the same
+event, so it is recorded once).
+
+What that means in practice:
+
+- An alert from a node reaches you only on a channel that works from a node. Compute
+  nodes usually have no network, so ``[mail]`` (through the node's ``mail``) gets
+  through, and webhooks do not: they fail there, and go out when you next run a scut
+  command on the login node. If you run none, they wait.
+- An event that no process sees is not alerted until one does: a task killed by Slurm
+  or lost with its node never reaches its ticket, so its array never counts as finished.
+  Slurm's own mail covers that case (:ref:`alerts-on-slurm`); issue #16 designs how
+  scut will record such tasks.
 
 .. _alerts-toml:
 
@@ -149,8 +189,8 @@ works from a node and arrives from your own address. So with ``[mail]`` in
   broken node, which no single failed run shows.
 - ``campaign.finished``: the last task of the whole campaign mails the final counts.
 
-These go out within seconds of the event, with scut's own subject and body. Which task
-is last is settled with numbered ticket files under ``<campaign>/finished/`` (see
+These go out within seconds of the event, from the job of the last task, with scut's own
+subject and body (:ref:`alerts-issued`). Which task is last is settled with numbered ticket files under ``<campaign>/finished/`` (see
 ``scut.tally``), since several nodes finish at once and their view of a directory can lag.
 ``finished/`` is only alerting's scratch space: the record of each run stays its
 ``outcome.json``, and ``tasks.json`` is still only written by ``scut submit``. With
@@ -173,5 +213,10 @@ what ``squeue`` and ``sacct`` show, and Slurm's mail for an array carries that n
 - Without ``[slurm]``, Slurm sends no mail.
 - Slurm writes these mails itself, so ``[slurm]`` takes no ``min_severity``, and ``[mail]``'s
   ``format`` and ``emoji`` do not apply to them.
-- There is no ``mail_user``: DelftBlue refuses ``--mail-user`` and always mails your TU Delft
-  address.
+- There is no ``mail_user``, and scut never passes ``--mail-user``: Slurm mails whatever
+  address your cluster associates with your account. That is the only behaviour scut can
+  rely on everywhere, because clusters disagree. DelftBlue rejects ``--mail-user`` and
+  always mails your TU Delft address; other clusters accept it, require it, or ignore it,
+  and scut has no reliable way to tell which from the machine. Check where your
+  cluster's Slurm mail goes (its documentation, or one ``mail = "all"`` test campaign)
+  before relying on it.
