@@ -20,10 +20,10 @@ scut doctor                          # what scut makes of this machine; run it f
 
 scut runs on Linux: a cluster's login node, or your own Linux machine for local runs. On
 Windows, use it over ssh on the cluster, and for local runs inside WSL2; why it does not run
-on Windows itself is in [`docs/windows.rst`](docs/windows.rst).
+on Windows itself is in [`docs/linux-only.rst`](docs/linux-only.rst).
 
-**Documentation**: installing on a cluster, per-cluster facts (DelftBlue, Monash M3), Windows
-and WSL2, a campaign end to end, timing on mixed CPU types, handing a campaign to someone else, and the
+**Documentation**: installing on a cluster, per-cluster facts (DelftBlue, Monash M3), why
+Linux only (and WSL2 on Windows), a campaign end to end, timing on mixed CPU types, handing a campaign to someone else, and the
 CLI reference are in [`docs/`](docs/index.rst). Build the site with
 `uv run --group docs sphinx-build docs docs/_build/html`. This README is the config
 reference.

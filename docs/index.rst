@@ -28,7 +28,7 @@ it is.
    :caption: Running it
 
    install
-   windows
+   linux-only
    clusters/index
    variables
    campaign

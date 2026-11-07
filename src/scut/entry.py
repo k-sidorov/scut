@@ -1,7 +1,7 @@
 """The ``scut`` command's entry point: refuse anything but Linux, then run the CLI.
 
 scut relies on POSIX where its invariants live (``fcntl`` locks, process
-groups, SIGTERM with a grace period, systemd timers; docs/windows.rst says
+groups, SIGTERM with a grace period, systemd timers; docs/linux-only.rst says
 why each matters).  Started elsewhere it would fail somewhere in the middle,
 or worse, run without those guarantees.  So it says so first, before argparse
 and before `scut.cli` is imported: that import pulls in `fcntl`, which does

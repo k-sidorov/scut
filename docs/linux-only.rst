@@ -1,24 +1,25 @@
-=======
-Windows
-=======
+==========
+Linux only
+==========
 
-scut runs on Linux. On Windows, run it inside `WSL2
-<https://learn.microsoft.com/windows/wsl/>`__, which is Linux. This page
-says how, and why scut does not run on Windows itself and is not going to.
+scut runs on Linux, and refuses to start anywhere else. This page says why,
+and what to do instead: on Windows, run it inside `WSL2
+<https://learn.microsoft.com/windows/wsl/>`__, which is Linux; on macOS, wait
+for v2. scut does not run on Windows itself, and is not going to.
 
-You may not need either
-=======================
+You may not need another machine
+================================
 
 For a Slurm campaign, scut does not run on your laptop at all. It runs on the
-cluster's login node, which you reach over ssh, and from Windows that is the
+cluster's login node, which you reach over ssh: from Windows or macOS, the
 built-in ``ssh`` in a terminal, or VS Code's Remote-SSH. Everything on
 :doc:`install` and :doc:`campaign` then applies unchanged.
 
 Only **local runs** (``scut submit --local``, ``--at``, ``scut schedule``)
 use your own machine. Those are what WSL2 is for.
 
-Local runs under WSL2
-=====================
+Local runs on Windows, under WSL2
+=================================
 
 #. Install WSL2 with a Linux distribution (``wsl --install`` in an
    administrator PowerShell, once; Ubuntu is the default).
@@ -131,7 +132,7 @@ built for Linux only. WSL2 gives Windows users the Linux implementation,
 tested, today.
 
 For the same reason, ``scut`` started on Windows refuses before it reads its
-arguments, and points here (to WSL2). A pull request that makes it *start* on
+arguments, and points to WSL2. A pull request that makes it *start* on
 Windows by skipping a lock, a signal or a process group will be declined: it
 would turn a clear "not supported" into runs that look fine and are not.
 
