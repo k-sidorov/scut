@@ -12,11 +12,14 @@ from pathlib import Path
 import pytest
 from test_schedule import FakeSystemd, build_sleeper
 
-from scut import agent_help, alerts, cli, clock, systemd
-from scut.alerts import Alert, CampaignRef, ScheduleEnded, Severity
+from scut import alerts, cli, clock, systemd
+from scut.agents import manual as agent_help
+from scut.alerts import Alert, CampaignRef, ScheduleEnded, Severity, messages
 from scut.config import Refusal
+from scut.markup import Paragraph
 from scut.submit import local, outcome, slurm
 from scut.wrap import OUTCOME_FILE
+from scut.writers import Html, PlainText
 
 LIFT = CampaignRef(tasks_path="/x/3/tasks.json", experiment_name="lift", version="3")
 
@@ -120,6 +123,43 @@ def test_every_kind_renders_a_subject_even_from_an_empty_detail(kind):
     assert _alert(kind, {}).subject.startswith("lift#3: ")
 
 
+@pytest.mark.parametrize("campaign", [LIFT, None])
+@pytest.mark.parametrize("kind", alerts.CATALOGUE)
+def test_every_kind_renders_a_mail_even_from_an_empty_detail(kind, campaign):
+    """A mail is rendered by whichever scut retries the push, from any scut's record."""
+    document = messages.mail(_alert(kind, {}, campaign))
+    assert PlainText()(document).count("scut alerts ack 000000000000") == 1
+    lead = document.blocks[0]
+    assert isinstance(lead, Paragraph)
+    assert lead.accent, "the lead is set apart"
+    assert ("tasks.json" in PlainText().block(lead)) == (campaign is not None)
+    assert "<html>" in Html(accent="#000")(document)
+
+
+def test_a_halt_mail_says_where_it_was_found_and_tabulates_what_changed():
+    halt = {
+        "at": "2026-11-06T10:00:00+01:00",
+        "node": "cmp1",
+        "task": "a",
+        "run_dir": "/runs/a",
+        "when": "start",
+        "changed": [{"dependency": "solver", "path": "/s", "expected": "e" * 64, "found": None}],
+    }
+    plain = PlainText()(messages.mail(_alert("schedule.halted", {"id": "s1", "halt": halt})))
+    assert plain.startswith(
+        "Error about your campaign `/x/3/tasks.json` after the timed run `s1` was halted: "
+        "solver changed\n"
+    )
+    assert (
+        "Node `cmp1` found it before running task `a`, on Nov 6, 2026 at 10:00:00 (UTC+01)."
+        in plain
+    )
+    assert (
+        f"- Dependency: `solver`, path: `/s`, expected sha256: `{'e' * 12}`, found: nothing there"
+        in plain
+    )
+
+
 @pytest.mark.parametrize(
     ("kind", "detail"),
     [
@@ -134,6 +174,9 @@ def test_every_kind_renders_a_subject_even_from_an_empty_detail(kind):
                 "span": [1, 2],
                 "failed_by_host": {"cmp1": 1},
                 "failed_run_dirs": ["/runs/a"],
+                "failed_runs": [
+                    {"position": 1, "program": "p", "factors": {"x": 1}, "input": "/in/a"}
+                ],
                 "look": "scut status x",
             },
         ),
@@ -209,11 +252,11 @@ def test_prune_removes_only_old_acknowledged_alerts():
 
 
 def test_agent_help_tabulates_the_catalogue_exactly():
-    """agent_help.md is static, so that its hash means something; its table of
+    """The manual is static, so that its hash means something; its table of
     kinds must still say what `CATALOGUE` says, row for row."""
     row = re.compile(r"^\| `([a-z]+\.[a-z]+)` +\| (.+?) +\| (.+?) +\|$", re.MULTILINE)
     table = {kind: (severity, means) for kind, severity, means in row.findall(agent_help.text())}
-    assert list(table) == list(alerts.CATALOGUE), "agent_help.md's kinds, in catalogue order"
+    assert list(table) == list(alerts.CATALOGUE), "the alerts chapter's kinds, in catalogue order"
     for name, kind in alerts.CATALOGUE.items():
         severity, means = table[name]
         assert severity.startswith(f"`{kind.severity.label}`"), name

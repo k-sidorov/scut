@@ -1,7 +1,7 @@
 # AGENTS.md: working *on* scut
 
 This file is for agents changing this repository. An agent *operating* scut on
-someone's experiment needs `scut agent-help` instead (`src/scut/agent_help.md`),
+someone's experiment needs `scut agent-help` instead (`src/scut/agents/manual/`),
 which is a different document for a different job.
 
 ## What scut is
@@ -16,7 +16,7 @@ change must still be reviewable by **a student who knows Python but not this
 toolchain**. Prefer the plain construct to the clever one, and say *why* in a
 comment when the reason isn't visible in the code.
 
-The `README.md` explains the design for humans; read its "four things it
+`docs/design.rst` explains the design for humans; read its "four things it
 refuses to get wrong" before touching `tasks.py`, `submit/` or `wrap.py`.
 
 ## Where it has to work
@@ -71,14 +71,18 @@ So do not add "quick fixes" to make it import or start elsewhere: an
 `if sys.platform == "win32"` branch, a fallback for a missing `fcntl`, a
 skipped signal. Each would turn a clear refusal into a run that looks fine
 and breaks an invariant (a lock that does not lock, a kill with no grace).
-Windows users run scut under WSL2. macOS is planned as a whole feature (#38),
-not piecemeal. A change for another platform is a design change: stop and
-ask.
+The refusal is `scut.entry`, the `scut` command's entry point: it checks
+`sys.platform` before `scut.cli` (and so `fcntl`) is even imported, and sends
+Windows users to WSL2 and macOS users to #38. It is the one place a platform
+is named; keep it importable everywhere. macOS is planned as a whole feature
+(#38), not piecemeal. A change for another platform is a design change: stop
+and ask.
 
 ## Layout
 
 ```
 src/scut/
+  entry.py           the `scut` command: refuses anything but Linux, then runs cli
   cli/__init__.py    argparse, one cmd_* per verb; the only place errors become exit codes
   cli/prompt.py      asking for missing ${name} values at a terminal
   config.py          ${} substitution (resolve -> apply), validation: tomllib dict -> model.Config;
@@ -89,8 +93,13 @@ src/scut/
   extend.py          `build --extend`: append new inputs to an existing campaign
   dependencies.py    [dependency.*]: fingerprinted at build, checked before anything runs
   halt.py            HALTED.json: what each run checks, the scut fingerprint, resuming
-  alerts.py          the per-user alert store, the catalogue, the banner
-  notify.py          ~/.config/scut/alerts.toml and pushing: desktop, mail, webhook, command
+  alerts/            alerts; __init__ lists its modules, bottom up, and re-exports the store's API
+    details.py       what each kind says (the typed `detail`); kinds.py: the catalogue
+    record.py        `Alert`; store.py: the per-user store; mute.py: muting a campaign
+    emitters.py      the alerts scut emits; banner.py: what every command shows
+    settings.py      ~/.config/scut/alerts.toml; channels.py: desktop, mail, webhook, command
+    delivery.py      pushing, retrying, giving up; messages.py: what a push says
+  markup.py          a small document tree (a mail, the doctor's report); writers.py: as text or HTML
   tally.py           numbered tickets on a shared filesystem: which node's task finished last
   submit/slurm.py    quota-aware, block-aligned Slurm array submission (via submitit)
   submit/local.py    the local runner: N at a time, deadline, signal handling
@@ -99,6 +108,8 @@ src/scut/
   host.py            Slurm machine or not, and what that allows
   products.py        declared products: `produced`, `scut collect`
   nodes.py           which node ran what, from sacct
+  doctor.py          `scut doctor`: what scut infers about this machine, read-only
+  limits.py          which Slurm limit applies (QOS, association, partition) and why
   snapshot.py        a campaign as it stands now: tasks.json + outcomes + squeue/sacct, bounded load
   tui/               status --watch (text.py, no Textual) and the Textual screens:
                      app.py (`scut view`), form.py (`scut build`'s form); details.py and
@@ -106,15 +117,19 @@ src/scut/
   wrap.py            the per-run wrapper (see constraints)
   parsers/           the stock parser, loguru_evt
   events.py          emit_event, for experiment programs to import
-  agent_help.md      the manual for agents *using* scut
+  agents/            documentation for agents *using* scut:
+    manual/          `scut agent-help`: onboarding.md, chapters/, the skill
+    briefing.py      `scut agent-help brief`: this checkout's configs, campaigns, alerts
+  campaigns.py       the per-user registry of campaigns built here, and their state
 tests/
-  test_invariants.py the README's four invariants, one test each (or more)
-  test_golden.py     a legacy config must expand exactly as the old scripts did
+  test_invariants.py the four invariants (docs/design.rst), one test each (or more)
+  test_golden.py     the old harness's config must expand exactly as its scripts did
   test_toolchain.py  checks on the repo itself: versioning, stdlib-only, host rules
   test_wrap_floor.py the wrapper under a real Python 3.9
   test_view.py, test_form.py   the Textual screens under Pilot (no terminal)
   conftest.py        pins every test to "no Slurm on this machine"
-  fixtures/          sleeper (a test program), products, a legacy config
+  fixtures/          sleeper (a test program), products, the golden config, Slurm outputs (qos/)
+docs/                the Sphinx site, reStructuredText only; conf.py pins the host
 docs/specs/          design specs; pedantic-toolchain.md explains the tooling
 ```
 
@@ -128,7 +143,7 @@ constraint is genuinely in the way, stop and ask.
 |---|---|---|
 | **Tasks are instance-major**, and Slurm chunks are whole per-input blocks | arms of a comparison must share an array and a node pool, or hardware confounds the result | `test_invariants.py` (ordering, chunking) |
 | **Run names are unique by construction** (glob-relative path); a collision is refused | naming by stem once overwrote results silently | `test_invariants.py` (names, collision) |
-| **A rerun never overwrites**: new numbered dir, `latest` repointed | the filesystem listing is the state | `test_invariants.py` (reruns) |
+| **The filesystem is the database, one file per fact**; a rerun never overwrites: new numbered dir, `latest` repointed | NFS makes create/link/rename atomic and nothing else; one corrupt file must not take the campaign with it | `test_invariants.py` (reruns) |
 | **A killed run keeps its data**: events flushed per line, signals forwarded, wrapper never outlives its program | the runs you most need are the ones killed at the wall clock | `test_invariants.py` (killed run, short run) |
 | **`wrap.py` and `parsers/` are stdlib-only and run on Python 3.9** | they run under the compute node's `python3`, without scut installed | `test_toolchain.py`, ruff `per-file-target-version`, `test_wrap_floor.py` |
 | **Nothing runs through a shell**: argv lists only | quoting bugs and injection; configs are token lists for this reason | ruff `S602`/`S604`/`S605`, no ignores |
@@ -148,8 +163,14 @@ Also keep in mind, though nothing checks them:
   open them: it is an optional extra (`scut-cli[tui]`), and `--help` must stay fast.
 - **No new runtime dependencies without asking**, and no validation frameworks
   (pydantic, attrs, ...): dataclasses and `TypedDict` are the house style.
-- **Docs move with behaviour.** A change visible to users updates the README; a change
-  visible to agents operating scut updates `agent_help.md` (which also changes its hash,
+- **Docs move with behaviour.** A change visible to users updates the `docs/` page it
+  belongs to (the config is `config.rst`, `dependencies.rst` and `parsers.rst`; the
+  README is only a landing page), and a new feature gets a page or a section. A claim
+  that rests on someone else's measurement or documentation cites it: an entry in
+  `docs/references.bib`, `:footcite:p:` where it is made, and `.. footbibliography::` at
+  the foot of the page. A change
+  visible to agents operating scut updates the chapter it belongs to under `agents/manual/`,
+  within the budget `test_agent_help.py` sets (which also changes the manual's hash,
   so installed skills report themselves stale; that is intended).
 
 ## Tools
@@ -179,8 +200,9 @@ uv run scut …                    # the CLI from this checkout
   `# type: ignore` fails the build. Prefer fixing over suppressing; for types, narrow
   (`assert x is not None  # noqa: S101 -- narrowing`) rather than ignore.
 - **Types**: strict mypy over `src/`. `dict[str, Any]` appears only at the `tomllib`
-  boundary in `config.validate`; past it, use `model.Config`/`ProgramSpec`, and for
-  `tasks.json` the `Task`/`TasksFile` TypedDicts. Slurm settings are read through
+  boundaries: `config.validate`, and `agents.briefing.read_unresolved` (a config read
+  without its values, for the briefing only); past them, use `model.Config`/
+  `ProgramSpec`, and for `tasks.json` the `Task`/`TasksFile` TypedDicts. Slurm settings are read through
   `submit.slurm.slurm_spec`.
 - **`TypedDict` or dataclass**: a `TypedDict` only for a JSON document whose format is a
   contract (read by `wrap.py`, by other scut versions, by users' scripts) and whose fields
@@ -245,6 +267,16 @@ uv run scut …                    # the CLI from this checkout
   in N runs, find the race; don't add sleeps or retries.
 - A new test module goes into the `[[tool.mypy.overrides]]` list in `pyproject.toml`.
 - To prove a check works, break the thing it guards once, watch it fail, and revert.
+
+## Rehearsing on a real cluster
+
+A PR that changes Slurm-specific behaviour comes with a rehearsal: a scut config
+and a check under `rehearsals/<slug>/` that a maintainer runs on DelftBlue.
+[CONTRIBUTING.md](CONTRIBUTING.md#rehearsals-on-a-real-cluster) says when one
+is needed, what it consists of, and how it is run without disturbing anyone's
+campaigns. As an agent, write it and try it locally as far as you can; never
+submit it yourself unless the user asks you to, and then follow "Running one"
+there exactly.
 
 ## Commits
 

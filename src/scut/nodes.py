@@ -9,10 +9,23 @@ than fight the scheduler, record the node and let the analysis condition on it
 
 Nothing here needs to run before the experiment: ``sacct`` retains this after
 the fact, so it works on campaigns already in flight or long finished.
+
+Each node's **features** (``sinfo``'s ``%f``: CPU vendor and model, on sites
+that label them) come from one ``sinfo`` call at report time, not from a
+per-task record: a partition that mixes CPU types (Monash M3 has both Intel
+and AMD nodes) can put two inputs on different hardware even when each
+input's arms share a node, and the analysis has to be able to see that.  They
+are the node's features *now*, which is right unless a node was relabelled
+since the run.  A saved sacct may come from another cluster, so with
+``--sacct-file`` this machine's sinfo is never asked; ``--sinfo-file`` gives
+the features instead.  The ``sinfo`` listing is the one ``scut doctor`` reads
+(`scut.doctor.queries.SINFO_QUERY`), run and parsed the same way, so a
+failure or a mix of node kinds shows in the doctor's report too.
 """
 
 from __future__ import annotations
 
+import csv
 import json
 import subprocess
 from dataclasses import dataclass
@@ -21,9 +34,25 @@ from pathlib import Path
 from loguru import logger
 
 from .config import ScutError
+from .doctor import machine
+from .doctor.queries import SINFO_QUERY, parse_nodes
 from .model import Task
 
 FIELDS = ["JobID", "NodeList", "State", "Elapsed"]
+
+#: The columns of ``nodes.tsv``.  ``features`` is last: added later, so
+#: scripts that read by position still work.
+HEADER = [
+    "task_id",
+    "program",
+    "variant",
+    "instance",
+    "slurm_job_id",
+    "node",
+    "state",
+    "elapsed",
+    "features",
+]
 
 
 @dataclass(frozen=True, slots=True)
@@ -73,6 +102,23 @@ def query_sacct(job_ids: list[str]) -> str:
     return r.stdout
 
 
+def query_sinfo() -> str:
+    """`SINFO_QUERY`'s output, or ``""`` if it did not answer: the features are
+    an addition to the report, never a reason not to write it."""
+    match machine.run(SINFO_QUERY):
+        case machine.Answer(stdout):
+            return stdout
+        case machine.Failure() | machine.Timeout() as failed:
+            logger.warning(f"{failed.why()}; node features left empty")
+            return ""
+
+
+def node_features(text: str) -> dict[str, str]:
+    """Node -> its features, comma-separated as ``sinfo`` prints them; a node
+    is listed once per partition, with the same features each time."""
+    return {n.name: ",".join(n.features) for n in parse_nodes(text)}
+
+
 def parse_sacct(text: str) -> dict[str, SacctRow]:
     """JobID -> its row, whole array tasks only.
 
@@ -92,7 +138,12 @@ def parse_sacct(text: str) -> dict[str, SacctRow]:
     return out
 
 
-def collect(tasks_path: Path, output: Path | None = None, sacct_file: Path | None = None) -> int:
+def collect(
+    tasks_path: Path,
+    output: Path | None = None,
+    sacct_file: Path | None = None,
+    sinfo_file: Path | None = None,
+) -> int:
     tasks: list[Task] = json.loads(tasks_path.read_text())["tasks"]
     submitted = [t for t in tasks if t.get("slurm_job_id")]
     if not submitted:
@@ -101,6 +152,12 @@ def collect(tasks_path: Path, output: Path | None = None, sacct_file: Path | Non
     text = sacct_file.read_text() if sacct_file else query_sacct(base_job_ids(submitted))
     acct = parse_sacct(text)
     logger.debug(f"sacct returned {len(acct)} array-task rows")
+    if sinfo_file:
+        features = node_features(sinfo_file.read_text())
+    elif sacct_file:  # perhaps another cluster's: this one's nodes would be wrong
+        features = {}
+    else:
+        features = node_features(query_sinfo())
 
     out_path = output or tasks_path.parent / "nodes.tsv"
     rows, missing = [], 0
@@ -113,24 +170,49 @@ def collect(tasks_path: Path, output: Path | None = None, sacct_file: Path | Non
         program = t.get("program") or t["id"].partition("/")[0]
         variant = "+".join(f"{k}={v}" for k, v in (t.get("factors") or {}).items())
         instance = t["id"].split("/")[-1]
-        rows.append((t["id"], program, variant, instance, jid, row.node, row.state, row.elapsed))
+        rows.append(
+            (
+                t["id"],
+                program,
+                variant,
+                instance,
+                jid,
+                row.node,
+                row.state,
+                row.elapsed,
+                features.get(row.node, ""),
+            )
+        )
 
-    with out_path.open("w") as f:
-        f.write("task_id\tprogram\tvariant\tinstance\tslurm_job_id\tnode\tstate\telapsed\n")
-        for r in rows:
-            f.write("\t".join(r) + "\n")
+    with out_path.open("w", newline="") as f:
+        out = csv.writer(f, delimiter="\t", lineterminator="\n")
+        out.writerow(HEADER)
+        out.writerows(rows)
 
     # The headline number: of inputs whose arms all have a node, how many shared one.
     from .snapshot import Placement, colocation  # lazily: `cli` imports this for every command
 
     co = colocation(
         Placement(instance, f"{program}/{variant}", node)
-        for _, program, variant, instance, _, node, _, _ in rows
+        for _, program, variant, instance, _, node, _, _, _ in rows
     )
+    hardware: dict[str, set[str]] = {}  # input -> the feature sets its arms ran on
+    for _, _, _, instance, _, _, _, _, feats in rows:
+        if feats:
+            hardware.setdefault(instance, set()).add(feats)
     if co.complete:
         logger.info(
             f"co-located: {co.same}/{co.complete} "
             f"({100 * co.same / co.complete:.0f}%) of inputs ran every arm on one node"
+        )
+    kinds = set().union(*hardware.values()) if hardware else set()
+    if len(kinds) > 1:
+        mixed = sum(1 for v in hardware.values() if len(v) > 1)
+        logger.warning(
+            f"tasks ran on {len(kinds)} different node feature sets "
+            f"({'; '.join(sorted(kinds))}); {mixed} input(s) ran arms on different ones. "
+            f"If timings are compared, condition on `features`, or pin one with "
+            f"[slurm] constraint"
         )
     if missing:
         logger.warning(

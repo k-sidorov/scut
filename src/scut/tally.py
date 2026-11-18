@@ -2,7 +2,7 @@
 
 On Slurm, each task's `submit.slurm.run_one` runs on some node, and the one
 that finishes an array (or the whole campaign) is the one that should say so,
-at once, by an alert that it can mail (`scut.alerts`, `scut.notify`).  The
+at once, by an alert that it can mail (`scut.alerts`).  The
 nodes share only a filesystem, usually NFS, so "am I the last?" is answered
 with **numbered tickets**:
 

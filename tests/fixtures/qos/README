@@ -1,0 +1,34 @@
+Slurm outputs for the limit tests (test_limits.py, test_submit.py, test_doctor.py),
+one set per cluster, in the shape scut's own queries print them (--parsable2
+--noheader; see scut.limits for each query):
+
+  <cluster>.qos        sacctmgr show qos format=Name,Flags,MaxSubmitPU,MaxJobsPU,MaxTRESPU,MaxWall
+  <cluster>.assoc      sacctmgr show assoc user=$USER format=Account,QOS,DefaultQOS
+  <cluster>.limits     sacctmgr list user $USER withassoc format=Account,MaxJobs,MaxSubmit,MaxWall,MaxTRESPerJob
+  <cluster>.partition  scontrol show partition <name>
+  <cluster>.config     scontrol show config (MaxArraySize and SchedulerParameters'
+                       max_array_tasks are read)
+  <cluster>.user       sacctmgr show user $USER format=DefaultAccount
+
+A missing file stands for a query that printed nothing.
+
+delftblue  real, from Konstantin's account on login01, 2026-11-03, transcribed
+           from what he ran (plain `-p`, so the header and trailing `|` are
+           dropped; the aligned `list user ... withassoc` output for .limits):
+           - .qos joins two runs: `format=Name,MaxSubmitPU,MaxJobsPU,MaxTRESPU,MaxWall`
+             and `format=Name,Flags`. Values unchanged.
+           - .partition holds only what was captured, `QoS=N/A` for compute-p2
+             (`scontrol show partition compute-p2 | grep -o 'QoS=[^ ]*'`); its
+             MaxTime was not captured.
+           - Jobs with no --qos and no default QOS ran under `normal`
+             (`sacct -X -S now-30days --format=JobID,Account,QOS`, all rows
+             research-eemcs-st / normal): the job-QOS rule's `normal` step.
+           - innovation's MaxJobs is 1 here; DelftBlue's docs say 4.
+           - .config is `scontrol show config | grep -E -i
+             'MaxArraySize|MaxJobCount|SchedulerParameters'`, 2026-11-07.
+           - .user (the default account, innovation) is assumed, not captured:
+             DelftBlue's docs say jobs without --account go to innovation.
+tiny       synthetic: one QOS allowing 10 submitted jobs, and MaxArraySize 4,
+           for the tests that submit stops at the limit and caps its arrays.
+
+Add real outputs (from `scut doctor --json`) as they arrive, e.g. m3.*.

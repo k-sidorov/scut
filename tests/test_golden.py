@@ -10,10 +10,12 @@ programs over two input globs) and assert the task set matches, field by field,
 what the old `build-tasks.py` produced.  The expected values below are the old
 script's own output shape, recorded here rather than recomputed.
 
-The config is a *frozen copy* in `tests/fixtures/`, taken just before the
-sibling project migrated its own configs to the current `command =` schema.
-Reading the live file would have made this test track whatever that project
-does next, rather than pin what the old harness actually ran.
+The config is a *frozen copy* in `tests/fixtures/`, so this test pins what
+the old harness ran rather than tracking whatever that project does next.  It
+was written in the old `binary`/`arguments` schema, which spelled out the
+wrapper invocation; scut no longer reads that, so the copy has been converted
+to `command =` + `parser =`, which runs the same program with the same
+arguments under the same wrapper flags.
 """
 
 from __future__ import annotations
@@ -25,9 +27,9 @@ import pytest
 
 from scut import cli
 
-LEGACY_CONFIG = Path(__file__).parent / "fixtures" / "ablation-first-cons.legacy.toml"
+CONFIG = Path(__file__).parent / "fixtures" / "ablation-first-cons.toml"
 
-LEGACY_PROGRAMS = [
+PROGRAMS = [
     "max-clique",
     "max-two-machine",
     "naive-continuous",
@@ -37,13 +39,13 @@ LEGACY_PROGRAMS = [
 
 
 pytestmark = pytest.mark.skipif(
-    not LEGACY_CONFIG.exists(), reason=f"{LEGACY_CONFIG} not present (frozen fixture missing)"
+    not CONFIG.exists(), reason=f"{CONFIG} not present (frozen fixture missing)"
 )
 
 
 @pytest.fixture(scope="module")
-def legacy_tasks(tmp_path_factory):
-    """Build the legacy config, with the input globs pointed at a fixture tree.
+def golden_tasks(tmp_path_factory):
+    """Build the frozen config, with the input globs pointed at a fixture tree.
 
     The real dzn corpora are not in this repo, so the globs are redirected --
     the *shape* of the expansion is what is under test, not the corpus.
@@ -55,7 +57,7 @@ def legacy_tasks(tmp_path_factory):
         p.write_text("x")
 
     cfg = tmp / "ablation.toml"
-    cfg.write_text(LEGACY_CONFIG.read_text())
+    cfg.write_text(CONFIG.read_text())
 
     assert (
         cli.main(
@@ -73,54 +75,52 @@ def legacy_tasks(tmp_path_factory):
     return json.loads((tmp / "experiments" / "latest" / "tasks.json").read_text())
 
 
-def test_legacy_config_still_parses(legacy_tasks):
-    """The legacy `binary`/`arguments` schema is still read."""
-    assert legacy_tasks["tasks"], "no tasks expanded"
-
-
-def test_task_count_and_block_size(legacy_tasks):
+def test_task_count_and_block_size(golden_tasks):
     """5 programs x 3 inputs, and the block size the old script called
     `programs_per_instance`."""
-    assert legacy_tasks["variants_per_instance"] == len(LEGACY_PROGRAMS)
-    assert len(legacy_tasks["tasks"]) == len(LEGACY_PROGRAMS) * 3
+    assert golden_tasks["variants_per_instance"] == len(PROGRAMS)
+    assert len(golden_tasks["tasks"]) == len(PROGRAMS) * 3
 
 
-def test_ordering_matches_the_old_script(legacy_tasks):
+def test_ordering_matches_the_old_script(golden_tasks):
     """Instance-major, program-minor -- the property the old script's longest
     comment exists to protect."""
-    programs = [t["program"] for t in legacy_tasks["tasks"]]
-    assert programs == LEGACY_PROGRAMS * 3
+    programs = [t["program"] for t in golden_tasks["tasks"]]
+    assert programs == PROGRAMS * 3
 
 
-def test_ids_and_run_dirs_match_the_old_layout(legacy_tasks):
+def test_ids_and_run_dirs_match_the_old_layout(golden_tasks):
     """With no [factors], the variant slug is empty, so ids and run dirs keep
     the old `<program>/<input>/<name>` shape exactly."""
-    ids = [t["id"] for t in legacy_tasks["tasks"]]
+    ids = [t["id"] for t in golden_tasks["tasks"]]
     assert "max-clique/rcpsp-max/a" in ids
     assert "in-out/rcpsp/c" in ids
-    for t in legacy_tasks["tasks"]:
+    for t in golden_tasks["tasks"]:
         assert t["run_dir"].endswith(t["id"]), (
             f"run_dir {t['run_dir']} no longer mirrors id {t['id']}"
         )
 
 
-def test_legacy_commands_are_passed_through_unwrapped(legacy_tasks):
-    """The legacy config's command *is* a `runwrap.py run ...` invocation.
-
-    scut must not wrap it a second time: two wrappers would write the events
-    file twice, from two Contexts, and the second would look like a rerun.
-    """
+def test_the_wrapper_runs_what_the_old_command_ran(golden_tasks):
+    """The old config spelled `runwrap.py run --parser P --redir main.py ARGS`
+    and the harness appended the input's kind and path; the wrapper scut
+    builds must run the same program, flags and arguments."""
     from scut import tasks as tasks_mod
 
-    t = legacy_tasks["tasks"][0]
-    assert t["wrapped"] is False
-    argv = tasks_mod.task_argv(t, legacy_tasks)
-    assert argv[0].endswith("runwrap.py"), argv[0]
-    assert argv[1] == "run"
-    assert argv[-2:] == [t["kind"], t["file"]], "the old contract appends the input's kind and path"
+    t = golden_tasks["tasks"][0]
+    argv = tasks_mod.task_argv(t, golden_tasks)
+    assert argv[2] == "run"
+    assert argv[argv.index("--parser") + 1].endswith("runwrap-parsers/parse_best_cons.py")
+    assert "--redir" in argv
+    program = argv[argv.index("--") + 1 :]
+    assert program[0].endswith("/main.py"), program
+    assert program[1:-2] == ["-t", "1", "-m", "optimization", "-n", "1", "-ub", "1"]
+    assert program[-2:] == [t["kind"], t["file"]], (
+        "the old contract appends the input's kind and path"
+    )
 
 
-def test_a_config_without_dependencies_records_none(legacy_tasks):
+def test_a_config_without_dependencies_records_none(golden_tasks):
     """`dependencies` is additive: a config that declares none builds a file without
     the key, as before it existed, and such a file is not checked at submit."""
-    assert "dependencies" not in legacy_tasks
+    assert "dependencies" not in golden_tasks

@@ -208,7 +208,6 @@ def build_tasks(cfg: Config, experiments_folder: Path) -> tuple[list[Task], int]
                         "parser": spec.parser,
                         "redirect": spec.redirect,
                         "output_envs": spec.output_envs,
-                        "wrapped": spec.wrapped,
                         "kind": kind,
                         "file": fpath,
                         "run_dir": str(experiments_folder.joinpath(*parts)),
@@ -259,16 +258,7 @@ def probe_python(python: str) -> tuple[int, ...]:
         f"put a Python >= {'.'.join(map(str, WRAPPER_FLOOR))} first on PATH before "
         f"`scut build`, e.g. `module load python` on a cluster"
     )
-    try:
-        r = subprocess.run(
-            [python, "-c", "import sys; print(*sys.version_info[:3])"],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        version = tuple(int(x) for x in r.stdout.split())
-    except (OSError, ValueError):
-        version = ()
+    version = python_version(python)
     if not version:
         raise Refusal(f"could not run {python} to check its version", remedy)
     if version < WRAPPER_FLOOR:
@@ -278,6 +268,21 @@ def probe_python(python: str) -> tuple[int, ...]:
             remedy,
         )
     return version
+
+
+def python_version(python: str, timeout: float | None = None) -> tuple[int, ...]:
+    """`python`'s version, or ``()`` if it could not be run or did not answer."""
+    try:
+        r = subprocess.run(
+            [python, "-c", "import sys; print(*sys.version_info[:3])"],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=timeout,
+        )
+        return tuple(int(x) for x in r.stdout.split())
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return ()
 
 
 def _system_python3() -> str:
@@ -317,8 +322,6 @@ def task_argv(
 ) -> list[str]:
     """The exact argv the array runs for `task`; with `checks`, the wrapper
     halts the campaign when an expected file changed (see `scut.halt`)."""
-    if not task.get("wrapped", True):
-        return list(task["command"])  # legacy: already a wrapper invocation
     argv = [wrapper["wrapper_python"], wrapper["wrapper_path"], "run"]
     parser = task.get("parser")
     if parser:
@@ -354,7 +357,7 @@ def status(
     The JSON keys this has always printed come first and keep their meaning."""
     from . import alerts, halt, products
 
-    data: TasksFile = json.loads(tasks_path.read_text())
+    data = products.read_campaign(tasks_path)
     halted = halt.read(tasks_path)
     muted = alerts.is_muted(tasks_path)
     # Read-only: a finished Slurm task shows as finished here, but only

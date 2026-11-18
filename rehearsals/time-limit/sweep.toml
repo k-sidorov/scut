@@ -1,0 +1,25 @@
+# A run must reach its time limit, not end at submitit's SIGUSR2 before it
+# (#59), and must then write its outcome.
+#
+#   python3 check.py experiments/latest [sacct.txt]
+experiment_root = "${here}/experiments"
+
+# scut needs an input; this file is it, and the program ignores it ($0 of bash -c).
+[input.self]
+arguments = ["config", "path|${here}/*.toml"]
+
+# Says which signals it started with ignored (check.py wants SIGUSR2 not among
+# them), then sleeps past the limit: SIGUSR2 would come 1:30-2:30 in, SIGTERM
+# at 3:00.
+[program.sleeper]
+command = ["bash", "-c", "grep SigIgn /proc/self/status; echo started; sleep 600", "${input}"]
+
+[slurm]
+experiment_name = "rehearsal-time-limit"
+partition = "${partition}"
+account = "${account}"
+
+[resource_limits]
+time_limit_minutes = 3
+cpus = 1
+mem_per_cpu = 100

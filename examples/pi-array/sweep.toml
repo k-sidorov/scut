@@ -1,0 +1,27 @@
+# Monte Carlo pi as a job array: 32 tasks, one seed each, pooled afterwards.
+# Built and run on the cluster; status, collect and analyze.py run wherever
+# the campaign dir is copied to.
+experiment_root = "${here}/experiments"
+
+# scut needs an input; this file is it, and the program ignores it.
+[input.self]
+arguments = ["config", "path|${here}/*.toml"]
+
+[factors]
+seed = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16,
+        17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32]
+
+# 2 million points: a few seconds per task in CPython.
+[program.pi]
+command  = ["python3", "${here}/pi.py", "${seed}", "2000000"]
+products = ["result.json"]
+
+[slurm]
+experiment_name = "pi-array"
+partition = "${partition}"
+account = "${account}"
+
+[resource_limits]
+time_limit_minutes = 10
+cpus = 1
+mem_per_cpu = 200

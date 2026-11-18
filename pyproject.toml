@@ -11,7 +11,7 @@ dependencies = [
 ]
 
 [project.scripts]
-scut = "scut.cli:main"
+scut = "scut.entry:main"
 
 [project.optional-dependencies]
 tui = [
@@ -26,6 +26,13 @@ dev = [
     "ruff>=0.13",
     "prek>=0.4",
     "textual>=8.2",
+]
+docs = [
+    "furo>=2025.12.19",
+    "sphinx>=9.0.4",
+    "sphinx-argparse>=0.6.1",
+    "sphinx-design>=0.7.0",
+    "sphinxcontrib-bibtex>=2.7.0",
 ]
 # Exact versions live in uv.lock; the floors above are only for humans.
 
@@ -88,6 +95,7 @@ ignore = [
 # Run under the compute node's python3, not scut's; see CONTRIBUTING.md.
 "src/scut/wrap.py" = "py39"
 "src/scut/parsers/*.py" = "py39"
+"examples/**/*.py" = "py39"
 
 [tool.mypy]
 python_version = "3.11"
@@ -105,10 +113,10 @@ enable_error_code = [
 # tests/ is not a package (pytest puts it on sys.path), so its modules are
 # top-level; mypy patterns only glob after a dot, hence the list.
 module = [
-    "test_alerts", "test_dependencies", "test_factors", "test_form", "test_golden", "test_halt",
-    "test_invariants", "test_nodes", "test_notify", "test_parsers", "test_placeholders", "test_products",
-    "test_schedule", "test_schedule_systemd", "test_snapshot", "test_submit", "test_tally",
-    "test_toolchain", "test_variables", "test_view", "test_wrap_floor",
+    "test_agent_help", "test_alerts", "test_briefing", "test_campaigns", "test_dependencies", "test_doctor", "test_entry", "test_factors", "test_form", "test_golden",
+    "test_halt", "test_invariants", "test_limits", "test_nodes", "test_notify", "test_parsers",
+    "test_placeholders", "test_products", "test_schedule", "test_schedule_systemd", "test_snapshot",
+    "test_submit", "test_tally", "test_toolchain", "test_variables", "test_view", "test_wrap_floor", "test_writers",
     "conftest", "sleeper", "prog",  # tests/conftest.py, tests/fixtures
 ]
 # Tests are checked, but not required to be annotated.

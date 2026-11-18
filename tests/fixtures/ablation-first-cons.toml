@@ -7,11 +7,8 @@ arguments = ["max", "path|${rcpsp_max}/**/*.dzn"]
 arguments = ["std", "path|${rcpsp}/**/*.dzn"]
 
 [program.max-clique]
-binary = "${project_dir}/slurm/runwrap.py"
-arguments = [
-    "run",
-    "--parser", "${project_dir}/runwrap-parsers/parse_best_cons.py",
-    "--redir",
+parser = "${project_dir}/runwrap-parsers/parse_best_cons.py"
+command = [
     "${project_dir}/main.py",
     "-t", "1",
     "-m", "optimization",
@@ -20,11 +17,8 @@ arguments = [
 ]
 
 [program.max-two-machine]
-binary = "${project_dir}/slurm/runwrap.py"
-arguments = [
-    "run",
-    "--parser", "${project_dir}/runwrap-parsers/parse_best_cons.py",
-    "--redir",
+parser = "${project_dir}/runwrap-parsers/parse_best_cons.py"
+command = [
     "${project_dir}/main.py",
     "-t", "1",
     "-m", "optimization",
@@ -33,11 +27,8 @@ arguments = [
 ]
 
 [program.naive-continuous]
-binary = "${project_dir}/slurm/runwrap.py"
-arguments = [
-    "run",
-    "--parser", "${project_dir}/runwrap-parsers/parse_best_cons.py",
-    "--redir",
+parser = "${project_dir}/runwrap-parsers/parse_best_cons.py"
+command = [
     "${project_dir}/main.py",
     "-t", "1",
     "-m", "optimization",
@@ -48,11 +39,8 @@ arguments = [
 ]
 
 [program.in-out-stabilized]
-binary = "${project_dir}/slurm/runwrap.py"
-arguments = [
-    "run",
-    "--parser", "${project_dir}/runwrap-parsers/parse_best_cons.py",
-    "--redir",
+parser = "${project_dir}/runwrap-parsers/parse_best_cons.py"
+command = [
     "${project_dir}/main.py",
     "-t", "1",
     "-m", "optimization",
@@ -63,11 +51,8 @@ arguments = [
 ]
 
 [program.in-out]
-binary = "${project_dir}/slurm/runwrap.py"
-arguments = [
-    "run",
-    "--parser", "${project_dir}/runwrap-parsers/parse_best_cons.py",
-    "--redir",
+parser = "${project_dir}/runwrap-parsers/parse_best_cons.py"
+command = [
     "${project_dir}/main.py",
     "-t", "1",
     "-m", "optimization",

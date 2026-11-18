@@ -33,15 +33,15 @@ def main():
     p.add_argument("input", type=Path)
     a = p.parse_args()
 
-    def on_term(signum, _frame):
-        # SIGTERM comes twice under the local runner (to the process group, and
-        # forwarded by the wrapper); a re-entered handler would interleave its
-        # line with this one's and corrupt the event.
-        signal.signal(signal.SIGTERM, signal.SIG_IGN)
-        evt({"type": "terminated", "signal": signum})
-        sys.exit(143)
-
-    signal.signal(signal.SIGTERM, on_term)
+    # The handler only notes the signal; the loop below logs it.  A handler
+    # that printed could run between print()'s two writes (the text, then the
+    # newline), gluing its event onto the end of a progress line, where the
+    # parser no longer finds it: seen on CI (test_until_cuts_off_tasks_back_
+    # to_pending, Python 3.14), and 3 times in 40 in a stress loop.  Noting
+    # is also idempotent, so the second SIGTERM the local runner sends (to the
+    # process group, and forwarded by the wrapper) does no harm.
+    terminated = []
+    signal.signal(signal.SIGTERM, lambda signum, _frame: terminated.append(signum))
     if a.marker_dir:
         a.marker_dir.mkdir(parents=True, exist_ok=True)
         (a.marker_dir / f"{a.input.stem}+{a.arm}").touch()
@@ -51,7 +51,12 @@ def main():
     deadline = time.monotonic() + a.seconds
     step = 0
     while time.monotonic() < deadline:
+        # A signal does not cut the sleep short (PEP 475), so the event comes
+        # at most one step, 0.25 s, after the signal: well within any grace.
         time.sleep(min(0.25, max(0.0, deadline - time.monotonic())))
+        if terminated:
+            evt({"type": "terminated", "signal": terminated[0]})
+            return 143
         step += 1
         evt({"type": "progress", "step": step})
     evt({"type": "result", "exit": code})

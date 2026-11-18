@@ -1,0 +1,163 @@
+=========
+Monash M3
+=========
+
+Monash University's cluster, run by the eResearch Centre. Documentation:
+https://docs.erc.monash.edu/Compute/HPC/M3/. Facts below are from that
+documentation, read on 2026-11-03, and from Jip Dekker's first scut run
+there on 2026-11-13 (``scut doctor`` and ``examples/pi-array`` on ``fitc``),
+marked "(Jip, 2026-11-13)". **Unconfirmed** marks what neither settles.
+Variables for a config are on :doc:`../variables`.
+
+A first campaign
+================
+
+For a FIT project, on FIT's CPU partition; ``co33`` stands for your
+project, and the constraint keeps timings on one CPU type (see below):
+
+.. code-block:: toml
+
+   [slurm]
+   experiment_name = "my-campaign"
+   partition  = "fitc"
+   account    = "co33"
+   qos        = "fitcq"
+   constraint = "Xeon-Gold-6338"
+
+Outside FIT, ``partition = "comp"``, and ``qos`` can go. ``account`` can go
+too if you have one project: Slurm charges your default account, which
+``scut doctor`` names.
+
+.. _M3 resources: https://docs.erc.monash.edu/Compute/HPC/M3/RunningJobsOnM3/SpecifyingResources/
+.. _M3 partitions: https://docs.erc.monash.edu/Compute/HPC/M3/RunningJobsOnM3/PartitionsAndQOS/
+.. _M3 mon_qos: https://docs.erc.monash.edu/Compute/HPC/M3/Software/HelpfulCommands/mon_qos/
+.. _M3 quotas: https://docs.erc.monash.edu/Compute/HPC/M3/Files/StorageQuotas/
+.. _M3 dirs: https://docs.erc.monash.edu/Compute/HPC/M3/Files/KeyDirectories/
+.. _M3 python: https://docs.erc.monash.edu/Compute/HPC/M3/Software/Python/
+.. _M3 batch: https://docs.erc.monash.edu/Compute/HPC/M3/RunningJobsOnM3/BatchJobs/
+.. _M3 how: https://docs.erc.monash.edu/Compute/HPC/M3/GettingStarted/HowM3Works/
+.. _M3 overquota: https://docs.erc.monash.edu/Compute/HPC/M3/Files/RunOverQuota/
+
+Nodes and CPUs
+==============
+
+CPU partitions
+   ``comp``, the default: 79 nodes, up to 96 CPUs/node (`M3 partitions`_).
+   Also ``m3i``, ``m3j``, ``m3m``, ``short``, and others. FIT projects have
+   their own: ``fitc`` (CPU) and ``fit`` (GPU) (Jip, 2026-11-13).
+
+CPU types within a partition
+   Mixed. ``comp`` has Intel (``cascadelake``, ``skylake``,
+   ``Xeon-Gold-6150``, ``Xeon-Gold-6338``) and AMD (``EPYC9534``,
+   ``genoa``) nodes; ``fitc`` has 24 Intel ``Xeon-Gold-6338`` nodes and 6
+   AMD ``milan`` nodes (Jip, 2026-11-13). For timings, pin one type with
+   ``[slurm] constraint``, e.g. ``"Xeon-Gold-6338"`` on ``fitc``
+   (:doc:`../timing`). ``scut doctor`` lists each partition's kinds of node.
+
+Selecting a CPU type
+   ``--constraint``, e.g. ``intel``. Intel-built binaries can fail on AMD
+   with "illegal instruction" (`M3 resources`_). Every node has the feature
+   ``r9``, and M3 adds ``&r9`` to each job's constraint itself, so
+   ``squeue`` shows ``(Xeon-Gold-6338)&r9`` for the one above; it changes
+   nothing (Jip, 2026-11-13).
+
+Hyper-threading
+   Off on all nodes (`M3 resources`_).
+
+Accounts, QOS and limits
+========================
+
+How scut reads these is on :doc:`../slurm`.
+
+``--account``
+   The account is the project (e.g. ``co33``) (`M3 mon_qos`_). With one
+   project it can be left out, and the default account is charged; with
+   more than one, FIT jobs must name theirs (Jip, 2026-11-13).
+
+QOS
+   About six per user. M3's documentation says "you should never need to
+   ask for a specific QoS" (`M3 mon_qos`_), but ``fitc`` needs
+   ``--qos=fitcq``: set ``[slurm] qos = "fitcq"`` (Jip, 2026-11-13).
+
+Limits
+   QOS ``normal``: ``MaxJobsPU`` 1000, ``MaxTRESPU`` cpu=256, ``MaxWall`` 7
+   days, no ``MaxSubmitPU``. The association: ``MaxSubmit`` 1000,
+   ``MaxJobs`` 500 (Jip, 2026-11-13). Which applies depends on the QOS: under
+   ``normal``, its 1000 running; under ``fitcq``, which sets no
+   ``MaxJobsPU``, the association's 500. ``scut doctor`` resolves them for
+   QOS ``normal`` only, so on ``fitc`` read its "running at once" as 500.
+
+``MaxArraySize``
+   1001 (Jip, 2026-11-13); scut's arrays are cut to it.
+
+Software
+========
+
+System ``python3``
+   ``/usr/bin/python3`` is 3.9.25 (Jip, 2026-11-13): the wrapper runs under
+   it as it is.
+
+uv
+   Installed already, ``/usr/local/bin/uv`` (0.13.5 on 2026-11-13).
+   ``~/.local/bin``, where ``uv tool install`` puts ``scut``, is not on
+   ``PATH``, also not in a login shell: run ``uv tool update-shell`` once
+   (:doc:`../install`).
+
+Storage
+=======
+
+Home
+   15 GB soft / 20 GB hard, not backed up (`M3 quotas`_). Keep uv's files
+   elsewhere (:doc:`../install`).
+
+Project storage
+   ``/projects/<id>``, 500 GB, backed up (`M3 quotas`_, `M3 dirs`_). It is
+   a link to ``/fs04/<id>``, which is the path ``scut doctor`` shows, and
+   compute nodes mount it (Jip, 2026-11-13). ``/projects/<id>/$USER`` does
+   not exist until you create it.
+
+Scratch
+   ``/scratch2/<id>``, 3 TB, not backed up; the real path is
+   ``/fs04/scratch2/<id>`` (Jip, 2026-11-13). ``/scratch`` was retired in
+   April 2025 (`M3 quotas`_, `M3 dirs`_).
+
+Per-job local disk
+   Each job gets a private ``/tmp`` on the node's local NVMe disk, deleted
+   when the job ends, and ``TMPDIR=/tmp`` inside a job; on the login node
+   both ``TMPDIR`` and ``TEMPDIR`` are unset (Jip, 2026-11-13).
+
+Reading inputs from the shared filesystem
+   It has distorted timings: in an earlier study on ``fitc``, reading
+   inputs added 1 to 11 s to MiniZinc runs, once 77 s, and copying the
+   inputs to the job's ``/tmp`` first removed it (Jip, 2026-11-13). scut
+   does not do that copy for you yet.
+
+Rules and behaviour
+===================
+
+Login nodes
+   "We will kill any heavyweight processes that we find on the login node and
+   notify you when this happens" (`M3 how`_).
+
+Slurm
+   26.05.4. ``KillWait`` 20 s, so ``scut doctor`` suggests time limits of
+   at least 2 minutes; ``OverTimeLimit`` 1 minute (Jip, 2026-11-13).
+
+Preemption
+   ``preempt/qos``, mode ``REQUEUE`` (Jip, 2026-11-13): a job may be stopped
+   for a higher-priority one and started again. scut does not handle a
+   restarted task yet: its second start overwrites the first's ``stdout``
+   (`#71 <https://github.com/k-sidorov/scut/issues/71>`__).
+
+sbatch requirements
+   Not stated.
+
+Slurm mail
+   Not checked.
+
+Compute-node network
+   **Unconfirmed.**
+
+Accounting tools
+   ``sacct``, ``jobstats``, ``show_cluster``, ``mon_qos``, ``smux``
+   (`M3 mon_qos`_).

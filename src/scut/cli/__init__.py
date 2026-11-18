@@ -16,6 +16,7 @@ Verbs, in the order a campaign uses them::
     scut schedule list                           # what is scheduled, and how it went
     scut alerts                                  # what happened while nobody watched
     scut agent-help                              # the operating manual for agents
+    scut doctor [--todo]                         # what scut infers about this machine
 
 ``plan``/``submit``/``status``/``view``/``nodes``/``collect`` default to
 ``<experiment_root>/latest/tasks.json`` when given no path, because that is the
@@ -243,6 +244,8 @@ def _build(
                 # two job arrays -- which would reintroduce the confound the ordering
                 # exists to remove.
                 "variants_per_instance": per_instance,
+                # As run_dir strings begin with it, so a copy can be re-rooted.
+                "campaign_dir": str(version_dir),
                 **wrapper,
                 "tasks": task_list,
             },
@@ -251,6 +254,9 @@ def _build(
     )
 
     version.update_latest_symlink(experiment_root, version_dir)
+    from scut import campaigns
+
+    campaigns.record(tasks_path, Path(args.config))
     if args.json:
         print(
             json.dumps(
@@ -287,6 +293,7 @@ def cmd_plan(args: argparse.Namespace) -> int:
     print(f"  per input       {data.get('variants_per_instance', '?')} variants")
     inputs = len(task_list) // max(1, data.get("variants_per_instance", 1))
     print(f"  inputs          {inputs}")
+    _print_arrays(data)
     if data.get("factors"):
         print(
             "  factors         " + ", ".join(f"{k}({len(v)})" for k, v in data["factors"].items())
@@ -311,6 +318,23 @@ def cmd_plan(args: argparse.Namespace) -> int:
     checks = halt.node_checks(data, path)
     print("    argv      " + " ".join(tasks_mod.task_argv(t, wrapper, checks)))
     return 0
+
+
+def _print_arrays(data: TasksFile) -> None:
+    """How ``submit`` would cut the pending tasks into arrays, before the
+    cluster's limits and the quota (which only ``submit`` reads) lower it."""
+    configured = data["slurm"].get("array_size")
+    size = configured if isinstance(configured, int) and configured > 0 else slurm.CHUNK
+    per = max(1, int(data.get("variants_per_instance", 1)))
+    aligned = (size // per) * per or size  # whole inputs, as submit cuts them
+    pending = sum(1 for t in data["tasks"] if t["status"] == "pending")
+    source = "[slurm] array_size" if size == configured else "scut's default"
+    print(f"  arrays          up to {size} tasks ({source}), cut at whole inputs")
+    if pending:
+        print(
+            f"                  {pending} pending tasks make {-(-pending // aligned)} array(s), "
+            f"or more if the cluster's limits or the quota are lower"
+        )
 
 
 _LOCAL_ONLY = ("at", "until", "jobs", "json")
@@ -475,7 +499,7 @@ def cmd_schedule_cancel(args: argparse.Namespace) -> int:
 
 
 def cmd_agent_help(args: argparse.Namespace) -> int:
-    from scut import agent_help
+    from scut.agents import manual as agent_help
 
     if args.install_skill:
         path = agent_help.install_skill()
@@ -485,10 +509,32 @@ def cmd_agent_help(args: argparse.Namespace) -> int:
             print(path)
         return 0
     agent_help.warn_if_skill_stale()
-    text = agent_help.text()
+    out: dict[str, Any] = {"scut_version": __version__}
+    if args.topic == "brief":
+        from scut.agents import briefing
+
+        found = briefing.brief(Path.cwd(), show_all=args.show_all)
+        out["briefing"], text = found.to_json(), found.text()
+    elif args.topic is not None:
+        found_chapter = agent_help.chapter(args.topic)
+        out["chapter"], text = found_chapter.id, found_chapter.body
+    elif args.show_all:
+        text = agent_help.text()
+    else:
+        out["chapters"] = [
+            {"id": c.id, "situation": c.situation, "summary": c.summary, "command": c.command}
+            for c in agent_help.chapters()
+        ]
+        text = agent_help.onboarding()
+        if not args.no_brief:
+            from scut.agents import briefing
+
+            found = briefing.brief(Path.cwd())
+            out["briefing"] = found.to_json()
+            text += "\n" + found.text()
     advice = agent_help.harness_advice()
     if args.json:
-        out: dict[str, str] = {"scut_version": __version__, "text": text}
+        out["text"] = text
         if advice:
             out["tell_the_user"] = advice
         print(json.dumps(out))
@@ -545,17 +591,17 @@ def cmd_alerts_ack(args: argparse.Namespace) -> int:
 
 
 def cmd_alerts_test(args: argparse.Namespace) -> int:
-    from scut import notify
+    from scut.alerts import delivery, settings
 
-    cfg = notify.load()
-    if cfg is None or not any(True for _ in notify.channels(cfg)):
+    cfg = settings.load()
+    if cfg is None or not any(True for _ in settings.channels(cfg)):
         raise Refusal(
-            f"no push channels: {notify.config_path()} does not exist or sets up none",
-            "write it as the README's section on alerts shows; without it, alerts are only "
-            "shown by the banner",
+            f"no push channels: {settings.config_path()} does not exist or sets up none",
+            "write it as the Alerts page of scut's docs (docs/user/alerts.rst) shows; without it, "
+            "alerts are only shown by the banner",
         )
-    results = notify.try_all(cfg)
-    advice = notify.advice(cfg)
+    results = delivery.try_all(cfg)
+    advice = settings.advice(cfg)
     if args.json:
         print(json.dumps({"channels": results, "advice": advice}, indent=2))
     else:
@@ -676,7 +722,10 @@ def cmd_collect(args: argparse.Namespace) -> int:
 
 def cmd_nodes(args: argparse.Namespace) -> int:
     return nodes.collect(
-        _default_tasks_path(args.tasks_path), output=args.output, sacct_file=args.sacct_file
+        _default_tasks_path(args.tasks_path),
+        output=args.output,
+        sacct_file=args.sacct_file,
+        sinfo_file=args.sinfo_file,
     )
 
 
@@ -704,6 +753,14 @@ def cmd_replay(args: argparse.Namespace) -> int:
     argv = ["replay", "--parser", args.parser]
     argv += ["--root", args.root] if args.root else ["--run-dir", args.run_dir]
     return wrap.main(argv)
+
+
+def cmd_doctor(args: argparse.Namespace) -> int:
+    """No campaign argument: the doctor is about the machine, and is run before
+    there is any campaign on it."""
+    from scut import doctor
+
+    return doctor.main(json_out=args.json, todo=args.todo)
 
 
 def _here() -> str:
@@ -863,7 +920,21 @@ def _add_schedule_parser(sub: Subcommands) -> None:
 
 
 def _add_agent_help_parser(sub: Subcommands) -> None:
-    ah = sub.add_parser("agent-help", help="operating instructions for an AI agent driving scut")
+    ah = sub.add_parser(
+        "agent-help",
+        help="operating instructions for an AI agent driving scut",
+        description="With no TOPIC: the onboarding page, the index of chapters by "
+        "situation, and a briefing on this checkout. TOPIC is a chapter from the index, "
+        "or `brief` for the briefing alone.",
+    )
+    ah.add_argument("topic", nargs="?", metavar="TOPIC", help="a chapter, or `brief`")
+    ah.add_argument(
+        "--all",
+        dest="show_all",
+        action="store_true",
+        help="every chapter (no TOPIC); with `brief`, every entry",
+    )
+    ah.add_argument("--no-brief", action="store_true", help="leave the briefing out")
     ah.add_argument("--json", action="store_true")
     ah.add_argument(
         "--install-skill",
@@ -985,6 +1056,13 @@ def _add_nodes_parser(sub: Subcommands) -> None:
         default=None,
         help="read sacct output from a file instead of invoking it",
     )
+    n.add_argument(
+        "--sinfo-file",
+        type=Path,
+        default=None,
+        help="read node features (`sinfo -N -h -o '%%N|%%P|%%l|%%f'`) from a file; "
+        "with --sacct-file, the only source of them",
+    )
     n.set_defaults(func=cmd_nodes)
 
 
@@ -1013,6 +1091,18 @@ def _add_replay_parser(sub: Subcommands) -> None:
     rp.set_defaults(func=cmd_replay)
 
 
+def _add_doctor_parser(sub: Subcommands) -> None:
+    d = sub.add_parser(
+        "doctor",
+        help="what scut infers about this machine (read-only; paste it when asking for help)",
+    )
+    d.add_argument(
+        "--todo", action="store_true", help="only what to do: every finding's remedy, in one list"
+    )
+    d.add_argument("--json", action="store_true")
+    d.set_defaults(func=cmd_doctor)
+
+
 _SUBCOMMANDS = (
     _add_build_parser,
     _add_plan_parser,
@@ -1026,6 +1116,7 @@ _SUBCOMMANDS = (
     _add_nodes_parser,
     _add_run_parser,
     _add_replay_parser,
+    _add_doctor_parser,
 )
 
 

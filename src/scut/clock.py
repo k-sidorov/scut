@@ -61,3 +61,22 @@ def iso(t: datetime) -> str: ...
 def iso(t: None) -> None: ...
 def iso(t: datetime | None) -> str | None:
     return t.isoformat(timespec="seconds") if t else None
+
+
+#: The month names for `in_words`, not ``%b``: that one follows the locale.
+_MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+
+
+def in_words(t: datetime) -> str:
+    """A time for a sentence: ``Nov 11, 2026 at 08:07:58 (UTC+01)``.
+
+    The offset is kept, not converted: the machine's clock is what its logs show."""
+    zone = ""
+    offset = t.utcoffset()
+    if offset is not None:
+        minutes = int(offset.total_seconds()) // 60
+        hours, rest = divmod(abs(minutes), 60)
+        sign = "-" if minutes < 0 else "+"
+        zone = f"{sign}{hours:02d}" + (f":{rest:02d}" if rest else "") if minutes else ""
+        zone = f" (UTC{zone})"
+    return f"{_MONTHS[t.month - 1]} {t.day}, {t.year} at {t:%H:%M:%S}{zone}"

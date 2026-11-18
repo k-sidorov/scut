@@ -23,6 +23,6 @@ def own_home(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.Monke
     monkeypatch.setenv("XDG_STATE_HOME", str(base / "state"))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(base / "config"))
     # Not "run by Claude Code" (these tests may well be), and not its real
-    # settings: `agent_help.harness_advice` reads both.
+    # settings: `agents.manual.harness_advice` reads both.
     monkeypatch.delenv("CLAUDECODE", raising=False)
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(base / "claude"))

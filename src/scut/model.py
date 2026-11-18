@@ -57,7 +57,6 @@ class Task(TypedDict):
     # Older files predate these; readers default them (see `tasks.task_argv`).
     redirect: NotRequired[bool]
     output_envs: NotRequired[bool]
-    wrapped: NotRequired[bool]
     # Only present when the program declares products.
     products: NotRequired[list[str]]
     produced: NotRequired[bool]
@@ -120,6 +119,12 @@ class SlurmTable(TypedDict, total=False):
     experiment_name: str
     partition: str
     account: str
+    #: ``sbatch --constraint``: node features, e.g. a CPU type on a mixed partition.
+    constraint: str
+    #: ``sbatch --qos``, for a site where the default QOS is not the one to use.
+    qos: str
+    #: Tasks per array, instead of scut's default (``submit.slurm.CHUNK``).
+    array_size: int
 
 
 class ResourceLimitsTable(TypedDict, total=False):
@@ -216,6 +221,10 @@ class TasksFile(TypedDict):
     # Only present when the config declares dependencies; a file without it is
     # not checked at submit (see `scut.dependencies`).
     dependencies: NotRequired[dict[str, DependencyRecord]]
+    # The numbered dir this was built in, as written into every run_dir.  A
+    # reader of a campaign copied elsewhere (`products.read_campaign`) puts
+    # run dirs back under wherever tasks.json now is.  Older files lack it.
+    campaign_dir: NotRequired[str]
 
 
 class HaltPoint(StrEnum):
@@ -347,7 +356,7 @@ class NodeChecks:
 
 @dataclass(frozen=True, slots=True)
 class ProgramSpec:
-    """One ``[program.<name>]``, either schema, normalised (see `config.program_spec`)."""
+    """One ``[program.<name>]``, with its defaults filled in (see `config.program_spec`)."""
 
     command: list[str]
     parser: str | None
@@ -355,8 +364,6 @@ class ProgramSpec:
     output_envs: bool
     #: Files the run must leave in its run dir to count as ``produced``.
     products: list[str]
-    #: False for the legacy schema, whose command already invokes a wrapper.
-    wrapped: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -437,7 +444,15 @@ class SlurmSpec:
 
     experiment_name: str
     partition: str
-    account: str
+    #: Optional: without it Slurm charges the user's default account, which
+    #: on some clusters is a restrictive one (DelftBlue's innovation).
+    account: str | None = None
+    #: Passed to sbatch only when set: campaigns without them submit as before.
+    constraint: str | None = None
+    qos: str | None = None
+    #: Tasks per array; None for scut's default.  The cluster's limits and the
+    #: quota can only lower it (`limits.array_size`).
+    array_size: int | None = None
 
 
 @dataclass(frozen=True, slots=True)

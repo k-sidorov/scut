@@ -384,8 +384,9 @@ def fake_slurm(monkeypatch):
             return SimpleNamespace(job_id=f"9_{len(sent)}")
 
     monkeypatch.setitem(sys.modules, "submitit", SimpleNamespace(AutoExecutor=Executor))
-    monkeypatch.setattr(slurm, "get_submit_quota", lambda: 100)
+    monkeypatch.setattr(slurm, "get_submit_quota", lambda *_a, **_k: 100)
     monkeypatch.setattr(slurm, "current_submitted_count", lambda: 0)
+    monkeypatch.setattr(slurm, "cluster_config", lambda: "")
     return sent
 
 

@@ -7,3 +7,5 @@ uv run --locked ruff check
 uv run --locked mypy
 uv run --locked coverage run -m pytest
 uv run --locked coverage report
+# The docs: -W makes every warning an error, -n every broken reference.
+uv run --locked --group docs sphinx-build -W -n --keep-going -q docs docs/_build/html

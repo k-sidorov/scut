@@ -18,8 +18,8 @@ import pytest
 from loguru import logger
 from test_schedule import build_sleeper
 
-from scut import alerts, notify, tally
-from scut.alerts import ArrayFinished, Severity
+from scut import alerts, tally
+from scut.alerts import ArrayFinished, Severity, settings
 from scut.config import ScutError
 from scut.model import TaskRef, TasksFile
 from scut.submit import slurm
@@ -189,6 +189,10 @@ def test_the_last_task_of_each_array_reports_it_and_the_last_of_all_the_campaign
     assert second.what() == "tasks 3-4 of 4 finished, 1 failed"
     assert second.failed_by_host == {socket.gethostname(): 1}
     assert second.failed_run_dirs == [data["tasks"][3]["run_dir"]]
+    failed = data["tasks"][3]
+    assert second.failed_runs == [
+        alerts.FailedRun(4, failed["program"], failed["factors"], failed["file"])
+    ], "a mail names the factors and the input of what failed"
     assert max(a.severity for a in alerts.load_all() if a.kind == "array.finished") == (
         Severity.WARNING
     )
@@ -231,9 +235,9 @@ def test_no_campaign_finished_while_tasks_are_pending(campaign, monkeypatch):
 
 def test_the_array_mail_goes_out_from_the_node(campaign, monkeypatch):
     tasks, data = campaign
-    notify.config_path().parent.mkdir(parents=True)
-    notify.config_path().write_text('[mail]\nto = "me@example.org"\nmin_severity = "info"\n')
-    monkeypatch.setattr("scut.notify.shutil.which", lambda _: "/bin/mail")
+    settings.config_path().parent.mkdir(parents=True)
+    settings.config_path().write_text('[mail]\nto = "me@example.org"\nmin_severity = "info"\n')
+    monkeypatch.setattr("scut.alerts.channels.shutil.which", lambda _: "/bin/mail")
     mails: list[list[str]] = []
     real_run = subprocess.run
 
@@ -243,7 +247,7 @@ def test_the_array_mail_goes_out_from_the_node(campaign, monkeypatch):
             return subprocess.CompletedProcess(argv, 0, "", "")
         return real_run(argv, **kw)
 
-    monkeypatch.setattr("scut.notify.subprocess.run", fake_run)
+    monkeypatch.setattr("scut.alerts.channels.subprocess.run", fake_run)
     run_task(monkeypatch, tasks, data, 1, "900", 1)
     assert mails == [
         [

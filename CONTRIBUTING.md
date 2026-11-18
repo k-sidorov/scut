@@ -54,3 +54,75 @@ about behaviour. The rules they enforce:
 - `ruff format` was applied to the whole tree in one commit; run
   `git config blame.ignoreRevsFile .git-blame-ignore-revs` once so `git blame`
   looks through it.
+
+## Rehearsals on a real cluster
+
+The suite runs as if there were no Slurm, so it cannot catch what only a real
+cluster does: which processes a signal reaches, what `sacct` reports, how long
+`KillWait` is. A PR that changes **Slurm-specific behaviour** therefore comes
+with a *rehearsal*: a fix for a bug seen only under Slurm, a feature that only
+means something there, or any change to what runs on a compute node under
+sbatch (`submit/slurm.py`, `run_one`, the wrapper's signal handling,
+`limits.py`, `nodes.py`).
+
+You do not need a cluster account to write one. You write it; a maintainer
+runs it on DelftBlue and posts the result on the PR.
+
+### What a rehearsal is
+
+Two files in the PR, under `rehearsals/<slug>/`:
+
+- **`sweep.toml`**, a scut config that shows the behaviour, with
+  `experiment_name = "rehearsal-<slug>"`. Its `[slurm]` `partition` and
+  `account` are `${partition}` and `${account}`, filled in by whoever runs it,
+  so it is not tied to one cluster.
+- **`check.py`**, which decides whether the behaviour was there. It is run
+  as `python3 check.py <campaign dir> [<sacct file>]` once the job has left
+  the queue. The campaign dir holds `tasks.json`; the sacct file, when given,
+  holds the output of
+  `sacct -X -P -j <job> -o JobID,State,ExitCode,DerivedExitCode,Elapsed`
+  (absent for a local run). It prints one line saying what it found, and
+  exits 0 if that is what the change should produce, nonzero otherwise. Its
+  docstring says what it shows and what it finds on master instead. Like the
+  wrapper, it is stdlib-only and runs on Python 3.9.
+
+A rehearsal must be:
+
+- **Minimal.** scut, `bash` and coreutils; no data, no packages, nothing beyond
+  the `python3` the wrapper needs. One task, or as few as show the behaviour;
+  1 CPU, about 100 MB, and the shortest time limit that shows it (short jobs
+  get backfilled sooner). The input can be the config itself.
+- **Unattended.** The queue can take hours, so no step waits for the job to
+  start or times anything by hand: the job triggers what is tested itself (the
+  program kills its own wrapper, or sleeps past its limit), and `check.py` only
+  reads files.
+- **Two-sided.** On master, `check.py` exits nonzero, or the config is
+  refused because the feature does not exist yet; the docstring says which.
+  A rehearsal that passes on master tests nothing.
+- **Tried locally** as far as it can be (`scut submit --local`, or
+  `src/scut/wrap.py` run directly), and the PR says what that showed.
+
+### Running one
+
+A rehearsal is run so that it cannot disturb other rehearsals or anyone's real
+campaigns:
+
+- **In its own directory**, `~/scut-rehearsals/<PR>/`, holding the campaigns
+  and a venv.
+- **With its own scut**: a venv installed from the PR's head commit, never
+  `uv tool install`. A queued job checks the scut and the wrapper that
+  submitted it, so installing a branch over your own scut halts every campaign
+  you have queued. For the same reason, don't reinstall into a venv whose job
+  is still queued. A comparison with master gets a second venv.
+- **With its own state**: `export XDG_STATE_HOME="$R/state"` in the shell that
+  builds and submits, which sbatch passes on to the job. The branch's scut then
+  writes its alert records and registry entry there, not into the store your
+  installed scut reads. Your alert config stays shared, so the rehearsal's
+  push alerts reach you as any campaign's do; `scut alerts mute` silences one.
+- **Cancelled only by job id**, never by user or by name pattern.
+
+Then run `check.py` on each campaign once `sacct` shows its job has ended,
+post its line and the `sacct` line on the PR, and remove `~/scut-rehearsals/<PR>/`
+once nothing of it is queued. A `scripts/rehearse` that does all of this is
+planned.
+

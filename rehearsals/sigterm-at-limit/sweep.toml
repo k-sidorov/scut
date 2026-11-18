@@ -1,0 +1,34 @@
+# Slurm's SIGTERM must reach the run, which then writes its outcome.
+#
+# Slurm sends SIGTERM only to the process srun started (DelftBlue,
+# 2026-11-10), which under scut is submitit's Python in run_one.  Both arms
+# get it at once, so neither waits for the time limit, and neither is cut
+# short by submitit's SIGUSR2 before it (#59).
+#
+#   python3 check.py experiments/latest [sacct.txt]
+experiment_root = "${here}/experiments"
+
+# scut needs an input; this file is it, and the programs ignore it ($0 of bash -c).
+[input.self]
+arguments = ["config", "path|${here}/*.toml"]
+
+# Sends SIGTERM to the process srun started, as Slurm does at the limit: the
+# wrapper's parent.  Kill's argument is unquoted, since ps pads it with spaces.
+[program.term-to-srun-task]
+command = ["bash", "-c", "echo started; kill -TERM $(ps -o ppid= -p $PPID); sleep 600", "${input}"]
+
+# Cancels its own array task, by job id: Slurm's own SIGTERM, KillWait, SIGKILL.
+[program.scancel]
+command = ["bash", "-c", "echo started; scancel \"$SLURM_JOB_ID\" || exit 3; sleep 600", "${input}"]
+
+[slurm]
+experiment_name = "rehearsal-sigterm-at-limit"
+partition = "${partition}"
+account = "${account}"
+
+[resource_limits]
+# Long enough that submitit's SIGUSR2 (90-150 s before the limit) comes well
+# after both arms have been signalled.
+time_limit_minutes = 5
+cpus = 1
+mem_per_cpu = 100

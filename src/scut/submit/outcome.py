@@ -22,7 +22,7 @@ class State(StrEnum):
     """The state of one scheduled local run, as ``scut schedule list`` reports it.
 
     A `StrEnum`, so that it is stored and printed as its plain value
-    (``"done"``) and compares equal to it.  ``agent_help.md`` must document
+    (``"done"``) and compares equal to it.  the agent-help manual must document
     each one; a test holds it to that.
     """
 

@@ -8,3 +8,4 @@ build/
 .scut/
 src/scut/_version.py
 .coverage
+docs/_build/

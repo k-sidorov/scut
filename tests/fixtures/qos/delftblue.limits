@@ -1,0 +1,2 @@
+innovation|1|10|1-00:00:00|cpu=64,gres/gpu=2,mem=250G,node=2
+research-eemcs-st|64|1000|5-00:00:00|cpu=2400,gres/gpu=8,mem=10000G,node=50

@@ -627,3 +627,46 @@ def test_run_names_keep_program_and_variant_when_they_distinguish():
     ]
     one: Any = [{"id": "p/arm=x/cases/i", "program": "p", "factors": {"arm": "x"}}]
     assert products.run_names(one) == {"p/arm=x/cases/i": "cases/i"}
+
+
+# --------------------------------------------------------------------------
+# A campaign copied to another machine
+# --------------------------------------------------------------------------
+
+
+def test_a_moved_campaign_stays_readable(tmp_path, capsys):
+    """Run at one site, analysed at another: the campaign directory is copied
+    over and the original is gone. status, collect and nodes --sacct-file
+    must still read it, though tasks.json records the original's paths."""
+    import shutil
+
+    there = tmp_path / "there"
+    cfg = setup(there, program("w", "write"))
+    assert build(there, cfg) == 0
+    tasks = tasks_json(there)
+    local.run_local(tasks)
+    data = json.loads(tasks.read_text())
+    for i, t in enumerate(data["tasks"]):  # as Slurm leaves them: settled by readers
+        t["slurm_job_id"], t["status"] = f"77_{i}", "submitted"
+        del t["produced"]
+    tasks.write_text(json.dumps(data))
+
+    here = tmp_path / "here" / "experiments"
+    shutil.copytree(there / "experiments", here, symlinks=True)
+    shutil.rmtree(there)
+    moved = here / "latest" / "tasks.json"
+
+    code, out = json_out(capsys, ["status", str(moved), "--json"])
+    assert code == 0
+    assert out["counts"] == {"done": 2}
+
+    corpus = tmp_path / "corpus"
+    code, out = json_out(capsys, ["collect", str(moved), "--into", str(corpus), "--json"])
+    assert code == 0, out
+    assert out["collected"] == 2
+    assert sorted(p.name for p in (corpus / "cases").iterdir()) == ["a", "b"]
+
+    sacct = tmp_path / "sacct.txt"
+    sacct.write_text("77_0|n1|COMPLETED|00:00:01\n77_1|n2|COMPLETED|00:00:01\n")
+    assert cli.main(["nodes", str(moved), "--sacct-file", str(sacct)]) == 0
+    assert (moved.parent / "nodes.tsv").read_text().count("COMPLETED") == 2

@@ -1,0 +1,3 @@
+normal|DenyOnLimit|10000|||
+reservation|DenyOnLimit,RequiresReservation|10000|||
+gpu-a100-small|DenyOnLimit||1|cpu=4,gres/gpu=2,mem=32000M|
