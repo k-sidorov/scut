@@ -160,7 +160,8 @@ def collect(
         features = node_features(query_sinfo())
 
     out_path = output or tasks_path.parent / "nodes.tsv"
-    rows, missing = [], 0
+    rows: list[dict[str, str]] = []
+    missing = 0
     for t in submitted:
         jid = str(t["slurm_job_id"])
         row = acct.get(jid, NO_ROW)
@@ -171,35 +172,37 @@ def collect(
         variant = "+".join(f"{k}={v}" for k, v in (t.get("factors") or {}).items())
         instance = t["id"].split("/")[-1]
         rows.append(
-            (
-                t["id"],
-                program,
-                variant,
-                instance,
-                jid,
-                row.node,
-                row.state,
-                row.elapsed,
-                features.get(row.node, ""),
-            )
+            {
+                "task_id": t["id"],
+                "program": program,
+                "variant": variant,
+                "instance": instance,
+                "slurm_job_id": jid,
+                "node": row.node,
+                "state": row.state,
+                "elapsed": row.elapsed,
+                "features": features.get(row.node, ""),
+            }
         )
 
     with out_path.open("w", newline="") as f:
-        out = csv.writer(f, delimiter="\t", lineterminator="\n")
-        out.writerow(HEADER)
+        out = csv.DictWriter(f, fieldnames=HEADER, delimiter="\t", lineterminator="\n")
+        out.writeheader()
         out.writerows(rows)
 
     # The headline number: of inputs whose arms all have a node, how many shared one.
-    from .snapshot import Placement, colocation  # lazily: `cli` imports this for every command
+    from .snapshot.model import (
+        Colocation,
+        Placement,
+    )  # lazily: `cli` imports this for every command
 
-    co = colocation(
-        Placement(instance, f"{program}/{variant}", node)
-        for _, program, variant, instance, _, node, _, _, _ in rows
+    co = Colocation.of(
+        Placement(r["instance"], f"{r['program']}/{r['variant']}", r["node"]) for r in rows
     )
     hardware: dict[str, set[str]] = {}  # input -> the feature sets its arms ran on
-    for _, _, _, instance, _, _, _, _, feats in rows:
-        if feats:
-            hardware.setdefault(instance, set()).add(feats)
+    for r in rows:
+        if r["features"]:
+            hardware.setdefault(r["instance"], set()).add(r["features"])
     if co.complete:
         logger.info(
             f"co-located: {co.same}/{co.complete} "

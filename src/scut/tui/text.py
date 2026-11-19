@@ -10,7 +10,8 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import TextIO
 
-from scut.snapshot import IMBALANCE, MISSING_KINDS, STATES, ArmProgress, Poller, Snapshot
+from scut.snapshot.model import IMBALANCE, MISSING_KINDS, STATES, ArmProgress, Snapshot
+from scut.snapshot.poller import Poller
 
 
 def number(n: int) -> str:

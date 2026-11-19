@@ -20,7 +20,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from scut.model import Task, TasksFile
-from scut.snapshot import Snapshot, TaskView
+from scut.snapshot.model import Snapshot, TaskView
 from scut.tasks import task_argv
 from scut.wrap import OUTCOME_FILE
 

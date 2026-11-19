@@ -652,11 +652,11 @@ def cmd_alerts_kinds(args: argparse.Namespace) -> int:
 
 
 def cmd_status(args: argparse.Namespace) -> int:
-    from scut import snapshot
+    from scut.snapshot.poller import Poller
     from scut.tui import text
 
     path = _default_tasks_path(args.tasks_path)
-    poller = snapshot.Poller(path, slurm=_ask_slurm(args))
+    poller = Poller(path, slurm=_ask_slurm(args))
     if args.watch:
         interval = _interval(args)
         return text.watch(poller, interval, out=sys.stdout, clear=_can_redraw())

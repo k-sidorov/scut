@@ -14,7 +14,8 @@ from typing import Any
 from test_schedule import build_sleeper
 from textual.widgets import Collapsible, DataTable, Static
 
-from scut.snapshot import Poller, Snapshot
+from scut.snapshot.model import Snapshot
+from scut.snapshot.poller import Poller
 from scut.submit import local
 from scut.tui import details
 from scut.tui.app import DetailsScreen, ViewApp

@@ -19,14 +19,19 @@ from typing import Any
 import pytest
 from test_schedule import build_sleeper, tasks_of
 
-from scut import cli, snapshot
+from scut import cli
+from scut import clock as scut_clock
+from scut.snapshot import poller as poller_module
+from scut.snapshot import views
+from scut.snapshot.model import AcctRow, Backlog, Colocation, Loading, QueueRow, Snapshot, TaskView
+from scut.snapshot.poller import Poller, parse_sacct, parse_squeue
 from scut.submit import local, slurm
 from scut.tui import MIN_INTERVAL, details, text
 
 NOW = datetime(2026, 10, 28, 14, 0, 0, tzinfo=timezone(timedelta(hours=1)))
 
 
-def task(tid: str, arm: str = "x", status: str = "pending", **extra) -> dict:
+def task(tid: str, arm: str = "x", status: str = "pending", **extra) -> Any:  # a partial Task
     """A partial Task: what the snapshot reads of one."""
     program = tid.partition("/")[0]
     return {
@@ -40,11 +45,7 @@ def task(tid: str, arm: str = "x", status: str = "pending", **extra) -> dict:
     }
 
 
-def data_of(*tasks: dict) -> Any:  # a partial TasksFile
-    return {"tasks": list(tasks)}
-
-
-def view(snap: snapshot.Snapshot, tid: str) -> snapshot.TaskView:
+def view(snap: Snapshot, tid: str) -> TaskView:
     return next(v for v in snap.tasks if v.id == tid)
 
 
@@ -57,17 +58,15 @@ SQUEUE = """\
 
 
 def test_parse_squeue_keeps_reasons_of_waiting_jobs_only():
-    rows = snapshot.parse_squeue(SQUEUE)
-    assert rows["900_0"] == snapshot.QueueRow("RUNNING", "", "gpu-07", "1:02:03")
+    rows = parse_squeue(SQUEUE)
+    assert rows["900_0"] == QueueRow("RUNNING", "", "gpu-07", "1:02:03")
     assert rows["900_2"].reason == "QOSMaxSubmitJobPerUserLimit"
     assert len(rows) == 4
 
 
 def test_parse_sacct_drops_steps():
     text_ = "900_3|TIMEOUT|gpu-01|02:00:00|0:15\n900_3.batch|CANCELLED|gpu-01|02:00:00|0:15\n"
-    assert snapshot.parse_sacct(text_) == {
-        "900_3": snapshot.AcctRow("TIMEOUT", "gpu-01", "02:00:00", "0:15")
-    }
+    assert parse_sacct(text_) == {"900_3": AcctRow("TIMEOUT", "gpu-01", "02:00:00", "0:15")}
 
 
 @pytest.mark.parametrize(
@@ -81,7 +80,7 @@ def test_parse_sacct_drops_steps():
     ],
 )
 def test_missing_kind_from_sacct_state(state, kind):
-    assert snapshot.missing_kind(snapshot.AcctRow(state, "", "", "")) == kind
+    assert views.missing_kind(AcctRow(state, "", "", "")) == kind
 
 
 def test_rows_with_r_count_as_the_quota_does(monkeypatch):
@@ -96,11 +95,11 @@ def test_rows_with_r_count_as_the_quota_does(monkeypatch):
         return subprocess.CompletedProcess(argv, 0, compressed, "")
 
     monkeypatch.setattr(subprocess, "run", fake)
-    assert slurm.current_submitted_count() == len(snapshot.parse_squeue(expanded))
+    assert slurm.current_submitted_count() == len(parse_squeue(expanded))
 
 
-def test_effective_states_one_of_each():
-    data = data_of(
+def test_effective_states_one_of_each(tmp_path, monkeypatch):
+    tasks = [
         task("p/arm=x/s/a"),
         task("p/arm=y/s/a", "y", interrupted=True, last_exit_code=-15),
         task("p/arm=x/s/b", status="pending"),
@@ -111,15 +110,15 @@ def test_effective_states_one_of_each():
         task("p/arm=y/s/d", "y", "done", exit_code=0),
         task("p/arm=x/s/e", status="failed", exit_code=2),
         task("p/arm=y/s/e", "y", "submitted", job="900_5"),
-    )
-    snap = snapshot.compute(
-        data,
-        tasks_path="t.json",
+    ]
+    snap = refresh(
+        tmp_path,
+        monkeypatch,
+        tasks,
         outcomes={"p/arm=y/s/e": {"exit_code": -9, "signal": 9, "host": "gpu-02.x.org"}},
-        queue=snapshot.parse_squeue(SQUEUE),
-        acct={"900_3": snapshot.AcctRow("OUT_OF_MEMORY", "gpu-07", "00:10:00", "0:125")},
-        local_running={"p/arm=x/s/b": (NOW - timedelta(seconds=75)).isoformat()},
-        now=NOW,
+        squeue=SQUEUE,
+        sacct="900_3|OUT_OF_MEMORY|gpu-07|00:10:00|0:125\n",
+        running={"p/arm=x/s/b": (NOW - timedelta(seconds=75)).isoformat()},
     )
     got = {v.id: (v.state, v.detail) for v in snap.tasks}
     assert got == {
@@ -138,22 +137,17 @@ def test_effective_states_one_of_each():
     assert view(snap, "p/arm=y/s/e").node == "gpu-02"
     assert snap.missing == {"oom": 1, "unknown": 1}
     # The task running locally is no longer in the backlog.
-    assert snap.backlog == snapshot.Backlog(not_submitted=2, quota=None, in_use=4)
+    assert snap.backlog == Backlog(not_submitted=2, quota=1000, in_use=4)
     assert snap.started
 
 
-def test_without_slurm_a_submitted_task_says_only_that():
-    snap = snapshot.compute(
-        data_of(task("p/arm=x/s/a", status="submitted", job="1_0")),
-        tasks_path="t.json",
-        outcomes={},
-        queue=None,
-    )
+def test_without_slurm_a_submitted_task_says_only_that(tmp_path, monkeypatch):
+    snap = refresh(tmp_path, monkeypatch, [task("p/arm=x/s/a", status="submitted", job="1_0")])
     assert snap.tasks[0].state == "submitted"
     assert snap.backlog is None
 
 
-def test_arm_progress_imbalance_and_colocation():
+def test_arm_progress_imbalance_and_colocation(tmp_path, monkeypatch):
     tasks = []
     outcomes: dict[str, Any] = {}
     for i in range(10):
@@ -168,7 +162,7 @@ def test_arm_progress_imbalance_and_colocation():
                     "signal": None,
                     "host": f"n{i % 3 if arm == 'x' else 0}",
                 }
-    snap = snapshot.compute(data_of(*tasks), tasks_path="t", outcomes=outcomes, queue=None)
+    snap = refresh(tmp_path, monkeypatch, tasks, outcomes=outcomes)
     assert [(a.arm, a.finished, a.total) for a in snap.arms] == [
         ("p/arm=x", 10, 10),
         ("p/arm=y", 5, 10),
@@ -176,7 +170,7 @@ def test_arm_progress_imbalance_and_colocation():
     assert snap.imbalanced
     assert text.behind(snap) == {"p/arm=y"}
     # inputs 0..4 have both arms on a node; x ran on n{i%3}, y on n0: same for i=0, 3
-    assert snap.colocation == snapshot.Colocation(same=2, complete=5)
+    assert snap.colocation == Colocation(same=2, complete=5)
     assert snap.inputs == 10
 
 
@@ -210,13 +204,42 @@ def write_campaign(tmp_path: Path, tasks: list[dict]) -> Path:
     return path
 
 
+def refresh(
+    tmp_path: Path,
+    monkeypatch,
+    tasks: list[dict],
+    *,
+    outcomes: dict[str, dict] | None = None,
+    squeue: str | None = None,
+    sacct: str = "",
+    running: dict[str, str] | None = None,
+) -> Snapshot:
+    """One `Poller.refresh` over `tasks`, with `outcomes` written as each task's
+    ``outcome.json``, `running` as a local run's ``running.json``, and Slurm's
+    answers recorded (``squeue=None``: Slurm is not asked)."""
+    for t in tasks:
+        run_dir = tmp_path / "runs" / t["id"]
+        run_dir.mkdir(parents=True)
+        t["run_dir"] = str(run_dir)
+        if outcomes and t["id"] in outcomes:
+            (run_dir / "outcome.json").write_text(json.dumps(outcomes[t["id"]]))
+    path = write_campaign(tmp_path, tasks)
+    if running is not None:
+        local.running_path(path).write_text(
+            json.dumps({"host": socket.gethostname(), "pid": os.getpid(), "running": running})
+        )
+    monkeypatch.setattr(scut_clock, "now", lambda: NOW)
+    fake = FakeSlurm(squeue=squeue or "", sacct=sacct)
+    return Poller(path, slurm=squeue is not None, runner=fake).refresh()
+
+
 def test_poller_asks_squeue_once_per_refresh_and_never_too_often(tmp_path):
     path = write_campaign(
         tmp_path, [task(f"p/arm=x/s/i{i}", status="submitted", job=f"900_{i}") for i in range(50)]
     )
     rows = "\n".join(f"900_{i}|PENDING|Priority||0:00" for i in range(50))
     fake, clock = FakeSlurm(squeue=rows), Clock()
-    poller = snapshot.Poller(path, slurm=True, runner=fake, monotonic=clock)
+    poller = Poller(path, slurm=True, runner=fake, monotonic=clock)
     snaps = [poller.refresh() for _ in range(5)]
     assert fake.count("squeue") == 1, "refreshing faster than the floor must reuse the answer"
     assert snaps[-1].effective == {"queued": 50}
@@ -234,7 +257,7 @@ def test_poller_asks_sacct_once_for_newly_missing_tasks(tmp_path):
     # 10 are still queued; the other 10 have gone missing
     queue = "\n".join(f"900_{i}|PENDING|Priority||0:00" for i in range(10, 20))
     fake, clock = FakeSlurm(squeue=queue, sacct=acct), Clock()
-    poller = snapshot.Poller(path, slurm=True, runner=fake, monotonic=clock)
+    poller = Poller(path, slurm=True, runner=fake, monotonic=clock)
     snap = poller.refresh()
     assert fake.count("sacct") == 1, "one batched call, never one per task"
     sacct_argv = next(a for a in fake.calls if a[0] == "sacct")
@@ -265,7 +288,7 @@ def test_poller_reads_a_settled_outcome_once(tmp_path, monkeypatch):
         return real(run_dir)
 
     monkeypatch.setattr(products, "read_outcome", counted)
-    poller = snapshot.Poller(path, slurm=False)
+    poller = Poller(path, slurm=False)
     snaps = [poller.refresh() for _ in range(3)]
     assert len(reads) == 1
     assert snaps[-1].tasks[0].node == "n1"
@@ -286,7 +309,7 @@ def test_a_task_ending_during_a_refresh_is_done_not_missing(tmp_path):
             (run_dir / "outcome.json").write_text(json.dumps({"exit_code": 0, "signal": None}))
         return FakeSlurm()(argv)
 
-    snap = snapshot.Poller(path, slurm=True, runner=ends_now).refresh()
+    snap = Poller(path, slurm=True, runner=ends_now).refresh()
     assert snap.tasks[0].state == "done"
 
 
@@ -316,9 +339,9 @@ def partial_campaign(tmp_path: Path, n: int, monkeypatch) -> tuple[Path, Clock]:
 
 def test_poller_reports_partial_snapshots_from_the_top(tmp_path, monkeypatch):
     path, clock = partial_campaign(tmp_path, 4, monkeypatch)
-    partials: list[snapshot.Snapshot] = []
-    final = snapshot.Poller(path, slurm=False, monotonic=clock).refresh(partials.append)
-    assert [p.loading for p in partials] == [snapshot.Loading(n, 4) for n in range(4)]
+    partials: list[Snapshot] = []
+    final = Poller(path, slurm=False, monotonic=clock).refresh(partials.append)
+    assert [p.loading for p in partials] == [Loading(n, 4) for n in range(4)]
     for n, p in enumerate(partials):
         assert [v.state for v in p.tasks] == ["done"] * n + ["reading"] * (4 - n)
     assert final.loading is None
@@ -327,30 +350,30 @@ def test_poller_reports_partial_snapshots_from_the_top(tmp_path, monkeypatch):
 
 def test_poller_spaces_partial_snapshots_out(tmp_path, monkeypatch):
     path, clock = partial_campaign(tmp_path, 4, monkeypatch)
-    real = snapshot.compute
+    real = views.task_view
 
-    def slow_compute(*args, **kwargs):
-        clock.t += 50  # a partial snapshot costs half a read
+    def slow_view(*args, **kwargs):
+        clock.t += 12.5  # 4 tasks: a partial snapshot costs half a read
         return real(*args, **kwargs)
 
-    monkeypatch.setattr(snapshot, "compute", slow_compute)
-    partials: list[snapshot.Snapshot] = []
-    snapshot.Poller(path, slurm=False, monotonic=clock).refresh(partials.append)
+    monkeypatch.setattr(views, "task_view", slow_view)
+    partials: list[Snapshot] = []
+    Poller(path, slurm=False, monotonic=clock).refresh(partials.append)
     # After the one at 1 read, the next is due 9 x 50 s later: not before the end.
     assert [p.loading.read for p in partials if p.loading] == [0, 1]
 
 
 def test_poller_without_progress_reports_nothing_partial(tmp_path, monkeypatch):
     path, clock = partial_campaign(tmp_path, 3, monkeypatch)
-    snap = snapshot.Poller(path, slurm=False, monotonic=clock).refresh()
+    snap = Poller(path, slurm=False, monotonic=clock).refresh()
     assert snap.loading is None
     assert snap.effective == {"done": 3}
 
 
 def test_summary_of_a_partial_snapshot_is_its_progress_only(tmp_path, monkeypatch):
     path, clock = partial_campaign(tmp_path, 4, monkeypatch)
-    partials: list[snapshot.Snapshot] = []
-    snapshot.Poller(path, slurm=False, monotonic=clock).refresh(partials.append)
+    partials: list[Snapshot] = []
+    Poller(path, slurm=False, monotonic=clock).refresh(partials.append)
     lines = text.summary(partials[2])
     assert lines[0].startswith("4 tasks")
     assert lines[1].startswith("reading outcome.json: 2 / 4 ")
@@ -364,7 +387,7 @@ def test_poller_unavailable_slurm_is_said_not_hidden(tmp_path):
     def broken(argv):
         raise FileNotFoundError(argv[0])
 
-    snap = snapshot.Poller(path, slurm=True, runner=broken).refresh()
+    snap = Poller(path, slurm=True, runner=broken).refresh()
     assert snap.slurm.startswith("unavailable")
     assert snap.tasks[0].state == "submitted"
     assert "Slurm: unavailable" in text.backlog_line(snap)
@@ -374,11 +397,11 @@ def test_read_running_ignores_a_dead_run(tmp_path):
     path = tmp_path / "tasks.json"
     rec = {"pid": os.getpid(), "host": socket.gethostname(), "running": {"a": "t"}}
     local.running_path(path).write_text(json.dumps(rec))
-    assert snapshot.read_running(path) == {"a": "t"}
+    assert poller_module.read_running(path) == {"a": "t"}
     dead = subprocess.Popen([sys.executable, "-c", "pass"])
     dead.wait()
     local.running_path(path).write_text(json.dumps({**rec, "pid": dead.pid}))
-    assert snapshot.read_running(path) == {}
+    assert poller_module.read_running(path) == {}
 
 
 def test_a_local_run_leaves_no_running_file(tmp_path):
@@ -387,7 +410,7 @@ def test_a_local_run_leaves_no_running_file(tmp_path):
     assert not local.running_path(tasks_path).exists()
     assert {t["status"] for t in tasks_of(tasks_path)} == {"done", "failed"}
     # The wrapper now says where and when it ran.
-    snap = snapshot.Poller(tasks_path, slurm=False).refresh()
+    snap = Poller(tasks_path, slurm=False).refresh()
     assert all(v.node and v.elapsed for v in snap.tasks)
 
 
@@ -409,7 +432,7 @@ def test_status_watch_needs_no_textual(tmp_path):
     tasks_path = build_sleeper(tmp_path)
     code = (
         "import sys\n"
-        "from scut.snapshot import Poller\n"
+        "from scut.snapshot.poller import Poller\n"
         "from scut.tui import text\n"
         "from scut import cli\n"
         f"p = Poller(__import__('pathlib').Path({str(tasks_path)!r}), slurm=False)\n"
@@ -434,7 +457,7 @@ def test_watch_redraws_until_interrupted(tmp_path):
         if len(sleeps) == 2:
             raise KeyboardInterrupt
 
-    assert text.watch(snapshot.Poller(path, slurm=False), 60, out=out, clear=True, sleep=sleep) == 0
+    assert text.watch(Poller(path, slurm=False), 60, out=out, clear=True, sleep=sleep) == 0
     assert out.getvalue().count(text.CLEAR) == 2
     assert sleeps == [60, 60]
 
@@ -462,16 +485,15 @@ def test_interval_has_a_floor():
         ("arm=*x", "failed", ["p/arm=x/t/b"]),
     ],
 )
-def test_filters(query, state, ids):
-    snap = snapshot.compute(
-        data_of(
+def test_filters(tmp_path, monkeypatch, query, state, ids):
+    snap = refresh(
+        tmp_path,
+        monkeypatch,
+        [
             task("p/arm=x/s/a", status="done", exit_code=0),
             task("p/arm=y/s/a", "y", "failed", exit_code=1),
             task("p/arm=x/t/b", status="failed", exit_code=1, killed_by=9),
-        ),
-        tasks_path="t",
-        outcomes={},
-        queue=None,
+        ],
     )
     assert [v.id for v in details.select(snap, query, state)] == ids
 
@@ -485,7 +507,7 @@ def _details_of(tasks_path: Path, index: int, **changes: Any) -> details.TaskDet
     data.update(changes.pop("data", {}))
     t = data["tasks"][index]
     t.update(changes)
-    view = snapshot.TaskView(index=index, id=t["id"], arm="", input="", state="failed")
+    view = TaskView(index=index, id=t["id"], arm="", input="", state="failed")
     return details.details(t, view, data, tasks_path)
 
 
@@ -560,3 +582,20 @@ def test_help_imports_neither_the_snapshot_nor_textual():
     )
     done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=False)
     assert done.returncode == 0, done.stderr
+
+
+def test_outcome_cache_tells_a_miss_from_a_hit_with_nothing():
+    from scut.snapshot.outcomes import Hit, Miss, OutcomeCache
+
+    cache = OutcomeCache()
+    settled = task("p/arm=x/s/a", status="done", job="1_0")
+    waiting = task("p/arm=x/s/b", status="submitted", job="1_1")
+    assert cache.lookup(settled) == Miss()
+    cache.remember(settled, None)
+    assert cache.lookup(settled) == Hit(None), "a settled task with no file is not asked again"
+    cache.remember(waiting, None)
+    assert cache.lookup(waiting) == Miss(), "a submitted task may still get its file"
+    cache.remember(waiting, {"exit_code": 0})
+    assert cache.lookup(waiting) == Hit({"exit_code": 0})
+    resubmitted = task("p/arm=x/s/b", status="submitted", job="2_1")
+    assert cache.lookup(resubmitted) == Miss(), "a new job id is read afresh"

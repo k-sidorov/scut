@@ -1,7 +1,7 @@
 """``scut view``: one campaign, full-screen, refreshed in the background.
 
 The only module that imports Textual (see `scut.tui`).  It lays out what
-`scut.snapshot` computes and `scut.tui.details` formats, and keeps no state
+`scut.snapshot` works out and `scut.tui.details` formats, and keeps no state
 of its own: everything on screen comes from files and Slurm, so a dropped SSH
 connection costs nothing but reopening it.
 
@@ -60,7 +60,8 @@ from textual.widgets import (
 
 from scut import __version__, clock, host
 from scut.model import Task
-from scut.snapshot import Poller, Snapshot, TaskView
+from scut.snapshot.model import Snapshot, TaskView
+from scut.snapshot.poller import Poller
 from scut.tasks import task_argv
 from scut.wrap import OUTCOME_FILE
 

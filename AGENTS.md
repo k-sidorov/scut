@@ -110,7 +110,7 @@ src/scut/
   nodes.py           which node ran what, from sacct
   doctor.py          `scut doctor`: what scut infers about this machine, read-only
   limits.py          which Slurm limit applies (QOS, association, partition) and why
-  snapshot.py        a campaign as it stands now: tasks.json + outcomes + squeue/sacct, bounded load
+  snapshot/          a campaign as it stands now: model.py (the types), views.py (a task's state), outcomes.py (reading outcome.json), poller.py (squeue/sacct, bounded load)
   tui/               status --watch (text.py, no Textual) and the Textual screens:
                      app.py (`scut view`), form.py (`scut build`'s form); details.py and
                      preview.py hold their logic as plain functions
