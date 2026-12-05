@@ -92,7 +92,9 @@ Each ``[dependency.*]`` is checked as soon as its values are in, by the rules th
 applies: a work tree's branch and commit, whether it is at its ``expect``, and whether it is
 dirty (a refusal to come, or a warning with ``--allow-dirty``); whether a ``file`` is there
 and executable, and a ``command`` on ``PATH``. So is each program's first token, which every
-task starts. Nothing is hashed or run until you build.
+task starts, and the first token of the ``[postprocess]`` command, if the config has one,
+which the campaign runs when it has ended (:doc:`postprocess`); the row says so too when the
+summary is on. Nothing is hashed or run until you build.
 
 Esc aborts and remembers nothing. After the build it prints the equivalent
 ``scut build ... -D...`` command, which builds the same without asking. ``-i`` shows the form

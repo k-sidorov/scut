@@ -433,6 +433,40 @@ def test_dependencies_and_programs_are_checked_as_values_come_in(project):
     assert right.complete
 
 
+def test_the_hook_at_the_end_is_checked_when_the_config_has_one(project):
+    tmp, cfg = project
+    plan = plan_of(cfg, f"root={tmp}", f"data={tmp / 'data'}", "greeting=hi")
+    assert [c.section for c in preview.preview(plan, {}).checks] == ["program"]  # none asked for
+
+    hooked = CONFIG + (
+        '\n[postprocess]\ncommand = ["${report}", "${summary_json}"]\ntime_limit_minutes = 10\n'
+    )
+    cfg.write_text(hooked)
+    report = tmp / "report.sh"
+    report.write_text("#!/bin/sh\n")
+    plan = plan_of(cfg, f"root={tmp}", f"data={tmp / 'data'}", "greeting=hi")
+    values = {"root": str(tmp), "data": str(tmp / "data"), "greeting": "hi"}
+
+    waiting = preview.preview(plan, {**values, "report": ""}).checks[-1]
+    assert (waiting.section, waiting.name, waiting.waiting) == ("hook", "postprocess", ("report",))
+    assert [n.text for n in waiting.notes] == [preview.SUMMARY_NOTE]
+
+    hook = preview.preview(plan, {**values, "report": str(report)}).checks[-1]
+    assert [(n.level, n.text) for n in hook.notes][1:] == [
+        ("warning", f"{report} is not executable: the hook could not start it")
+    ]
+    report.chmod(0o755)
+    hook = preview.preview(plan, {**values, "report": str(report)}).checks[-1]
+    assert [n.text for n in hook.notes] == [preview.SUMMARY_NOTE, "report.sh is executable"]
+
+
+def test_no_summary_and_no_command_leave_nothing_to_say_about_the_end(project):
+    tmp, cfg = project
+    cfg.write_text(CONFIG + "\n[postprocess]\nsummary = false\n")
+    plan = plan_of(cfg, f"root={tmp}", f"data={tmp / 'data'}", "greeting=hi")
+    assert [c.section for c in preview.preview(plan, {}).checks] == ["program"]
+
+
 @pytest.mark.usefixtures("plain_git")
 def test_the_form_shows_checks_and_passes_allow_dirty(project):
     tmp, cfg = project

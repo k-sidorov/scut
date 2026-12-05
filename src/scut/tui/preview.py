@@ -15,9 +15,10 @@ other missing value read as ``0``, as `config.declared_factor_names` reads it.
 Until every value is in and `config.apply` accepts them, the count is
 labelled "if it builds".
 
-Each ``[dependency.*]`` and each program's first token is checked as soon as
-the values it needs are in (`Check`): a work tree's branch and commit, whether
-it is at its ``expect`` and clean, whether a binary is there and executable.
+Each ``[dependency.*]``, each program's first token and the first token of
+the ``[postprocess]`` command are checked as soon as the values they need are
+in (`Check`): a work tree's branch and commit, whether it is at its ``expect``
+and clean, whether a binary is there and executable.
 The rules for dependencies are `dependencies.inspect`'s, which are `record`'s.
 
 What counts as a placeholder is the build's: only ``${name}``, and never in a
@@ -315,21 +316,51 @@ def check_programs(plan: Plan, values: dict[str, str]) -> list[Check]:
     return out
 
 
-def _startable(token: str) -> Note:
+#: What the form says of the summary, which a campaign gets unless it turns it off.
+SUMMARY_NOTE = "summary.json: every outcome in one file"
+
+
+def check_hook(plan: Plan, values: dict[str, str]) -> list[Check]:
+    """What the config says happens when the campaign has ended (``[postprocess]``,
+    if it has one): the summary, unless ``summary = false``, and the command's first
+    token, as for a program.
+
+    The hook is a Slurm job or the end of a local run, so its command starts
+    on another node; the check is advice about *this* machine, like a
+    program's.  It sees the table as written: `config.postprocess_table` has
+    the rules, and the build says so if they are broken.
+    """
+    doc = _parse(plan.text, {})
+    table = doc.get("postprocess") if doc else None
+    if not isinstance(table, dict):
+        return []  # nothing was configured: the default summary is not worth a row
+    notes = [Note("ok", SUMMARY_NOTE)] if table.get("summary", True) is not False else []
+    tokens = table.get("command")
+    first = tokens[0] if isinstance(tokens, list) and tokens else None
+    if isinstance(first, str):
+        filled, waiting = _fill(first, values)
+        if filled is None:
+            return [Check("hook", "postprocess", tuple(notes), waiting=waiting)]
+        notes.append(_startable(filled, "the hook could not start it"))
+    return [Check("hook", "postprocess", tuple(notes))] if notes else []
+
+
+def _startable(token: str, consequence: str = "no task could start it") -> Note:
     """Whether a task could start `token`, as `submit.common.start_one` starts
-    it: ``~`` expanded, then a path if it has a ``/``, else looked up on PATH."""
+    it: ``~`` expanded, then a path if it has a ``/``, else looked up on PATH.
+    `consequence` ends the warning."""
     path = os.path.expanduser(token)  # noqa: PTH111 -- a string, as start_one keeps it
     if "/" not in path:
         found = shutil.which(path)
         if found:
             return Note("ok", f"{token} -> {found}")
-        return Note("warning", f"{token} is not on PATH here: no task could start it")
+        return Note("warning", f"{token} is not on PATH here: {consequence}")
     p = Path(path)
     where = "" if p.is_absolute() else " (from here; tasks start where `scut submit` runs)"
     if not p.is_file():
-        return Note("warning", f"{token} does not exist{where}: no task could start it")
+        return Note("warning", f"{token} does not exist{where}: {consequence}")
     if not os.access(p, os.X_OK):
-        return Note("warning", f"{token} is not executable{where}: no task could start it")
+        return Note("warning", f"{token} is not executable{where}: {consequence}")
     return Note("ok", f"{p.name} is executable")
 
 
@@ -348,6 +379,7 @@ def preview(
     checks = (
         *check_dependencies(plan, values, allow_dirty=allow_dirty, cancelled=cancelled),
         *check_programs(plan, values),
+        *check_hook(plan, values),
     )
     counts = []
     for name, raw_pattern in _patterns(plan):

@@ -56,7 +56,7 @@ def summary(p: Preview, width: int) -> Text:
 
 
 #: The footer's rows of checks: `Check.section` -> its label.
-SECTIONS = {"dependency": "deps", "program": "programs"}
+SECTIONS = {"dependency": "deps", "program": "programs", "hook": "after"}
 MARKS = {"warning": ("! ", "yellow"), "error": ("✗ ", "red")}
 
 
