@@ -12,9 +12,10 @@ import os
 import socket
 import subprocess
 import sys
+import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from test_schedule import build_sleeper, tasks_of
@@ -23,7 +24,17 @@ from scut import cli
 from scut import clock as scut_clock
 from scut.snapshot import poller as poller_module
 from scut.snapshot import views
-from scut.snapshot.model import AcctRow, Backlog, Colocation, Loading, QueueRow, Snapshot, TaskView
+from scut.snapshot.model import (
+    AcctRow,
+    Arm,
+    Backlog,
+    Colocation,
+    Loading,
+    QueueRow,
+    Snapshot,
+    TaskView,
+)
+from scut.snapshot.outcomes import OutcomeCache, OutcomeReader
 from scut.snapshot.poller import Poller, parse_sacct, parse_squeue
 from scut.submit import local, slurm
 from scut.tui import MIN_INTERVAL, details, text
@@ -163,12 +174,12 @@ def test_arm_progress_imbalance_and_colocation(tmp_path, monkeypatch):
                     "host": f"n{i % 3 if arm == 'x' else 0}",
                 }
     snap = refresh(tmp_path, monkeypatch, tasks, outcomes=outcomes)
-    assert [(a.arm, a.finished, a.total) for a in snap.arms] == [
+    assert [(str(a.arm), a.finished, a.total) for a in snap.arms] == [
         ("p/arm=x", 10, 10),
         ("p/arm=y", 5, 10),
     ]
     assert snap.imbalanced
-    assert text.behind(snap) == {"p/arm=y"}
+    assert {str(a) for a in text.behind(snap)} == {"p/arm=y"}
     # inputs 0..4 have both arms on a node; x ran on n{i%3}, y on n0: same for i=0, 3
     assert snap.colocation == Colocation(same=2, complete=5)
     assert snap.inputs == 10
@@ -294,6 +305,157 @@ def test_poller_reads_a_settled_outcome_once(tmp_path, monkeypatch):
     assert snaps[-1].tasks[0].node == "n1"
 
 
+def write_summary_for(path: Path, tasks: list[dict], outcomes: dict[str, dict | None]) -> None:
+    """``postprocess/1/summary.json`` as the hook writes it: each task's job and outcome."""
+    from scut import postprocess
+
+    entries = {
+        t["id"]: postprocess.SummaryEntry(t["slurm_job_id"], outcomes.get(t["id"]))
+        for t in tasks
+        if t["id"] in outcomes
+    }
+    summary = postprocess.Summary(1, "2026-12-01T00:00:00+00:00", entries)
+    (path.parent / "postprocess" / "1").mkdir(parents=True)
+    postprocess.write_summary(path, summary)
+
+
+def poll_counting_reads(path: Path, monkeypatch) -> tuple[Snapshot, list[str], Poller]:
+    from scut import products
+
+    reads: list[str] = []
+    real = products.read_outcome
+
+    def counted(run_dir):
+        reads.append(run_dir)
+        return real(run_dir)
+
+    monkeypatch.setattr(products, "read_outcome", counted)
+    poller = Poller(path, slurm=False)
+    return poller.refresh(), reads, poller
+
+
+def test_a_finished_campaign_is_shown_from_its_summary_without_reading_run_dirs(
+    tmp_path, monkeypatch
+):
+    """Two reads (the directory and the file) instead of one per task."""
+    tasks = [
+        task(f"p/arm=x/s/i{i}", status="submitted", job=f"900_{i}", run_dir=str(tmp_path / f"r{i}"))
+        for i in range(30)
+    ]  # the run dirs are not even there
+    path = write_campaign(tmp_path, tasks)
+    ok = {"exit_code": 0, "signal": None, "host": "n1.cluster"}
+    write_summary_for(path, tasks, {t["id"]: ok for t in tasks})
+    snap, reads, poller = poll_counting_reads(path, monkeypatch)
+    assert reads == []
+    assert poller.summarised == 30
+    assert snap.effective == {"done": 30}
+    assert {v.node for v in snap.tasks} == {"n1"}
+
+
+def test_what_the_summary_lacks_is_read_from_the_run_dir(tmp_path, monkeypatch):
+    """A null in the summary says "no file then"; one may have appeared since.  The
+    same goes for a task the summary has no entry for (added by an extension)."""
+    tasks = [
+        task("p/arm=x/s/a", status="submitted", job="900_0", run_dir=str(tmp_path / "a")),
+        task("p/arm=x/s/b", status="submitted", job="900_1", run_dir=str(tmp_path / "b")),
+        task("p/arm=x/s/c", status="submitted", job="900_2", run_dir=str(tmp_path / "c")),
+    ]
+    for name in "abc":
+        (tmp_path / name).mkdir()
+    ok = {"exit_code": 0, "signal": None, "host": "n1"}
+    path = write_campaign(tmp_path, tasks)
+    write_summary_for(path, tasks[:2], {"p/arm=x/s/a": ok, "p/arm=x/s/b": None})
+    (tmp_path / "b" / "outcome.json").write_text(json.dumps({**ok, "exit_code": 3}))
+    (tmp_path / "c" / "outcome.json").write_text(json.dumps(ok))
+    snap, reads, _ = poll_counting_reads(path, monkeypatch)
+    assert sorted(reads) == [str(tmp_path / "b"), str(tmp_path / "c")]
+    assert {v.id: v.state for v in snap.tasks} == {
+        "p/arm=x/s/a": "done",
+        "p/arm=x/s/b": "failed",
+        "p/arm=x/s/c": "done",
+    }
+
+
+def test_a_summary_is_not_taken_for_a_task_that_was_run_again(tmp_path, monkeypatch):
+    """The entry is for the Slurm job it was written for; a resubmitted task has a new one."""
+    run = tmp_path / "run"
+    run.mkdir()
+    old = task("p/arm=x/s/a", status="submitted", job="900_0", run_dir=str(run))
+    path = write_campaign(tmp_path, [{**old, "slurm_job_id": "950_0"}])
+    write_summary_for(path, [old], {old["id"]: {"exit_code": 0, "signal": None}})
+    (run / "outcome.json").write_text(json.dumps({"exit_code": 1, "signal": None}))
+    snap, reads, poller = poll_counting_reads(path, monkeypatch)
+    assert reads == [str(run)]
+    assert poller.summarised == 0
+    assert snap.tasks[0].state == "failed"
+
+
+def test_a_halted_outcome_in_the_summary_is_not_trusted(tmp_path, monkeypatch):
+    """A halted campaign gets its summary too, and its tasks run again once resumed,
+    in a local run with no job id to tell the two runs apart."""
+    run = tmp_path / "run"
+    run.mkdir()
+    t = task("p/arm=x/s/a", status="done", exit_code=0, run_dir=str(run))
+    path = write_campaign(tmp_path, [t])
+    write_summary_for(path, [t], {t["id"]: {"exit_code": None, "halted": True}})
+    (run / "outcome.json").write_text(json.dumps({"exit_code": 0, "signal": None, "host": "n2"}))
+    snap, reads, _ = poll_counting_reads(path, monkeypatch)
+    assert reads == [str(run)]
+    assert snap.tasks[0].node == "n2"
+
+
+def test_a_campaign_without_a_summary_is_read_as_before(tmp_path, monkeypatch):
+    run = tmp_path / "run"
+    run.mkdir()
+    t = task("p/arm=x/s/a", status="done", exit_code=0, run_dir=str(run))
+    path = write_campaign(tmp_path, [t])
+    (run / "outcome.json").write_text(json.dumps({"exit_code": 0, "signal": None}))
+    _, reads, poller = poll_counting_reads(path, monkeypatch)
+    assert reads == [str(run)]
+    assert poller.summarised == 0
+
+
+def test_the_summary_is_looked_for_once_per_session(tmp_path, monkeypatch):
+    from scut import postprocess
+
+    t = task("p/arm=x/s/a", status="pending")
+    path = write_campaign(tmp_path, [t])
+    looked: list[Path] = []
+    real = postprocess.newest_summary
+
+    def spy(tasks_path: Path):
+        looked.append(tasks_path)
+        return real(tasks_path)
+
+    monkeypatch.setattr(postprocess, "newest_summary", spy)
+    poller = Poller(path, slurm=False)
+    for _ in range(3):
+        poller.refresh()
+    assert len(looked) == 1
+
+
+def test_an_aborted_task_is_aborted_not_missing_and_its_run_dir_is_not_read(tmp_path, monkeypatch):
+    """`scut abort` moves what had not finished to ``aborted``: it must not look like
+    a task Slurm lost (``missing``), nor cost a read of a run dir that holds a killed run."""
+    tasks = [
+        task("p/arm=x/s/a", status="aborted", job="900_0"),
+        task("p/arm=x/s/b", status="aborted"),
+        task("p/arm=x/s/c", status="failed", exit_code=2),
+    ]
+    path = write_campaign(tmp_path, tasks)
+    snap, reads, _ = poll_counting_reads(path, monkeypatch)
+    assert {v.id: v.state for v in snap.tasks} == {
+        "p/arm=x/s/a": "aborted",
+        "p/arm=x/s/b": "aborted",
+        "p/arm=x/s/c": "failed",
+    }
+    assert snap.effective == {"aborted": 2, "failed": 1}
+    assert reads == ["/nonexistent/p/arm=x/s/c"]
+    line = text.arm_line(snap.arms[0], 10)
+    assert "aborted 2" in line
+    assert "left" not in line
+
+
 def test_a_task_ending_during_a_refresh_is_done_not_missing(tmp_path):
     """The task ends between ``squeue`` and the read of its outcome: squeue no
     longer lists it, and its ``outcome.json`` is there.  Read in the other
@@ -315,7 +477,10 @@ def test_a_task_ending_during_a_refresh_is_done_not_missing(tmp_path):
 
 def partial_campaign(tmp_path: Path, n: int, monkeypatch) -> tuple[Path, Clock]:
     """`n` submitted tasks whose outcomes are all there; each read takes 100 s
-    on the returned clock, so every read is followed by a partial snapshot."""
+    on the returned clock, so every read is followed by a partial snapshot.
+
+    Read with ``readers=1``: the clock moves inside the read, so reads on
+    other threads would move it at moments the test cannot fix."""
     from scut import products
 
     tasks = []
@@ -340,7 +505,7 @@ def partial_campaign(tmp_path: Path, n: int, monkeypatch) -> tuple[Path, Clock]:
 def test_poller_reports_partial_snapshots_from_the_top(tmp_path, monkeypatch):
     path, clock = partial_campaign(tmp_path, 4, monkeypatch)
     partials: list[Snapshot] = []
-    final = Poller(path, slurm=False, monotonic=clock).refresh(partials.append)
+    final = Poller(path, slurm=False, monotonic=clock, readers=1).refresh(partials.append)
     assert [p.loading for p in partials] == [Loading(n, 4) for n in range(4)]
     for n, p in enumerate(partials):
         assert [v.state for v in p.tasks] == ["done"] * n + ["reading"] * (4 - n)
@@ -358,22 +523,105 @@ def test_poller_spaces_partial_snapshots_out(tmp_path, monkeypatch):
 
     monkeypatch.setattr(views, "task_view", slow_view)
     partials: list[Snapshot] = []
-    Poller(path, slurm=False, monotonic=clock).refresh(partials.append)
+    Poller(path, slurm=False, monotonic=clock, readers=1).refresh(partials.append)
     # After the one at 1 read, the next is due 9 x 50 s later: not before the end.
     assert [p.loading.read for p in partials if p.loading] == [0, 1]
 
 
 def test_poller_without_progress_reports_nothing_partial(tmp_path, monkeypatch):
     path, clock = partial_campaign(tmp_path, 3, monkeypatch)
-    snap = Poller(path, slurm=False, monotonic=clock).refresh()
+    snap = Poller(path, slurm=False, monotonic=clock, readers=1).refresh()
     assert snap.loading is None
     assert snap.effective == {"done": 3}
+
+
+def outcome_campaign(tmp_path: Path, n: int) -> Path:
+    """`n` submitted tasks; task i's ``outcome.json`` says it ran on ``n<i>``."""
+    tasks = []
+    for i in range(n):
+        run_dir = tmp_path / f"run{i}"
+        run_dir.mkdir()
+        (run_dir / "outcome.json").write_text(
+            json.dumps({"exit_code": 0, "signal": None, "host": f"n{i}"})
+        )
+        tasks.append(
+            task(f"p/arm=x/s/i{i}", status="submitted", job=f"9_{i}", run_dir=str(run_dir))
+        )
+    return write_campaign(tmp_path, tasks)
+
+
+def test_outcomes_are_read_several_at_a_time(tmp_path, monkeypatch):
+    """On a cluster filesystem a read is mostly a wait for the metadata server,
+    so they overlap: here no read can end until four are under way at once."""
+    from scut import products
+
+    path = outcome_campaign(tmp_path, 8)
+    together = threading.Barrier(4, timeout=10)
+    real = products.read_outcome
+
+    def overlapping(run_dir):
+        together.wait()  # BrokenBarrierError, after 10 s, if reads come one by one
+        return real(run_dir)
+
+    monkeypatch.setattr(products, "read_outcome", overlapping)
+    snap = Poller(path, slurm=False, readers=4).refresh()
+    assert snap.effective == {"done": 8}
+
+
+def test_outcomes_read_out_of_order_are_kept_in_task_order(tmp_path, monkeypatch):
+    """The last task's read ends first; each partial snapshot is still the top
+    of the table, and every outcome lands on its own task."""
+    from scut import products
+
+    n = 4
+    path = outcome_campaign(tmp_path, n)
+    ended = {str(tmp_path / f"run{i}"): threading.Event() for i in range(n)}
+    real = products.read_outcome
+
+    def backwards(run_dir):
+        i = int(Path(run_dir).name.removeprefix("run"))
+        if i + 1 < n:
+            assert ended[str(tmp_path / f"run{i + 1}")].wait(10)
+        found = real(run_dir)
+        ended[str(run_dir)].set()
+        return found
+
+    monkeypatch.setattr(products, "read_outcome", backwards)
+    ticks = iter(range(0, 10**6, 100))  # every step is due: a partial after each read
+    partials: list[Snapshot] = []
+    final = Poller(path, slurm=False, readers=n, monotonic=lambda: next(ticks)).refresh(
+        partials.append
+    )
+    for p in partials:
+        assert p.loading is not None
+        k = p.loading.read
+        assert [v.state for v in p.tasks] == ["done"] * k + ["reading"] * (n - k)
+    assert [v.node for v in final.tasks] == [f"n{i}" for i in range(n)]
+
+
+def test_a_dropped_reader_waits_only_for_the_reads_it_handed_out(monkeypatch):
+    """Ctrl-C under ``--watch``, or the viewer quitting, half way through a large
+    campaign: only the few reads already handed to the threads are made, not
+    the thousands still to go (Python lets a pool finish its queue at exit)."""
+    from scut import products
+
+    reads: list[str] = []
+    monkeypatch.setattr(products, "read_outcome", reads.append)  # returns None: no file
+    tasks = [task(f"p/arm=x/s/i{i}", status="submitted", job=f"9_{i}") for i in range(1000)]
+    ticks = iter(range(0, 10**6, 100))
+    reader = OutcomeReader(tasks, OutcomeCache(), lambda: next(ticks), readers=2)
+    steps = iter(reader)
+    assert next(steps) == Loading(0, 1000)
+    assert next(steps) == Loading(1, 1000)
+    steps.close()
+    # Four handed out at the start, one more for the one taken.
+    assert len(reads) <= 5
 
 
 def test_summary_of_a_partial_snapshot_is_its_progress_only(tmp_path, monkeypatch):
     path, clock = partial_campaign(tmp_path, 4, monkeypatch)
     partials: list[Snapshot] = []
-    Poller(path, slurm=False, monotonic=clock).refresh(partials.append)
+    Poller(path, slurm=False, monotonic=clock, readers=1).refresh(partials.append)
     lines = text.summary(partials[2])
     assert lines[0].startswith("4 tasks")
     assert lines[1].startswith("reading outcome.json: 2 / 4 ")
@@ -507,7 +755,7 @@ def _details_of(tasks_path: Path, index: int, **changes: Any) -> details.TaskDet
     data.update(changes.pop("data", {}))
     t = data["tasks"][index]
     t.update(changes)
-    view = TaskView(index=index, id=t["id"], arm="", input="", state="failed")
+    view = TaskView(index=index, id=t["id"], arm=Arm(""), input="", state="failed")
     return details.details(t, view, data, tasks_path)
 
 
@@ -585,7 +833,7 @@ def test_help_imports_neither_the_snapshot_nor_textual():
 
 
 def test_outcome_cache_tells_a_miss_from_a_hit_with_nothing():
-    from scut.snapshot.outcomes import Hit, Miss, OutcomeCache
+    from scut.snapshot.outcomes import Hit, Miss
 
     cache = OutcomeCache()
     settled = task("p/arm=x/s/a", status="done", job="1_0")
@@ -599,3 +847,69 @@ def test_outcome_cache_tells_a_miss_from_a_hit_with_nothing():
     assert cache.lookup(waiting) == Hit({"exit_code": 0})
     resubmitted = task("p/arm=x/s/b", status="submitted", job="2_1")
     assert cache.lookup(resubmitted) == Miss(), "a new job id is read afresh"
+
+
+def test_arm_is_built_from_the_factors_and_described_as_key_values():
+    # A level may contain the separators, which is why the text is never taken apart again.
+    arm = Arm.of(cast("Any", {"program": "solve", "factors": {"seed": 1, "cmd": "a=b+c/d"}}))
+    assert arm.levels == (("seed", "1"), ("cmd", "a=b+c/d"))
+    assert str(arm) == "solve/seed=1+cmd=a=b+c/d"  # the text task ids and --json use
+    assert arm.describe() == "solve  seed=1 cmd=a=b+c/d"
+    bare = Arm.of(cast("Any", {"program": "solve", "factors": {}}))
+    assert str(bare) == bare.describe() == "solve"
+
+
+def test_a_task_is_named_in_columns_one_per_part_of_its_id():
+    def v(program: str, levels: tuple[tuple[str, str], ...], input_: str) -> TaskView:
+        return TaskView(index=0, id="", arm=Arm(program, levels), input=input_, state="done")
+
+    a = v("solve", (("seed", "1"), ("cmd", "a=b")), "hard/j30/j3010_1")
+    b = v("solve", (("seed", "2"), ("cmd", "a=b"), ("new", "x")), "easy/i1")  # an arm added later
+    assert details.split_input(a) == ("hard", "j30/j3010_1")  # the run name is a path
+    assert details.factor_names([a, b]) == ("seed", "cmd", "new")
+    names = details.factor_names([a, b])
+    assert details.identity_cells(a, names) == ("solve", "1", "a=b", "", "hard", "j30/j3010_1")
+    assert details.identity_cells(b, names) == ("solve", "2", "a=b", "x", "easy", "i1")
+
+
+# A halted run leaves an outcome.json (exit_code None) that stays until the next
+# submission's wrapper starts and clears it.  It must not show a resubmitted task
+# as failed, nor, in `status`'s recorded totals, as pending.
+HALTED_OUTCOME = {"exit_code": None, "signal": None, "halted": True, "produced": False}
+
+
+def _resubmitted_view(queue: dict[str, QueueRow] | None) -> TaskView:
+    return views.task_view(
+        0,
+        task("p/a", status="submitted", job="901_0"),
+        outcome=HALTED_OUTCOME,
+        queue=queue,
+        acct={},
+        local_running={},
+        now=NOW,
+    )
+
+
+def test_resubmitted_task_with_a_halted_outcome_is_not_failed():
+    running = _resubmitted_view({"901_0": QueueRow("RUNNING", "", "cpu-01", "0:10")})
+    queued = _resubmitted_view({"901_0": QueueRow("PENDING", "Priority", "", "0:00")})
+    assert (running.state, running.node) == ("running", "cpu-01")
+    assert queued.state == "queued"
+
+
+def test_halted_outcome_of_a_task_not_in_the_queue_is_pending_not_failed():
+    queues: list[dict[str, QueueRow] | None] = [{}, None]
+    for queue in queues:
+        v = _resubmitted_view(queue)
+        assert (v.state, v.detail) == ("pending", "halted")
+
+
+def test_status_does_not_put_back_a_task_slurm_has_again(tmp_path):
+    from scut import products
+
+    (tmp_path / "outcome.json").write_text(json.dumps(HALTED_OUTCOME))
+    data: Any = {"tasks": [task("p/a", status="submitted", job="901_0", run_dir=str(tmp_path))]}
+    products.reconcile(data, in_flight={"p/a"})
+    assert data["tasks"][0]["status"] == "submitted"
+    products.reconcile(data)
+    assert data["tasks"][0]["status"] == "pending"

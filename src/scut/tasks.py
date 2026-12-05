@@ -34,7 +34,7 @@ import os
 import re
 import subprocess
 import sys
-from collections.abc import Iterator
+from collections.abc import Iterator, Set
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -352,21 +352,24 @@ def status(
     *,
     live: dict[str, Any] | None = None,
     live_lines: list[str] | None = None,
+    in_flight: Set[str] = frozenset(),
 ) -> int:
     """`live`/`live_lines`: what `scut.snapshot` adds, to the JSON and to the text.
     The JSON keys this has always printed come first and keep their meaning."""
-    from . import alerts, halt, products
+    from . import abort, alerts, halt, postprocess, products
 
     data = products.read_campaign(tasks_path)
     halted = halt.read(tasks_path)
+    aborted = abort.read(tasks_path)
     muted = alerts.is_muted(tasks_path)
     # Read-only: a finished Slurm task shows as finished here, but only
     # `submit` (under the lock) writes that back.
-    products.reconcile(data)
+    products.reconcile(data, in_flight)
     counts = status_counts(data)
     total = len(data["tasks"])
     declares = any(t.get("products") for t in data["tasks"])
     produced = sum(1 for t in data["tasks"] if products.is_produced(t)) if declares else None
+    hook = postprocess.status(data, tasks_path)
     if json_out:
         print(
             json.dumps(
@@ -376,7 +379,9 @@ def status(
                     "counts": counts,
                     "produced": produced,
                     "halted": halted.to_json() if halted else None,
+                    "aborted": aborted.to_json() if aborted else None,
                     "muted": muted,
+                    "postprocess": hook.to_json(),
                     **(live or {}),
                 },
                 indent=2,
@@ -385,7 +390,7 @@ def status(
         return 0
     print(
         f"{tasks_path}  ({total} tasks, "
-        f"{data.get('variants_per_instance', '?')} variants per input)"
+        f"{data.get('variants_per_instance', '?')} variants per input, {hook.line()})"
     )
     for k in sorted(counts):
         print(f"  {k:12s} {counts[k]:6d}")
@@ -397,6 +402,9 @@ def status(
         print("now:")
         for line in live_lines:
             print(f"  {line}")
+    if aborted is not None:
+        print(f"\n{tasks_path.parent.name} was {aborted.describe()}")
+        print(f"  {abort.REMEDY}")
     if halted is not None:
         print(f"\n{tasks_path.parent.name} is {halted.describe()}")
         print(f"  remedy: {halt.REMEDY}")

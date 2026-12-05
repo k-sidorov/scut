@@ -38,7 +38,7 @@ The documentation is a Sphinx site under [`docs/`](docs/index.rst); build it wit
   [dependencies](docs/dependencies.rst), and the halts that keep a campaign on one version;
   [writing a parser](docs/parsers.rst).
 - **Running it**: [a campaign end to end](docs/campaign.rst); [running
-  locally](docs/local.rst), now or at a set time; [your settings and state](docs/user/index.rst):
+  locally](docs/local.rst), including a first small campaign, now or at a set time; [your settings and state](docs/user/index.rst):
   alerts (configuring mail, desktop, webhook or Slurm notifications in `alerts.toml`) and
   the registry of campaigns built on a machine; [chaining
   campaigns](docs/chaining.rst) (`collect`, `build --extend`); [timing on mixed CPU

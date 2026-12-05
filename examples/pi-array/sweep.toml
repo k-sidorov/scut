@@ -1,6 +1,7 @@
 # Monte Carlo pi as a job array: 32 tasks, one seed each, pooled afterwards.
 # Built and run on the cluster; status, collect and analyze.py run wherever
-# the campaign dir is copied to.
+# the campaign dir is copied to.  report.py, the [postprocess] command, writes
+# one CSV row per task on the cluster, as soon as the last task has ended.
 experiment_root = "${here}/experiments"
 
 # scut needs an input; this file is it, and the program ignores it.
@@ -15,6 +16,16 @@ seed = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16,
 [program.pi]
 command  = ["python3", "${here}/pi.py", "${seed}", "2000000"]
 products = ["result.json"]
+
+# Once every task has ended, one more job: scut writes summary.json (every
+# task's outcome, in one file), then runs report.py, which reads each run's
+# result.json on 4 CPUs and writes postprocess/<n>/results.csv.
+[postprocess]
+command = ["python3", "${here}/report.py",
+           "${summary_json}", "${tasks_json}", "${postprocess_dir}/results.csv"]
+time_limit_minutes = 5
+cpus = 4
+mem_per_cpu = 200
 
 [slurm]
 experiment_name = "pi-array"

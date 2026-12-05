@@ -11,7 +11,9 @@ from .details import (
     ArrayFinished,
     CampaignFinished,
     CampaignHalted,
+    CampaignStarted,
     Detail,
+    PostprocessEnded,
     ScheduleEnded,
 )
 
@@ -41,6 +43,11 @@ def _schedule(outcome: str) -> Callable[[dict[str, Any]], Detail]:
     return lambda record: ScheduleEnded.from_json({"outcome": outcome, **record})
 
 
+def _postprocess(outcome: str) -> Callable[[dict[str, Any]], Detail]:
+    """A `PostprocessEnded` reader that takes the outcome from the kind."""
+    return lambda record: PostprocessEnded.from_json({"outcome": outcome, **record})
+
+
 @dataclass(frozen=True, slots=True)
 class Kind:
     """One row of `CATALOGUE`."""
@@ -57,6 +64,11 @@ class Kind:
 #: Every kind of alert: the one place a kind is described.  ``scut alerts kinds``
 #: prints it, and ``scut alerts show`` adds a kind's `Kind.means` to an alert.
 CATALOGUE: dict[str, Kind] = {
+    "campaign.started": Kind(
+        severity=Severity.INFO,
+        parse=CampaignStarted.from_json,
+        means="the first task of a Slurm campaign has started running on a node",
+    ),
     "campaign.finished": Kind(
         severity=Severity.INFO,
         parse=CampaignFinished.from_json,
@@ -104,5 +116,16 @@ CATALOGUE: dict[str, Kind] = {
         severity=Severity.ERROR,
         parse=_schedule("lost"),
         means="a timed local run started and never recorded an end (reboot, OOM)",
+    ),
+    "postprocess.finished": Kind(
+        severity=Severity.INFO,
+        parse=_postprocess("finished"),
+        means="the postprocess hook succeeded; its output is in `detail.directory`",
+    ),
+    "postprocess.failed": Kind(
+        severity=Severity.ERROR,
+        parse=_postprocess("failed"),
+        means="the postprocess hook exited nonzero or was killed (the time limit, `scancel`); "
+        "see `detail.directory`",
     ),
 }

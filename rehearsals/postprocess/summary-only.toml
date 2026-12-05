@@ -1,0 +1,24 @@
+# No [postprocess]: the campaign still ends with one job, which writes
+# postprocess/1/summary.json and runs no command.  See sweep.toml for how to run it.
+experiment_root = "${here}/experiments-summary"
+
+# scut needs an input; this file is it, and the programs ignore it ($0 of bash -c).
+[input.self]
+arguments = ["config", "path|${here}/summary-only.toml"]
+
+# Two tasks, as in sweep.toml; the job waits for both.
+[program.sleeper]
+command = ["bash", "-c", "sleep 60", "${input}"]
+
+[program.napper]
+command = ["bash", "-c", "sleep 45", "${input}"]
+
+[slurm]
+experiment_name = "rehearsal-summary"
+partition = "${partition}"
+account = "${account}"
+
+[resource_limits]
+time_limit_minutes = 3
+cpus = 1
+mem_per_cpu = 100

@@ -37,6 +37,7 @@ from .config import ScutError
 from .doctor import machine
 from .doctor.queries import SINFO_QUERY, parse_nodes
 from .model import Task
+from .tasks import variant_slug
 
 FIELDS = ["JobID", "NodeList", "State", "Elapsed"]
 
@@ -166,11 +167,13 @@ def collect(
         jid = str(t["slurm_job_id"])
         row = acct.get(jid, NO_ROW)
         missing += not row.node
-        # id is "<program>/<variant>/<input>/<name>"; what the arms share is
-        # everything after the variant.
+        # id is "<program>/<variant>/<input>/<name>" (tasks.build_tasks), with
+        # the variant left out when there are no factors; what the arms share is
+        # everything after them.  Not the last segment: a name is a glob-relative
+        # path, so many inputs end in the same file name.
         program = t.get("program") or t["id"].partition("/")[0]
-        variant = "+".join(f"{k}={v}" for k, v in (t.get("factors") or {}).items())
-        instance = t["id"].split("/")[-1]
+        variant = variant_slug(t.get("factors") or {})
+        instance = t["id"].removeprefix("/".join(x for x in (program, variant) if x) + "/")
         rows.append(
             {
                 "task_id": t["id"],

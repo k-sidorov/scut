@@ -50,14 +50,73 @@ def test_records_each_tasks_node_and_counts_co_located_inputs(tmp_path):
 
     assert (tmp_path / "nodes.tsv").read_text().splitlines() == [
         "task_id\tprogram\tvariant\tinstance\tslurm_job_id\tnode\tstate\telapsed\tfeatures",
-        "p/s=1/a/i1\tp\ts=1\ti1\t100_0\tn1\tCOMPLETED\t00:01:00\t",
-        "p/s=2/a/i1\tp\ts=2\ti1\t100_1\tn1\tCOMPLETED\t00:02:00\t",
-        "p/s=1/a/i2\tp\ts=1\ti2\t100_2\tn2\tTIMEOUT\t00:10:00\t",
-        "p/s=2/a/i2\tp\ts=2\ti2\t100_3\tn3\tCOMPLETED\t00:03:00\t",
-        "p/s=1/a/i3\tp\ts=1\ti3\t100_4\t\t\t\t",
+        "p/s=1/a/i1\tp\ts=1\ta/i1\t100_0\tn1\tCOMPLETED\t00:01:00\t",
+        "p/s=2/a/i1\tp\ts=2\ta/i1\t100_1\tn1\tCOMPLETED\t00:02:00\t",
+        "p/s=1/a/i2\tp\ts=1\ta/i2\t100_2\tn2\tTIMEOUT\t00:10:00\t",
+        "p/s=2/a/i2\tp\ts=2\ta/i2\t100_3\tn3\tCOMPLETED\t00:03:00\t",
+        "p/s=1/a/i3\tp\ts=1\ta/i3\t100_4\t\t\t\t",
     ]
     assert any(m.startswith("co-located: 1/2 (50%)") for m in messages), messages
     assert any(m.startswith("1 task(s) had no sacct row") for m in messages), messages
+
+
+def _instances(tmp_path, tasks, sacct_text):
+    """The `instance` column of nodes.tsv, and what collect logged."""
+    tasks_path = tmp_path / "tasks.json"
+    tasks_path.write_text(json.dumps({"tasks": tasks}))
+    sacct = tmp_path / "sacct.txt"
+    sacct.write_text(sacct_text)
+    messages: list[str] = []
+    sink = logger.add(messages.append, format="{message}")
+    try:
+        assert nodes.collect(tasks_path, sacct_file=sacct) == 0
+    finally:
+        logger.remove(sink)
+    lines = (tmp_path / "nodes.tsv").read_text().splitlines()
+    return [line.split("\t")[3] for line in lines[1:]], messages
+
+
+def test_an_instance_is_everything_after_the_variant_nested_names_included(tmp_path):
+    # A name is the glob-relative path, so it has directories of its own.
+    tasks = [
+        task("p/s=1/corpus/2025/a/b/c.fzn", "100_0", {"s": 1}),
+        task("p/s=2/corpus/2025/a/b/c.fzn", "100_1", {"s": 2}),
+    ]
+    instances, _ = _instances(tmp_path, tasks, "100_0|n1|COMPLETED|00:01:00\n")
+    assert instances == ["corpus/2025/a/b/c.fzn"] * 2
+
+
+def test_an_instance_without_factors_has_no_variant_to_skip(tmp_path):
+    # The slug is empty, so the id is <program>/<input>/<name>: dropping a
+    # fixed number of segments would eat the input name.
+    tasks = [
+        task("p/corpus/a/c.fzn", "100_0", {}),
+        task("q/corpus/a/c.fzn", "100_1", {}),
+    ]
+    tasks[1]["program"] = "q"
+    instances, messages = _instances(
+        tmp_path, tasks, "100_0|n1|COMPLETED|00:01:00\n100_1|n1|COMPLETED|00:01:00\n"
+    )
+    assert instances == ["corpus/a/c.fzn"] * 2
+    # Two programs on one input are two arms of one instance.
+    assert any(m.startswith("co-located: 1/1") for m in messages), messages
+
+
+def test_instances_that_share_a_basename_are_counted_apart(tmp_path):
+    tasks = [
+        task("p/s=1/c/x/received.fzn", "100_0", {"s": 1}),
+        task("p/s=2/c/x/received.fzn", "100_1", {"s": 2}),
+        task("p/s=1/c/y/received.fzn", "100_2", {"s": 1}),
+        task("p/s=2/c/y/received.fzn", "100_3", {"s": 2}),
+    ]
+    sacct = (
+        "100_0|n1|COMPLETED|00:01:00\n100_1|n1|COMPLETED|00:01:00\n"
+        "100_2|n2|COMPLETED|00:01:00\n100_3|n3|COMPLETED|00:01:00\n"
+    )
+    instances, messages = _instances(tmp_path, tasks, sacct)
+    assert instances == ["c/x/received.fzn"] * 2 + ["c/y/received.fzn"] * 2
+    # x's arms shared a node, y's did not; one merged "received.fzn" would say 1/1 or 0/1.
+    assert any(m.startswith("co-located: 1/2 (50%)") for m in messages), messages
 
 
 # sinfo -N lists a node once per partition it is in.

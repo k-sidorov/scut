@@ -27,7 +27,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from . import clock, dependencies
+from . import abort, clock, dependencies
 from .config import Refusal
 from .model import Config, ExtensionRecord, FactorValue, Task, TasksFile, Tokens
 from .submit.common import persist, task_lock
@@ -177,6 +177,7 @@ def extend(
                 f"{tasks_path} is locked by a running scut run",
                 "extend it after that run finishes (scut schedule list)",
             )
+        abort.check(tasks_path)
         data: TasksFile = json.loads(tasks_path.read_text())
         ext = plan_extension(data, cfg, tasks_path.parent, allow_new_arms=allow_new_arms)
 
@@ -187,6 +188,12 @@ def extend(
         if ext.level_tokens:
             data["level_tokens"] = ext.level_tokens
         data["variants_per_instance"] = ext.variants_per_instance
+        # The hook is not a task, so a changed one does not change the campaign:
+        # the config as it is now says what runs after the new work.
+        if cfg.postprocess:
+            data["postprocess"] = cfg.postprocess
+        else:
+            data.pop("postprocess", None)
         record: ExtensionRecord = {
             "at": clock.iso(clock.now()),
             "config": str(config_path),

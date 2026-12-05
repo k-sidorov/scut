@@ -212,6 +212,20 @@ def _build(
     if args.allow_new_arms:
         raise Refusal("--allow-new-arms only applies with --extend")
 
+    # On a Slurm host the campaign can only ever be submitted, so a missing
+    # table is refused now rather than at `submit`, where the fix is a rebuild.
+    # Elsewhere (a laptop, local runs) the tables are optional; `submit` on a
+    # cluster still checks them, for a campaign built elsewhere.
+    if host.has_slurm():
+        missing = slurm.missing_keys(cfg.slurm, cfg.resource_limits)
+        if missing:
+            raise Refusal(
+                f"{args.config} has no {', '.join(missing)}, which a campaign "
+                f"built on a Slurm machine needs",
+                f"add {'them' if len(missing) > 1 else 'it'} to {args.config} "
+                f"and run `scut build` again",
+            )
+
     # Before the numbered dir exists: a refused pin leaves nothing behind.
     deps = dependencies.record(cfg.dependencies, allow_dirty=args.allow_dirty)
     experiment_root = Path(cfg.experiment_root)
@@ -236,6 +250,8 @@ def _build(
                 **({"dependencies": deps} if deps else {}),
                 "slurm": cfg.slurm,
                 "resource_limits": cfg.resource_limits,
+                # Only when declared, as for dependencies.
+                **({"postprocess": cfg.postprocess} if cfg.postprocess else {}),
                 "factors": cfg.levels(),
                 # What each level name of a table factor meant; only when there is one.
                 **({"level_tokens": cfg.level_tokens()} if cfg.level_tokens() else {}),
@@ -368,6 +384,11 @@ def _check_local_options(args: argparse.Namespace) -> None:
     if (args.jobs or 1) < 1:
         raise Refusal("--jobs must be at least 1")
     _warn_if_jobs_exceed_cores(args.jobs or 1)
+    if args.at and args.postprocess:
+        raise Refusal(
+            "--postprocess is not supported with --at",
+            "a scheduled run takes every pending task, and runs the hook after them when it is due",
+        )
     if args.at and args.limit is not None:
         raise Refusal(
             "--limit is not supported with --at",
@@ -402,7 +423,11 @@ def cmd_submit(args: argparse.Namespace) -> int:
             "no job mail (`scut alerts unmute` to hear about it again)"
         )
     if not args.local:
-        return slurm.submit(_default_tasks_path(args.tasks_path), limit=args.limit)
+        return slurm.submit(
+            _default_tasks_path(args.tasks_path),
+            limit=args.limit,
+            rerun_postprocess=args.postprocess,
+        )
 
     tasks_path = _default_tasks_path(args.tasks_path).resolve()
     if args.at:
@@ -422,6 +447,7 @@ def _run_local_now(args: argparse.Namespace, tasks_path: Path) -> int:
         not_after=not_after,
         schedule_id=args.schedule_id,
         json_out=args.json,
+        rerun_postprocess=args.postprocess,
     )
 
 
@@ -465,6 +491,38 @@ def _print_schedule(info: dict[str, Any]) -> None:
     )
     print(f"  log         {info['log']}")
     print(f"  cancel      scut schedule cancel {info['id']}")
+
+
+def cmd_abort(args: argparse.Namespace) -> int:
+    from scut import abort
+
+    if not host.has_slurm():
+        raise Refusal(
+            "scut abort cancels Slurm jobs, and this machine has no Slurm (no `sbatch` on PATH)",
+            f"{host.ON_LOGIN_NODE}; a local run is stopped with Ctrl-C, "
+            "a scheduled one with `scut schedule cancel ID --stop`",
+        )
+    result, code = abort.abort(
+        _default_tasks_path(args.tasks_path), reason=args.reason or "", dry_run=args.dry_run
+    )
+    if code:
+        return code
+    if args.json:
+        print(json.dumps(result.to_json(), indent=2))
+        return 0
+    if result.already_aborted and not result.arrays:
+        print(f"already {result.already_aborted.describe()}; nothing to do")
+        return 0
+    verb = "would cancel" if result.dry_run else "cancelled"
+    print(
+        f"{verb} {len(result.arrays)} Slurm arrays: {result.cancelled} tasks queued or "
+        f"running, {result.never_submitted} not yet submitted; "
+        f"{result.finished} finished tasks keep their results"
+    )
+    if not result.dry_run:
+        print("  running tasks get SIGTERM and write their outcome.json; `scut status` shows it")
+        print(f"  {abort.REMEDY}")
+    return 0
 
 
 def cmd_schedule_list(args: argparse.Namespace) -> int:
@@ -662,7 +720,12 @@ def cmd_status(args: argparse.Namespace) -> int:
         return text.watch(poller, interval, out=sys.stdout, clear=_can_redraw())
     snap = poller.refresh()
     lines = text.summary(snap)[1:] if snap.started else []
-    return tasks_mod.status(path, json_out=args.json, live=snap.to_json(), live_lines=lines)
+    # Tasks Slurm has again, after a halt: their old halted outcome.json must not
+    # count them as pending in the recorded totals either.
+    in_flight = {v.id for v in snap.tasks if v.state in ("running", "queued")}
+    return tasks_mod.status(
+        path, json_out=args.json, live=snap.to_json(), live_lines=lines, in_flight=in_flight
+    )
 
 
 def _interval(args: argparse.Namespace) -> float:
@@ -854,6 +917,12 @@ def _add_submit_parser(sub: Subcommands) -> None:
         help=_marked("run here instead of submitting to Slurm", needs_slurm=False),
     )
     s.add_argument("--limit", type=int, help="take at most this many tasks")
+    s.add_argument(
+        "--postprocess",
+        action="store_true",
+        help="run the [postprocess] hook again, once nothing is pending "
+        "(it is run automatically after new work; this is for a hook that failed)",
+    )
     loc = s.add_argument_group("local runs", host.refused_here(needs_slurm=False))
     loc.add_argument("--jobs", type=int, metavar="N", help="tasks at once (default 1)")
     loc.add_argument(
@@ -894,6 +963,24 @@ def _add_submit_parser(sub: Subcommands) -> None:
     s.add_argument("--not-after", help=argparse.SUPPRESS)
     s.add_argument("--schedule-id", help=argparse.SUPPRESS)
     s.set_defaults(func=cmd_submit)
+
+
+def _add_abort_parser(sub: Subcommands) -> None:
+    a = sub.add_parser(
+        "abort",
+        help=_marked(
+            "give up on a campaign: cancel its Slurm jobs, and refuse to submit it again",
+            needs_slurm=True,
+        ),
+        description=_here(),
+    )
+    a.add_argument("tasks_path", nargs="?")
+    a.add_argument("--reason", help="why, recorded in ABORTED.json and shown by `scut status`")
+    a.add_argument(
+        "--dry-run", action="store_true", help="say what would be cancelled; change nothing"
+    )
+    a.add_argument("--json", action="store_true", help="print one JSON object on stdout")
+    a.set_defaults(func=cmd_abort)
 
 
 def _add_schedule_parser(sub: Subcommands) -> None:
@@ -1107,6 +1194,7 @@ _SUBCOMMANDS = (
     _add_build_parser,
     _add_plan_parser,
     _add_submit_parser,
+    _add_abort_parser,
     _add_schedule_parser,
     _add_agent_help_parser,
     _add_alerts_parser,

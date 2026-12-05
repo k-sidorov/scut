@@ -163,6 +163,10 @@ def test_a_halt_mail_says_where_it_was_found_and_tabulates_what_changed():
 @pytest.mark.parametrize(
     ("kind", "detail"),
     [
+        (
+            "campaign.started",
+            {"array_job_id": "900", "position": 3, "total": 4, "host": "cmp1"},
+        ),
         ("campaign.finished", {"counts": {"done": 3}, "tasks": 3, "not_produced": 0}),
         (
             "array.finished",
@@ -268,9 +272,9 @@ def test_scut_alerts_kinds_prints_the_catalogue(capsys):
     kinds = json.loads(capsys.readouterr().out)["kinds"]
     assert [k["kind"] for k in kinds] == list(alerts.CATALOGUE)
     assert kinds[0] == {
-        "kind": "campaign.finished",
+        "kind": "campaign.started",
         "severity": "info",
-        "means": alerts.CATALOGUE["campaign.finished"].means,
+        "means": alerts.CATALOGUE["campaign.started"].means,
     }
     assert cli.main(["alerts", "kinds"]) == 0
     assert "schedule.lost" in capsys.readouterr().out
@@ -367,8 +371,9 @@ def test_an_untimed_local_run_emits_no_schedule_alert(tmp_path):
 
 
 def test_slurm_submit_emits_campaign_finished_once_reconcile_settles_the_last_task(tmp_path):
-    """No Slurm is asked anything: with nothing pending, submit stops after reconcile."""
-    tasks = build_sleeper(tmp_path)
+    """No Slurm is asked anything: with nothing pending, submit stops after reconcile
+    (with no summary job to queue)."""
+    tasks = build_sleeper(tmp_path, summary=False)
     data = json.loads(tasks.read_text())
     for i, t in enumerate(data["tasks"]):
         t["status"], t["slurm_job_id"] = "submitted", f"7_{i}"

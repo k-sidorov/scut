@@ -14,27 +14,57 @@ from __future__ import annotations
 import fnmatch
 import json
 import signal
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
 
 from scut.model import Task, TasksFile
-from scut.snapshot.model import Snapshot, TaskView
+from scut.snapshot.model import FINISHED, Snapshot, TaskView
 from scut.tasks import task_argv
 from scut.wrap import OUTCOME_FILE
 
 #: The state tabs above the task table, in order; ``all`` shows every task.
-STATE_FILTERS = ("all", "failed", "missing", "running", "queued", "pending", "done")
+STATE_FILTERS = ("all", "failed", "missing", "running", "queued", "pending", "done", "aborted")
 
 #: ``key=pattern`` in a filter: which field of a `TaskView` it matches.
 FILTER_KEYS: dict[str, Callable[[TaskView], str]] = {
-    "arm": lambda v: v.arm,
+    "arm": lambda v: str(v.arm),
     "state": lambda v: v.state,
     "input": lambda v: v.input,
-    "set": lambda v: v.input.split("/", 1)[0],
+    "set": lambda v: split_input(v)[0],
     "node": lambda v: v.node,
 }
+
+
+def split_input(view: TaskView) -> tuple[str, str]:
+    """``(input set, run name)`` of a task's ``<input set>/<run name>``.
+
+    The run name is a path and may contain ``/``; the set name is a key of the
+    config's ``[input.*]`` table and is taken not to.
+    """
+    input_set, _, run_name = view.input.partition("/")
+    return input_set, run_name
+
+
+def factor_names(views: Iterable[TaskView]) -> tuple[str, ...]:
+    """The factors of the config, in its order: one column each in the task table.
+
+    Read off the arms rather than a config: the viewer has only ``tasks.json``,
+    and a campaign extended with new arms may have gained a factor, which then
+    shows blank for the older tasks.  Distinct arms are few, tasks may be 10^5.
+    """
+    names: dict[str, None] = {}
+    for arm in {v.arm for v in views}:
+        names.update(dict.fromkeys(k for k, _ in arm.levels))
+    return tuple(names)
+
+
+def identity_cells(view: TaskView, factors: tuple[str, ...]) -> tuple[str, ...]:
+    """What names a task, one cell per column: program, each factor's level, set, run name."""
+    levels = dict(view.arm.levels)
+    input_set, run_name = split_input(view)
+    return (view.arm.program, *(levels.get(f, "") for f in factors), input_set, run_name)
 
 
 @dataclass(frozen=True, slots=True)
@@ -75,6 +105,38 @@ def matches(v: TaskView, q: Query, state: str = "all") -> bool:
 def select(s: Snapshot, query: str, state: str = "all") -> list[TaskView]:
     q = parse_query(query)
     return [v for v in s.tasks if matches(v, q, state)]
+
+
+@dataclass(frozen=True, slots=True)
+class AbortEffects:
+    """What `scut abort` would do to the campaign as the snapshot shows it, in tasks.
+
+    `scut.abort` settles what has finished first, so a task whose outcome is
+    there but not yet recorded counts as finished here, as it does there.
+    """
+
+    #: In Slurm's queue or running (or submitted, if Slurm was not asked): cancelled.
+    in_slurm: int
+    #: Pending or interrupted: marked ``aborted`` without ever having been submitted.
+    not_submitted: int
+    #: Submitted, gone from the queue, with no outcome: marked ``aborted``.
+    missing: int
+    #: Done, failed or killed: left as they are, results included.
+    kept: int
+
+    @property
+    def to_abort(self) -> int:
+        return self.in_slurm + self.not_submitted + self.missing
+
+    @classmethod
+    def of(cls, s: Snapshot) -> AbortEffects:
+        n = s.effective
+        return cls(
+            in_slurm=n.get("queued", 0) + n.get("running", 0) + n.get("submitted", 0),
+            not_submitted=n.get("pending", 0) + n.get("interrupted", 0),
+            missing=n.get("missing", 0),
+            kept=sum(n.get(state, 0) for state in FINISHED),
+        )
 
 
 def tail(path: Path, lines: int = 20, *, max_bytes: int = 64 * 1024) -> list[str] | None:

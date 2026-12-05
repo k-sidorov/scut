@@ -21,17 +21,41 @@ was guessed from the first QOS (name yours with ``[slurm] qos``).
 ============================
 
 Login nodes refuse local runs, so a smoke test is a small campaign submitted
-to the queue. Narrow the input glob to a handful of files with ``-D``:
+to the queue. Narrow the input glob to a handful of files with ``-D``.
+
+The commands below are the shape of it, not something to paste: ``sweep.toml``
+is your config, and each ``-Dname=value`` fills a ``${name}`` that the config
+mentions (``scut build`` asks for any you leave out; :doc:`variables`).
+For a complete cluster run to copy first, use `examples/pi-array
+<https://github.com/k-sidorov/scut/tree/master/examples/pi-array>`__: its
+README builds, submits and reads back a 32-task campaign with two ``-D``
+values to replace, the partition and your account. The config that
+:doc:`local` starts from is the same idea at its smallest.
 
 .. code-block:: bash
 
-   scut build sweep.toml -Ddata=$PWD/data-tiny ...   # a directory with 2-3 inputs
-   scut plan                                         # read the first task's exact argv
+   scut build sweep.toml -Ddata=$PWD/data-tiny   # -D: whatever your config's ${...} ask for; here, a directory with 2-3 inputs
+   scut plan                                     # read the first task's exact argv
    scut submit
-   scut status                                       # later; not in a loop
-   ls experiments/latest/experiments/                # one dir per run: stdout, stderr, events
+   scut status                                   # later; not in a loop
 
-Check one run's ``stderr`` and ``outcome.json`` before going further.
+Then look at one run. ``scut plan --index 0`` prints that task's ``run_dir``,
+the directory holding its files (``--index`` counts from 0, in the order
+``plan`` lists):
+
+.. code-block:: text
+
+     task 0: pi/seed=1/self/sweep
+       run_dir   /home/you/pi-array/experiments/1/experiments/pi/seed=1/self/sweep
+
+.. code-block:: bash
+
+   cat experiments/latest/experiments/pi/seed=1/self/sweep/stderr
+   cat experiments/latest/experiments/pi/seed=1/self/sweep/outcome.json # exit code, and whether the products exist
+
+If ``outcome.json`` is missing, the run did not end normally (killed, or
+still running); ``stderr`` says what it printed up to then. How a run
+directory gets its name is on :doc:`on-disk`.
 
 2. Build the real campaign
 ==========================
@@ -71,6 +95,7 @@ login node is exactly the kind of process that gets noticed.
 that is ``submitted`` there is ``queued`` (with Slurm's reason), ``running`` (with its node), or
 ``missing``, killed by Slurm before its wrapper could write an outcome. ``sacct`` says why:
 ``timeout``, ``oom``, ``node_fail``, ``cancelled``, or ``unknown`` once accounting has forgotten it.
+A task that ``scut abort`` gave up on is ``aborted``, and is not counted as left to do.
 Under the counts, each arm's progress: arms that drift apart (more than 10 points of
 completion) are the confound the task order exists to prevent, so they are flagged. And the
 backlog: how many tasks are not submitted yet, and how much of the quota is free for the
@@ -78,7 +103,11 @@ next ``scut submit``.
 
 ``scut status --watch`` redraws that every minute (``--interval``, at least 30 s), until Ctrl-C.
 It asks ``squeue`` once per refresh and ``sacct`` only about tasks that have newly gone
-missing; ``--no-slurm`` asks neither. For every task in a table, see :doc:`view`.
+missing; ``--no-slurm`` asks neither. Each task's ``outcome.json`` is read once it has
+settled, which on a large campaign is thousands of small reads on ``/scratch``; a campaign
+that has ended is read from its :doc:`summary <postprocess>` instead, two reads whatever
+the size. What the summary does not hold (a task added since, one that ran again) is read
+from its run directory as before. For every task in a table, see :doc:`view`.
 
 5. Which nodes ran what
 =======================

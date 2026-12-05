@@ -31,7 +31,9 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any, Literal, NotRequired, TypedDict
 
-TaskStatus = Literal["pending", "submitted", "done", "failed"]
+#: ``aborted``: given up on by ``scut abort`` (`scut.abort`) before it finished; it never
+#: goes back to ``pending``.  An older scut finds nothing pending in such a campaign.
+TaskStatus = Literal["pending", "submitted", "done", "failed", "aborted"]
 
 #: One level of a list factor (``seed = [1, 2]``), as TOML typed it.  It is
 #: substituted inside a token as ``str(level)`` and recorded as is.
@@ -135,6 +137,43 @@ class ResourceLimitsTable(TypedDict, total=False):
     mem_per_cpu: int
 
 
+class PostprocessTable(TypedDict):
+    """``[postprocess]``, checked at build and kept in ``tasks.json``: what runs
+    once the campaign has finished (see `scut.postprocess`).  Recorded for
+    every campaign built since the summary, unless it has neither; a file
+    without it was built before, or wants nothing run at the end.
+    """
+
+    #: Write ``summary.json``, every started task's outcome in one file.
+    summary: bool
+    #: Argv tokens; ``${tasks_json}``, ``${campaign_dir}``, ``${postprocess_dir}``
+    #: and ``${summary_json}`` are filled in when the hook is started, the rest
+    #: at build.  Absent: the summary is all that runs.
+    command: NotRequired[list[str]]
+    #: What the command may take, as for ``[resource_limits]``; with a command only.
+    time_limit_minutes: NotRequired[int]
+    #: The job's CPUs, and so how many outcomes the summary reads at once.  Defaults to 1.
+    cpus: NotRequired[int]
+    #: Defaults to the campaign's ``[resource_limits]``; with a command only.
+    mem_per_cpu: NotRequired[int]
+
+
+class PostprocessRun(TypedDict):
+    """One generation of the hook, appended to ``TasksFile.postprocess_runs``
+    by whichever runner started it."""
+
+    #: 1, 2, ...: also the name of its directory under ``postprocess/``.
+    generation: int
+    #: The Slurm job; None for a local run.
+    job_id: str | None
+    #: When it was started (``clock.iso``).
+    at: str
+    #: The Slurm arrays it waits for; empty when nothing was left to wait for.
+    after: list[str]
+    #: A later ``scut submit`` cancelled it, since the campaign had work again.
+    cancelled: NotRequired[bool]
+
+
 class ExtensionRecord(TypedDict):
     """One ``scut build --extend``, appended to ``TasksFile.extensions``."""
 
@@ -225,6 +264,13 @@ class TasksFile(TypedDict):
     # reader of a campaign copied elsewhere (`products.read_campaign`) puts
     # run dirs back under wherever tasks.json now is.  Older files lack it.
     campaign_dir: NotRequired[str]
+    # What runs once the campaign has finished (`scut.postprocess`); absent in
+    # files built before the summary, or with nothing to run.
+    postprocess: NotRequired[PostprocessTable]
+    postprocess_runs: NotRequired[list[PostprocessRun]]
+    #: Work has been submitted since the hook was last started, so the next
+    #: one is due once nothing is pending.  Readers default it to True.
+    postprocess_due: NotRequired[bool]
 
 
 class HaltPoint(StrEnum):
@@ -425,6 +471,9 @@ class Config:
     factors: dict[str, Factor]
     #: ``[dependency.<name>]``, in file order; empty when none are declared.
     dependencies: dict[str, DependencySpec]
+    #: ``[postprocess]``, the summary on unless it says otherwise; None when it
+    #: turns the summary off and has no command.
+    postprocess: PostprocessTable | None = None
 
     def levels(self) -> dict[str, list[FactorValue]]:
         """Factor -> its levels, a table factor's being its level names: what

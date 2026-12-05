@@ -14,6 +14,14 @@ be lying in a run dir, so a killed task is never ``produced``.
 ``DIR/<run name><suffix>``.  The run name is the task id minus the program and
 the variant when the campaign has only one of each, so it keeps the run dirs'
 no-collision guarantee (invariant 2) instead of re-deriving names by stem.
+
+Every run's ``outcome.json`` is read several at a time (`read_outcomes`).
+On a cluster filesystem each read is a round trip to the metadata server,
+spent waiting rather than working: on DelftBlue's ``/scratch`` one at a time
+read 6 files a second, and 8 at a time read 46.  The server gets the same
+requests, sooner.  How many at once is `default_readers`: one per CPU the
+process was given (a Slurm job's, else the machine's physical cores), at most
+`READERS`, so a job never runs more threads than it asked for.
 """
 
 from __future__ import annotations
@@ -23,10 +31,15 @@ import hashlib
 import json
 import os
 import shutil
+from collections import deque
+from collections.abc import Generator, Mapping, Set
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
+from itertools import islice
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, TypeAlias
 
+from . import host
 from .config import Refusal
 from .halt import halted_outcome, put_back
 from .model import Task, TasksFile
@@ -34,6 +47,27 @@ from .tasks import variant_slug
 from .wrap import OUTCOME_FILE
 
 LINK_MODES = ("hard", "sym", "copy")
+
+#: What reading one run's ``outcome.json`` finds: its contents, or None if there is none.
+Found: TypeAlias = dict[str, Any] | None
+
+#: The most ``outcome.json`` files read at once (see the module docstring):
+#: many more in flight from one node is the kind of I/O pattern HPC staff ask
+#: about.
+READERS = 8
+
+
+def default_readers() -> int:
+    """The CPUs this process was given, capped at `READERS`.
+
+    Inside a Slurm job that is ``SLURM_CPUS_PER_TASK`` (which scut's jobs
+    always set); anywhere else, the physical cores it may run on
+    (`host.physical_cores`), or `READERS` if that is unknown."""
+    try:
+        cpus = int(os.environ["SLURM_CPUS_PER_TASK"])
+    except (KeyError, ValueError):
+        cpus = host.physical_cores() or READERS
+    return max(1, min(cpus, READERS))
 
 
 def read_outcome(run_dir: str | Path) -> dict[str, Any] | None:
@@ -53,34 +87,87 @@ def produced_from(code: int | None, outcome: dict[str, Any] | None) -> bool:
     return bool(code == 0 and outcome and outcome.get("produced") and outcome.get("exit_code") == 0)
 
 
-def reconcile(data: TasksFile) -> bool:
+def iter_outcomes(run_dirs: list[str], readers: int) -> Generator[Found]:
+    """Each run's ``outcome.json``, in the order of `run_dirs`, read `readers`
+    at a time; with one reader, each in its turn on this thread.
+
+    Never more than two reads per thread are handed to the pool, rather than
+    all of them at once (``pool.map``): at exit, Python lets a pool's threads
+    finish everything queued, so a reader stopped half way through 6000 runs
+    (Ctrl-C, a job at its time limit) would wait for all the rest.
+    """
+    if readers == 1:
+        yield from map(read_outcome, run_dirs)
+        return
+    with ThreadPoolExecutor(readers, thread_name_prefix="scut-outcome") as pool:
+        window: deque[Future[Found]] = deque()
+        todo = iter(run_dirs)
+        for run_dir in islice(todo, 2 * readers):
+            window.append(pool.submit(read_outcome, run_dir))
+        while window:
+            found = window.popleft().result()
+            following = next(todo, None)
+            if following is not None:
+                window.append(pool.submit(read_outcome, following))
+            yield found
+
+
+def read_outcomes(tasks: list[Task], readers: int | None = None) -> dict[str, Found]:
+    """Task id -> its ``outcome.json``, for each of `tasks`, read `readers` at a
+    time (`default_readers` if not given); see `iter_outcomes`."""
+    found = iter_outcomes([t["run_dir"] for t in tasks], readers or default_readers())
+    return {t["id"]: f for t, f in zip(tasks, found, strict=True)}
+
+
+def reconcile(data: TasksFile, in_flight: Set[str] = frozenset()) -> bool:
     """Settle ``submitted`` tasks whose wrapper has written its outcome.
 
     Slurm runs never report back into ``tasks.json``; their ``outcome.json``
     does.  A halted run goes back to ``pending`` (`scut.halt`).  Changes `data`
     in place; the caller decides whether to persist (only ``submit``, which
     holds the lock, does).  -> whether anything changed.
+
+    `in_flight` are ids of tasks Slurm is running or has queued (read-only
+    callers know them from the snapshot): a halted outcome on one of them is
+    the previous submission's, left until the new wrapper starts, so it must
+    not put the task back.
     """
+    submitted = [t for t in data["tasks"] if t["status"] == "submitted"]
+    found = iter_outcomes([t["run_dir"] for t in submitted], default_readers())
+    changed = False
+    for t, out in zip(submitted, found, strict=True):
+        changed |= _settle_one(t, out, in_flight)
+    return changed
+
+
+def settle(
+    data: TasksFile, outcomes: Mapping[str, Found], in_flight: Set[str] = frozenset()
+) -> bool:
+    """`reconcile` with the outcomes already read: task id -> its outcome."""
     changed = False
     for t in data["tasks"]:
-        if t["status"] != "submitted":
-            continue
-        out = read_outcome(t["run_dir"])
-        if out is None:
-            continue
-        if halted_outcome(out):
-            put_back(t, out)
-            changed = True
-            continue
-        code = out.get("exit_code")
-        t["status"] = "done" if code == 0 and out.get("signal") is None else "failed"
-        t["exit_code"] = code
-        if out.get("signal") is not None:
-            t["killed_by"] = out["signal"]
-        if t.get("products"):
-            t["produced"] = produced_from(code, out)
-        changed = True
+        if t["status"] == "submitted":
+            changed |= _settle_one(t, outcomes.get(t["id"]), in_flight)
     return changed
+
+
+def _settle_one(t: Task, out: Found, in_flight: Set[str]) -> bool:
+    """Settle one ``submitted`` task from its outcome, if it has one; -> whether it changed."""
+    if out is None:
+        return False
+    if halted_outcome(out):
+        if t["id"] in in_flight:
+            return False
+        put_back(t, out)
+        return True
+    code = out.get("exit_code")
+    t["status"] = "done" if code == 0 and out.get("signal") is None else "failed"
+    t["exit_code"] = code
+    if out.get("signal") is not None:
+        t["killed_by"] = out["signal"]
+    if t.get("products"):
+        t["produced"] = produced_from(code, out)
+    return True
 
 
 def _sha256(path: Path) -> str:
@@ -147,12 +234,23 @@ def read_campaign(tasks_path: Path) -> TasksFile:
 
     A campaign run at one site is often analysed at another: the numbered dir
     is copied over, and the paths it recorded (``run_dir``) point into a
-    machine that is not this one.  Every run dir lies under the numbered dir
-    it was built in (``campaign_dir``), so it is found again relative to
-    `tasks_path`.  In memory only: for readers (``status``, ``collect``),
-    never for a writer, which must keep the paths its runs write to.
+    machine that is not this one.  See `rebase_run_dirs`.  In memory only: for
+    readers (``status``, ``collect``), never for a writer, which must keep the
+    paths its runs write to.
     """
     data: TasksFile = json.loads(tasks_path.read_text())
+    return rebase_run_dirs(data, tasks_path)
+
+
+def rebase_run_dirs(data: TasksFile, tasks_path: Path) -> TasksFile:
+    """`data` with every run dir found again relative to `tasks_path`, changed in place.
+
+    Every run dir lies under the numbered dir it was built in (``campaign_dir``),
+    so it is found again under the one that holds `tasks_path` now.  Nothing
+    changes when the campaign has not moved.  A caller that will write `data`
+    back passes a copy: a persisted rebased path would point a later run on the
+    original machine at the wrong place.
+    """
     built_in = data.get("campaign_dir")
     here = tasks_path.parent
     if built_in is None or (Path(built_in).is_dir() and Path(built_in).samefile(here)):

@@ -7,6 +7,58 @@ On a machine without Slurm (your own Linux machine, or WSL2: see
 scheduler. On a Slurm login node it is refused: a shared login node is no place
 for them, and a smoke test belongs in the queue (:doc:`campaign`).
 
+Your first local campaign
+=========================
+
+After :doc:`install`, try two small runs on a Linux machine without Slurm.
+This example needs only the system ``python3`` that ``scut doctor`` checks.
+Create a new directory and save the following as ``sweep.toml`` there:
+
+.. code-block:: toml
+
+   experiment_root = "${here}/experiments"
+
+   [input.example]
+   arguments = ["config", "path|${here}/*.toml"]
+
+   [factors]
+   seed = [1, 2]
+
+   [program.example]
+   command = ["python3", "-c", "import sys; print('seed:', sys.argv[1])", "${seed}"]
+
+**Why the example has an input.** scut builds every task from an *input* (the
+thing an experiment is run on: an instance file, a dataset) crossed with the
+*factors* (the settings you compare). An ``[input.*]`` table is required, because
+the tasks of one input are kept together (see :doc:`design`). This program has
+nothing to run on, so its input is a stand-in. The glob ``${here}/*.toml`` matches
+one file that is certain to exist, ``sweep.toml`` itself, so there is exactly one
+input and the two seed values give two tasks. The program ignores it: the command
+mentions no ``${input}``, so scut appends the input's kind and path to the
+arguments, and ``python3 -c`` simply does not read them. Use a directory with no
+other TOML files, or the glob matches those too and you get more tasks. In a real
+experiment the glob names your instance files (:doc:`config`).
+
+There is no ``[slurm]`` or ``[resource_limits]``: a campaign that only runs
+locally needs neither. To submit it to Slurm later, add them and build again
+(:doc:`config`).
+
+From that directory, run:
+
+.. code-block:: bash
+
+   scut doctor
+   scut build sweep.toml -Dhere="$PWD"
+   scut plan
+   scut submit --local --jobs 1
+   scut status
+
+Check that ``plan`` reports two tasks and shows the command you expect before
+submitting. After both have finished, ``status`` reports two done. Each run's
+output and outcome are under ``experiments/latest/experiments/``; see
+:doc:`on-disk` for the layout. A new ``build`` creates a new numbered campaign.
+For a real experiment, replace the input and command and read :doc:`config`.
+
 Now
 ===
 
@@ -25,6 +77,10 @@ Now
   (:ref:`invariant 1 <invariants>`).
 - Ctrl-C stops the run the same way a deadline does (below): nothing is lost, and the
   next ``scut submit --local`` picks up what is left.
+
+With a ``[postprocess]`` hook, the run that leaves nothing pending also runs it, at the end
+and under the same lock (:doc:`postprocess`). A run stopped by ``--until``, Ctrl-C or ``--limit``
+does not: the campaign is not finished yet.
 
 Later
 =====

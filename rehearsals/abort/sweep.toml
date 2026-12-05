@@ -1,0 +1,64 @@
+# `scut abort` on a campaign that is running: its jobs must end, its tasks
+# must be recorded `aborted`, and the program must have been told (SIGTERM)
+# rather than killed outright.
+#
+# Unattended, because the queue can take hours: the campaign aborts itself.
+# Task n=1 is the victim: it says it started and sleeps.  Task n=2 is the
+# aborter: it waits until the victim has started, then runs `scut abort` from
+# inside its own Slurm job, with this checkout's scut (`${here}/venv`).  That
+# also shows `scut abort` working on a compute node.
+#
+#   scut build; scut submit; (wait for the jobs to leave the queue)
+#   python3 check.py experiments/latest sacct.txt
+#
+# The aborter's own job is in the array it cancels, so it gets SIGTERM too.  Its
+# abort therefore runs detached (setsid) and ignoring SIGTERM, to be able to
+# record the abort after `scancel` returned.
+experiment_root = "${here}/experiments"
+
+[input.self]
+arguments = ["config", "path|${here}/*.toml"]
+
+# $0 is the input, $1 is n.  The victim's sleep ends before the time limit, so
+# a campaign that was not aborted shows as a task that never got SIGTERM.
+# The program starts in the directory scut was run from, so it goes to its run
+# dir, where the check looks.  A SIGTERM is caught and noted, so that the check can tell it from SIGKILL.
+[program.sleeper]
+command = [
+  "bash", "-c", '''
+cd "$EXPERIMENT_RUN_DIR"
+trap 'echo got-sigterm > got-sigterm; exit 143' TERM
+touch started
+if [ "$1" = 1 ]; then
+  sleep 280 & wait
+  exit 0
+fi
+victim=../../../n=1/self/sweep/started
+i=0
+while [ ! -e "$victim" ] && [ "$i" -lt 30 ]; do sleep 5; i=$((i+1)); done
+if [ ! -e "$victim" ]; then
+  echo "n=1 never started; not aborting" > abort.log
+  exit 0
+fi
+(
+  trap '' TERM
+  setsid -w ${here}/venv/bin/scut abort --reason rehearsal ${here}/experiments/latest/tasks.json > abort.log 2>&1 < /dev/null
+  echo "scut abort exited $?" >> abort.log
+) &
+sleep 60 & wait
+''',
+  "${input}", "${n}",
+]
+
+[factors]
+n = [1, 2]
+
+[slurm]
+experiment_name = "rehearsal-abort"
+partition = "${partition}"
+account = "${account}"
+
+[resource_limits]
+time_limit_minutes = 5
+cpus = 1
+mem_per_cpu = 100

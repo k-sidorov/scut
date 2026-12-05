@@ -64,6 +64,11 @@ The mapping
      - checked on the node: ``run_one`` compares the scut it imported with
        the one that submitted, and the wrapper checks declared files before
        the program starts and after it exits.
+   * - ``scut abort``
+     - ``scontrol update JobId=<array> MailType=NONE``, then ``scancel`` of the
+       arrays that still have a ``submitted`` task: one id per array, not per
+       task. Tasks still queued or running become ``aborted``, and the campaign
+       gets an ``ABORTED.json`` (see "Giving up on a campaign" below).
    * - ``scut nodes``
      - ``sacct``'s ``JobID``, ``NodeList``, ``State`` and ``Elapsed``, and
        each node's features from one ``sinfo -N`` call.
@@ -77,6 +82,40 @@ The mapping
        ``alerts.toml`` asks for it: ``--mail-type=FAIL`` for ``"failures"``,
        ``END,FAIL`` for ``"all"``, never for a muted campaign. scut never
        passes ``--mail-user`` (:doc:`user/alerts`).
+
+Giving up on a campaign
+=======================
+
+A campaign whose failures say something is wrong, and whose fix means starting
+over, is ended with ``scut abort`` instead of ``scancel``::
+
+   scut abort --reason "solver segfaults on every setB instance"
+
+It cancels the campaign's arrays and nothing else on your account, and
+records what happened:
+
+- What had finished before keeps its result: ``done`` and ``failed`` tasks
+  are untouched, and a task whose ``outcome.json`` was already written is
+  settled from it first. The failures that made you abort are still there to
+  investigate.
+- Every task that was queued, running or not yet submitted becomes
+  ``aborted``. A running task gets ``SIGTERM``, which reaches its program as at
+  the time limit (see below), so it keeps its ``outcome.json`` (``signal``
+  15) and whatever it had written; the abort does not wait for that, and
+  ``scut nodes`` shows how it ended.
+- ``ABORTED.json`` in the campaign's directory says when, where, which arrays
+  and why (``--reason``). ``scut submit``, a scheduled local run and
+  ``scut build --extend`` refuse the campaign from then on, and ``scut status``
+  says so. An aborted campaign is not resumed: ``scut build`` a new one (the
+  old directory stays, as every campaign does).
+- Slurm is asked first to send no mail about these arrays, so that one abort is
+  not a mail per array. A cluster that does not allow changing a job's mail type
+  gets a warning, and the arrays are cancelled all the same.
+
+``scut abort --dry-run`` lists what it would cancel and changes nothing. If
+``scancel`` fails and the arrays are still in the queue, nothing is recorded
+and ``scut abort`` again is the retry. It refuses on a machine without Slurm: a
+local run stops with Ctrl-C, a scheduled one with ``scut schedule cancel ID --stop``.
 
 At the time limit
 =================
@@ -226,6 +265,54 @@ To vary it between builds without editing the config, write
 ``array_size = ${slurm_array_size}`` (no quotes: it is a number) and pass
 ``-Dslurm_array_size=...``.
 
+A requeued task
+===============
+
+Some clusters preempt: a job of higher priority takes the node, and Slurm sends
+the running task back to the queue (``PreemptMode=REQUEUE``; ``scut doctor``
+shows the setting). An operator or you can do the same with ``scontrol requeue``.
+Slurm then runs the *same* array task again, with the same job id and the same
+arguments, so the second attempt starts in the run directory of the first.
+Monash M3 is configured for it (:doc:`clusters/m3`), though a QOS that can
+preempt a user's jobs has not been seen there; DelftBlue does not preempt. scut
+keeps the data of a requeued task wherever it happens, but nothing more (below).
+
+What scut does, so that a rerun still never overwrites and a killed run still
+keeps its data:
+
+- **The first attempt's files are kept.** When ``SLURM_RESTART_COUNT``, which
+  Slurm sets in a restarted job, is above 0, ``run_one`` moves what the earlier
+  attempt left in the run directory (``stdout``, ``stderr``, ``events/``,
+  ``outcome.json`` and the declared products) into ``attempts/<n>/`` before
+  the wrapper starts: ``attempts/0`` for the first attempt, ``attempts/1`` for
+  the second, and so on. Moving, not copying, so a large product costs
+  nothing. The run directory then holds the attempt that ran last, as before,
+  and ``attempts/0/outcome.json`` says how the first one ended (``signal`` 15,
+  if it had time to write one within ``KillWait``).
+- **The run says it was restarted.** The ``outcome.json`` of a restarted
+  attempt has ``restarts``, the restart count. A runtime taken from such a run
+  is the last attempt's alone; one without ``restarts`` was never interrupted.
+  The field is absent, not 0, from a run that was not restarted.
+- **That is all scut does for a requeue; it is not full support.** The SIGTERM
+  that preemption sends is the one a time limit and ``scancel`` send, and a
+  task cannot tell them apart: on M3, ``scontrol show job`` says
+  ``COMPLETING`` in all three cases, and never ``REQUEUED``. So the attempt
+  that was sent back reports its end like any signalled one, and an array or a
+  campaign may be announced finished while that task is still to run; the log
+  of the next attempt says so, as a warning. This has not been tested under a real preemption: no cluster scut is used on is
+  known to preempt its users' jobs (on M3, no QOS can preempt ``normal`` or
+  ``fitcq``), so the only requeue measured is one asked for with
+  ``scontrol requeue``.
+
+A job submitted with ``--no-requeue`` is not requeued: Slurm ends a preempted
+task as ``PREEMPTED`` (or cancels it), its ``outcome.json`` stays as written,
+and the next ``scut submit`` sends it again like any other task without a
+product, into the same run directory as a scut rerun does. Nothing in scut
+passes that option; ``[slurm]`` has no setting for it yet.
+
+``scut nodes`` reports the node of the attempt that ran last. The nodes of
+earlier attempts are in Slurm's accounting (``sacct --duplicates``).
+
 What scut does not hide
 =======================
 
@@ -281,9 +368,9 @@ both runners, is a possible feature (`#66
 
 submitit can also requeue a job on that signal (its ``Checkpointable``). scut
 does not use it: scut's programs restart from scratch, so a requeued timeout
-times out again, and a requeue reruns a task in its old run dir behind scut's
-back. A failed task is rerun by the next ``scut submit`` instead, in a new
-directory.
+times out again. A failed task is rerun by the next ``scut submit`` instead.
+(A requeue that Slurm itself decides on is another matter: "A requeued task",
+below.)
 
 .. rubric:: Sources
 

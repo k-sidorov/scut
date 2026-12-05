@@ -18,14 +18,15 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from test_toolchain import NO_SUMMARY
 
-from scut import alerts, cli, clock, config, halt, systemd
+from scut import alerts, cli, clock, config, halt, systemd, wrap
 from scut.config import Refusal, ScutError
 from scut.model import HaltPoint
 from scut.products import reconcile
 from scut.submit import common, local, outcome, slurm
 from scut.tasks import task_argv
-from scut.wrap import HALT_EXIT, HALT_FILE, OUTCOME_FILE
+from scut.wrap import HALT_EXIT, HALT_FILE, OUTCOME_FILE, UNREADABLE_EXIT
 
 PROG = """
 import os, pathlib, sys
@@ -68,7 +69,7 @@ def campaign(tmp_path: Path, n: int = 3) -> Path:
     for name in "abcdefg"[:n]:
         (tmp_path / "inputs" / f"{name}.dzn").write_text("x")
     cfg = tmp_path / "sweep.toml"
-    cfg.write_text(CONFIG)
+    cfg.write_text(CONFIG + NO_SUMMARY)  # the summary job's own halt is in test_postprocess
     assert cli.main(["build", str(cfg), f"-Droot={tmp_path}"]) == 0
     return (tmp_path / "experiments" / "latest" / "tasks.json").resolve()
 
@@ -409,7 +410,9 @@ def test_a_slurm_campaign_halts_drains_is_refused_and_resumes(tmp_path, fake_slu
 
     rebuild(tmp_path)  # while the jobs wait in the queue
     assert on_nodes(fake_slurm) == ["halted"] * 3
-    assert kinds() == ["campaign.halted"], "one alert, from the run that halted it"
+    assert kinds() == ["campaign.halted", "campaign.started"], (
+        "one halt alert, from the run that halted it; the first task also started the campaign"
+    )
     # A halted run reruns later, so it must not count towards the campaign's end.
     assert not (tasks.parent / "finished" / "campaign").exists(), "a halted run took a ticket"
 
@@ -429,16 +432,203 @@ def test_a_slurm_campaign_halts_drains_is_refused_and_resumes(tmp_path, fake_slu
 def test_run_one_halts_when_the_node_imports_another_scut(tmp_path, fake_slurm, monkeypatch):
     tasks = campaign(tmp_path, n=1)
     assert slurm.submit(tasks) == 0
-    real = halt._sha256
+    real = halt._digest
     # As if submit/slurm.py had been rewritten between submit and the job's start.
-    monkeypatch.setattr(halt, "_sha256", lambda p: "edited" if p.name == "slurm.py" else real(p))
+    monkeypatch.setattr(halt, "_digest", lambda p: "edited" if p.name == "slurm.py" else real(p))
     assert on_nodes(fake_slurm) == ["halted"]
 
     [change] = halt_record(tasks)["changed"]
     assert change["dependency"] == "scut"
     assert not (run_dir(tasks) / "argv.json").exists(), "the wrapper was started"
     assert outcome_of(tasks)["halted"] is True
-    assert kinds() == ["campaign.halted"]
+    assert kinds() == ["campaign.halted", "campaign.started"]
+
+
+def flaky_digest(monkeypatch, *, name: str, failures: int | None) -> list[int]:
+    """Make reading `name` fail `failures` times (always if None); -> the read count."""
+    real = halt._digest
+    reads = [0]
+
+    def digest(p):
+        if p.name == name:
+            reads[0] += 1
+            if failures is None or reads[0] <= failures:
+                raise OSError(116, "Stale file handle")
+        return real(p)
+
+    monkeypatch.setattr(halt, "_digest", digest)
+    monkeypatch.setattr(time, "sleep", lambda _s: None)  # the tests do not wait
+    return reads
+
+
+def test_one_failed_read_of_scut_is_not_a_change(monkeypatch):
+    """The campaign that found this halted on a single unreadable halt.py."""
+    expected = halt.scut_fingerprint()
+    reads = flaky_digest(monkeypatch, name="halt.py", failures=1)
+    assert halt.scut_fingerprint() == expected
+    assert reads[0] == 2
+
+
+def test_a_scut_that_stays_unreadable_has_no_fingerprint(monkeypatch):
+    flaky_digest(monkeypatch, name="halt.py", failures=None)
+    with pytest.raises(halt.ScutUnreadableError, match=r"halt\.py.*Stale file handle"):
+        halt.scut_fingerprint()
+
+
+def test_run_one_fails_the_task_when_scut_cannot_be_read(tmp_path, fake_slurm, monkeypatch):
+    """Not a halt: nothing says scut changed, and the rest of the campaign runs."""
+    tasks = campaign(tmp_path, n=2)
+    assert slurm.submit(tasks) == 0
+    flaky_digest(monkeypatch, name="halt.py", failures=None)
+    [(fn, args), *rest] = fake_slurm
+    with pytest.raises(slurm.RunFailedError) as e:
+        fn(*args)
+    assert e.value.args == (UNREADABLE_EXIT,)
+    assert not (tasks.parent / HALT_FILE).exists()
+    assert not (run_dir(tasks) / "argv.json").exists(), "the wrapper was started"
+    assert outcome_of(tasks)["exit_code"] == UNREADABLE_EXIT
+    assert "campaign.halted" not in kinds(), (
+        "other alerts (a campaign starting) are not this test's"
+    )
+
+    monkeypatch.undo()  # the node reads its files again
+    fake_slurm[:] = rest
+    assert on_nodes(fake_slurm) == [0]
+    assert slurm.submit(tasks) == 0, "settles the runs; nothing is halted"
+    assert statuses(tasks) == ["failed", "done"]
+
+
+# --------------------------------------------------------------------------
+# a read that fails is not a change (the wrapper's own reads)
+# --------------------------------------------------------------------------
+
+
+def wrap_here(tasks: Path, i: int = 0) -> int:
+    """`run_task`, but in this process, so that a test can break a read."""
+    data = json.loads(tasks.read_text())
+    t = data["tasks"][i]
+    argv = task_argv(t, data, halt.node_checks(data, tasks))
+    Path(t["run_dir"]).mkdir(parents=True, exist_ok=True)
+    with pytest.MonkeyPatch.context() as env:
+        env.setenv("EXPERIMENT_RUN_DIR", t["run_dir"])  # as `common.start_one` does
+        return wrap.main(argv[argv.index("run") :])
+
+
+def fail_reads(monkeypatch, *, of: str, after: int = 0, times: int | None = None) -> None:
+    """Reading a file called `of` raises ``OSError`` (a stale handle): not for its
+    first `after` reads, then `times` times (always if None).  No waiting."""
+    monkeypatch.setattr(time, "sleep", lambda _s: None)
+    real_sha, real_exists = wrap._sha256, Path.exists
+    seen = [0]
+
+    def broken(p: Path) -> bool:
+        if p.name != of:
+            return False
+        seen[0] += 1
+        return seen[0] > after and (times is None or seen[0] <= after + times)
+
+    def sha(p: Path) -> str:
+        if broken(p):
+            raise OSError(116, "Stale file handle")
+        return real_sha(p)
+
+    def exists(p: Path) -> bool:
+        if broken(p):
+            raise OSError(116, "Stale file handle")
+        return real_exists(p)
+
+    monkeypatch.setattr(wrap, "_sha256", sha)
+    monkeypatch.setattr(Path, "exists", exists)
+
+
+def test_a_missing_dependency_is_still_a_change(tmp_path):
+    tasks = campaign(tmp_path)
+    (tmp_path / "solver.bin").unlink()
+    assert run_task(tasks) == HALT_EXIT
+    assert halt_record(tasks)["changed"][0]["found"] is None
+
+
+def test_a_dependency_that_fails_once_to_read_is_not_a_change(tmp_path, monkeypatch):
+    tasks = campaign(tmp_path)
+    fail_reads(monkeypatch, of="solver.bin", times=1)
+    assert wrap_here(tasks) == 0
+    assert not (tasks.parent / HALT_FILE).exists()
+    assert outcome_of(tasks)["produced"] is True
+
+
+def test_a_dependency_that_cannot_be_read_fails_the_task_and_halts_nothing(tmp_path, monkeypatch):
+    tasks = campaign(tmp_path, n=2)
+    fail_reads(monkeypatch, of="solver.bin")
+    assert wrap_here(tasks) == UNREADABLE_EXIT
+    assert not (tasks.parent / HALT_FILE).exists()
+    assert not (run_dir(tasks) / "argv.json").exists(), "the program was started"
+    out = outcome_of(tasks)
+    assert out["exit_code"] == UNREADABLE_EXIT
+    assert out["produced"] is False
+    assert [u["name"] for u in out["unreadable"]] == ["solver"]
+    assert "Stale file handle" in out["unreadable"][0]["error"]
+    assert "halted" not in out
+
+    data = json.loads(tasks.read_text())
+    data["tasks"][0]["status"] = "submitted"
+    reconcile(data)
+    assert data["tasks"][0]["status"] == "failed"
+    assert data["tasks"][0]["exit_code"] == UNREADABLE_EXIT
+
+    monkeypatch.undo()
+    assert wrap_here(tasks, 1) == 0, "the next task goes on"
+
+
+def test_a_halt_file_that_cannot_be_read_fails_the_task(tmp_path, monkeypatch):
+    tasks = campaign(tmp_path)
+    fail_reads(monkeypatch, of=HALT_FILE)
+    assert wrap_here(tasks) == UNREADABLE_EXIT
+    monkeypatch.undo()  # the test's own `exists` must not fail too
+    assert not (run_dir(tasks) / "argv.json").exists()
+    [u] = outcome_of(tasks)["unreadable"]
+    assert u["name"] == "halt-file"
+    assert not (tasks.parent / HALT_FILE).exists()
+
+
+def test_a_halt_file_that_fails_once_to_read_is_read_again(tmp_path, monkeypatch):
+    tasks = campaign(tmp_path)
+    fail_reads(monkeypatch, of=HALT_FILE, times=1)
+    assert wrap_here(tasks) == 0
+
+
+def test_a_dependency_unreadable_after_the_run_fails_the_task_it_does_not_halt(
+    tmp_path, monkeypatch
+):
+    tasks = campaign(tmp_path)
+    fail_reads(monkeypatch, of="solver.bin", after=1)  # fine at the start, gone at the end
+    assert wrap_here(tasks) == UNREADABLE_EXIT
+    assert not (tasks.parent / HALT_FILE).exists()
+    out = outcome_of(tasks)
+    assert out["exit_code"] == UNREADABLE_EXIT
+    assert out["program_exit_code"] == 0, "what the program itself did is kept"
+    assert out["produced"] is False
+    assert out["products"]["out.txt"] is not None, "the run did happen"
+    assert "dependency_changed" not in out
+
+
+def test_a_product_that_cannot_be_read_still_leaves_an_outcome(tmp_path, monkeypatch):
+    tasks = campaign(tmp_path)
+    fail_reads(monkeypatch, of="out.txt")
+    assert wrap_here(tasks) == UNREADABLE_EXIT
+    out = outcome_of(tasks)
+    assert out["products"] == {"out.txt": None}
+    assert [u["name"] for u in out["unreadable"]] == ["out.txt"]
+    assert out["produced"] is False
+    assert not (tasks.parent / HALT_FILE).exists()
+
+
+def test_a_certain_change_outweighs_a_file_that_cannot_be_read(tmp_path, monkeypatch):
+    tasks = campaign(tmp_path)
+    rebuild(tmp_path)  # solver.bin differs; the wrapper itself cannot be read
+    fail_reads(monkeypatch, of="wrap.py")
+    assert wrap_here(tasks) == HALT_EXIT
+    [change] = halt_record(tasks)["changed"]
+    assert change["dependency"] == "solver"
 
 
 def test_a_job_queued_by_an_older_scut_still_runs(tmp_path):

@@ -10,6 +10,7 @@ import json
 import os
 import subprocess
 import sys
+import threading
 import time
 from datetime import timedelta
 from pathlib import Path
@@ -670,3 +671,43 @@ def test_a_moved_campaign_stays_readable(tmp_path, capsys):
     sacct.write_text("77_0|n1|COMPLETED|00:00:01\n77_1|n2|COMPLETED|00:00:01\n")
     assert cli.main(["nodes", str(moved), "--sacct-file", str(sacct)]) == 0
     assert (moved.parent / "nodes.tsv").read_text().count("COMPLETED") == 2
+
+
+# --------------------------------------------------------------------------
+# reading outcomes several at a time
+# --------------------------------------------------------------------------
+
+
+def test_outcomes_are_read_several_at_a_time(monkeypatch):
+    """On a cluster filesystem a read is mostly a wait for the metadata server,
+    so they overlap: here no read can end until four are under way at once."""
+    together = threading.Barrier(4, timeout=10)
+
+    def overlapping(run_dir):
+        together.wait()  # BrokenBarrierError, after 10 s, if reads come one by one
+        return {"run": run_dir}
+
+    monkeypatch.setattr(products, "read_outcome", overlapping)
+    dirs = [f"r{i}" for i in range(8)]
+    assert list(products.iter_outcomes(dirs, 4)) == [{"run": d} for d in dirs]
+
+
+def test_one_reader_reads_on_this_thread(monkeypatch):
+    threads: set[str] = set()
+    monkeypatch.setattr(
+        products, "read_outcome", lambda d: threads.add(threading.current_thread().name)
+    )
+    list(products.iter_outcomes(["a", "b", "c"], 1))
+    assert threads == {threading.current_thread().name}
+
+
+def test_a_reader_stopped_half_way_waits_only_for_the_reads_it_handed_out(monkeypatch):
+    """Ctrl-C, or a job at its time limit, half way through a large campaign:
+    only the few reads handed to the threads are made, not the thousands still
+    to go (Python lets a pool finish its queue at exit)."""
+    reads: list[str] = []
+    monkeypatch.setattr(products, "read_outcome", reads.append)
+    found = products.iter_outcomes([f"r{i}" for i in range(1000)], 2)
+    next(found)
+    found.close()
+    assert len(reads) <= 5  # four handed out at the start, one more for the one taken

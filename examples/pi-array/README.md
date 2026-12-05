@@ -3,7 +3,9 @@
 The job-array version of Slurm's "compute pi": 32 tasks each estimate pi by
 Monte Carlo from their own seed (2 million points, a few seconds each), and
 your laptop pools them into one estimate. It shows that a campaign copied off
-the cluster can still be read and analysed elsewhere.
+the cluster can still be read and analysed elsewhere, and how a `[postprocess]`
+script (`report.py`) can make a table of the runs on several CPUs, on the
+cluster, as soon as the campaign has finished.
 
 ## On the cluster
 
@@ -14,6 +16,13 @@ cd pi-array
 scut build sweep.toml -Dhere=$PWD -Dpartition=<partition> -Daccount=<account>
 scut submit
 ```
+
+Once the last task has ended, one more job runs `report.py`, the campaign's
+`[postprocess]` command: on 4 CPUs, it writes one row per task to
+`experiments/latest/postprocess/latest/results.csv` and prints the pooled
+estimate in that directory's `stdout`. `scut status` says when it has landed.
+It is a template for a report of your own: see the docstring, and "Running a
+script when the campaign is done" in scut's documentation (`docs/postprocess.rst`).
 
 Once `scut status` shows nothing pending or submitted:
 

@@ -182,6 +182,68 @@ class CampaignFinished:
 
 
 @dataclass(frozen=True, slots=True)
+class CampaignStarted:
+    """``campaign.started``: the first task of the campaign to start running on a node.
+
+    On Slurm a campaign's arrays may queue for hours, so this is how you tell a
+    campaign that is being worked through from one that is still waiting its turn.
+    """
+
+    #: The array job the task belongs to.
+    array_job_id: str | None = None
+    #: The task's 1-based position in ``tasks.json``, and how many tasks there are.
+    position: int | None = None
+    total: int | None = None
+    #: The node it started on.
+    host: str | None = None
+    unknown: dict[str, Any] = dataclasses.field(default_factory=dict)
+
+    def what(self) -> str:
+        return f"started, task {_or_unknown(self.position)} of {_or_unknown(self.total)} is running"
+
+    def lines(self) -> list[str]:
+        out = [f"first task: {_or_unknown(self.position)} of {_or_unknown(self.total)}"]
+        out.append(f"array job: {self.array_job_id or '?'}")
+        out.append(f"node: {self.host or '?'}")
+        return out
+
+    def occasion(self) -> tuple[Span, ...]:
+        return (Plain("now that its first task has started running"),)
+
+    def report(self, campaign: CampaignRef | None) -> list[Block]:
+        out: list[Block] = [
+            Paragraph.of(
+                Plain(
+                    f"Slurm started its first task, task {_or_unknown(self.position)} of "
+                    f"{_or_unknown(self.total)}, in array job {self.array_job_id or '?'}, on node "
+                ),
+                Code(self.host or "?"),
+                Plain(". Until now the campaign was waiting in the queue."),
+            )
+        ]
+        return out + _look(campaign, "see how far it has got")
+
+    def to_json(self) -> dict[str, Any]:
+        return {
+            **self.unknown,
+            "array_job_id": self.array_job_id,
+            "position": self.position,
+            "total": self.total,
+            "host": self.host,
+        }
+
+    @classmethod
+    def from_json(cls, record: dict[str, Any]) -> CampaignStarted:
+        return cls(
+            array_job_id=_str(record, "array_job_id"),
+            position=_int(record, "position"),
+            total=_int(record, "total"),
+            host=_str(record, "host"),
+            unknown=_unknown(record, [f.name for f in dataclasses.fields(cls)]),
+        )
+
+
+@dataclass(frozen=True, slots=True)
 class FailedRun:
     """One failed run of an array, as its task in ``tasks.json`` describes it."""
 
@@ -525,6 +587,85 @@ class ScheduleEnded:
         )
 
 
+@dataclass(frozen=True, slots=True)
+class PostprocessEnded:
+    """``postprocess.*``: how one generation of the postprocess hook ended
+    (`scut.postprocess`).  A hook that did not run has no alert."""
+
+    #: finished or failed: the kind's last word.
+    outcome: str | None = None
+    generation: int | None = None
+    #: The hook's exit code; None when a signal ended it.
+    exit_code: int | None = None
+    #: The signal that ended it (the time limit, ``scancel``), if one did.
+    signal: int | None = None
+    #: The generation's directory: what the hook wrote, and its stdout and stderr.
+    directory: str | None = None
+    unknown: dict[str, Any] = dataclasses.field(default_factory=dict)
+
+    def _how(self) -> str:
+        if self.signal is not None:
+            return f"killed by signal {self.signal}"
+        return f"exit code {_or_unknown(self.exit_code)}"
+
+    def what(self) -> str:
+        n = _or_unknown(self.generation)
+        if self.outcome == "finished":
+            return f"postprocess landed (generation {n})"
+        if self.outcome == "failed":
+            return f"postprocess failed (generation {n}, {self._how()})"
+        return f"postprocess ended ({self.outcome})"
+
+    def lines(self) -> list[str]:
+        out = [f"generation: {_or_unknown(self.generation)}"]
+        if self.outcome == "failed":
+            out.append(f"failed: {self._how()}")
+        if self.directory:
+            out.append(f"directory: {self.directory}")
+        return out
+
+    def occasion(self) -> tuple[Span, ...]:
+        n = _or_unknown(self.generation)
+        how = "finished" if self.outcome == "finished" else f"failed ({self._how()})"
+        return (Plain(f"after the postprocess hook (generation {n}) {how}"),)
+
+    def report(self, campaign: CampaignRef | None) -> list[Block]:
+        out: list[Block] = []
+        if self.directory:
+            what = "Its output, " if self.outcome == "finished" else "Its output so far, "
+            out.append(
+                Paragraph.of(
+                    Plain(what + "stdout and stderr are in "),
+                    Code(self.directory),
+                    Plain("."),
+                )
+            )
+        why = "look at it" if self.outcome == "finished" else "see what went wrong"
+        return out + _look(campaign, why)
+
+    def to_json(self) -> dict[str, Any]:
+        fields = {
+            "outcome": self.outcome,
+            "generation": self.generation,
+            "exit_code": self.exit_code,
+            "signal": self.signal,
+            "directory": self.directory,
+        }
+        return {**self.unknown, **{k: v for k, v in fields.items() if v is not None}}
+
+    @classmethod
+    def from_json(cls, record: dict[str, Any]) -> PostprocessEnded:
+        known = ["outcome", "generation", "exit_code", "signal", "directory"]
+        return cls(
+            outcome=_str(record, "outcome"),
+            generation=_int(record, "generation"),
+            exit_code=_int(record, "exit_code"),
+            signal=_int(record, "signal"),
+            directory=_str(record, "directory"),
+            unknown=_unknown(record, known),
+        )
+
+
 def _or_unknown(n: int | None) -> str:
     return "?" if n is None else str(n)
 
@@ -561,4 +702,12 @@ class UnknownDetail:
         return cls(record)
 
 
-Detail = CampaignFinished | ArrayFinished | CampaignHalted | ScheduleEnded | UnknownDetail
+Detail = (
+    CampaignStarted
+    | CampaignFinished
+    | ArrayFinished
+    | CampaignHalted
+    | ScheduleEnded
+    | PostprocessEnded
+    | UnknownDetail
+)

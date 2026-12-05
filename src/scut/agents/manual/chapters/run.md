@@ -3,7 +3,7 @@ id: run
 order: 1
 group: about
 situation: run, schedule, follow or cancel a campaign
-summary: where tasks run, local and scheduled runs, schedule states, Slurm arrays, cancelling
+summary: where tasks run, local and scheduled runs, schedule states, Slurm arrays, cancelling, aborting
 ---
 # Running a campaign
 
@@ -28,17 +28,8 @@ On a cluster you are a guest on a shared machine whose staff watch how it is use
 
 - Start nothing that keeps running on the login node: no servers, no `watch`, no
   `sleep` loops. Check progress with one `scut status --json` when the user asks or a
-  session starts, not on a timer, and do not poll `squeue`.
-- `scut status --json` also says what is happening now, next to the recorded `counts`
-  (which keep their meaning): `effective` counts tasks as `pending`, `interrupted`,
-  `queued`, `running`, `done`, `failed`, `killed` or `missing` (`submitted` if Slurm was not
-  asked). **`missing`** is submitted, gone from the queue, with no outcome: Slurm killed it
-  (`missing` counts the kinds: `timeout`, `oom`, `node_fail`, `cancelled`, `unknown`).
-  Report missing tasks to the user; scut cannot requeue them yet. `arms` gives each arm's
-  counts, and `arm_imbalance` is true when their completion differs by more than 10
-  points. `backlog` (`not_submitted`, `quota`, `in_use`, `free`) says whether another
-  `scut submit` would submit anything. This asks `squeue` and `sacct` once each;
-  `--no-slurm` skips them. Never `--watch` or `scut view` (both are for people at a terminal).
+  session starts, not on a timer, and do not poll `squeue`. `scut agent-help status` says
+  what it reports.
 - Many small reads and writes on `/home` or `/scratch` slow the machine for everyone.
   If a program writes a lot of temporary files, point it at node-local `/tmp`.
 - Compute nodes have no network: a program that downloads anything as it starts fails
@@ -106,8 +97,24 @@ re-runs a `done` one.
   the run. At the limit it gets SIGTERM, then `KillWait` (120 s on DelftBlue) before
   SIGKILL; its `outcome.json` then says `signal` 15, and `sacct` says `TIMEOUT`. For
   measured work, suggest a time budget in the program itself, a few minutes below the limit (five is a safe margin).
+- If Slurm requeues a task (preemption, `scontrol requeue`), the earlier attempt's `stdout`,
+  `stderr`, `events/`, `outcome.json` and products are in `run_dir/attempts/<n>/`, and the
+  `outcome.json` of the run itself has `restarts` (absent if never restarted). A time from a
+  run with `restarts` is the last attempt's alone; say so when you report it. That is all scut
+  does for a requeue: the earlier attempt already reported its end, so an "array finished" or
+  "campaign finished" alert may have come while that task was still to run. Check `scut status`
+  before you say a campaign is done. Not seen in practice, and untested under a real preemption.
 
 ## Cancelling
+
+- To give up on a Slurm campaign (it fails more than it should, and the fix means
+  `scut build` a new one), `scut abort --reason "..." --json`. **It kills running tasks and
+  cannot be undone**: run `scut abort --dry-run --json` first, and only abort when the user
+  asks. Never `scancel` a campaign by hand instead. It cancels that campaign's arrays only;
+  `done`/`failed` tasks keep their results, everything else becomes `aborted`, `ABORTED.json`
+  is written, and `scut submit` and `build --extend` refuse the campaign from then on.
+  Tell the user a new campaign is the way on; do not edit `tasks.json` or delete
+  `ABORTED.json`.
 
 - `scut schedule cancel ID --json` removes a schedule that has not started.
 - It **refuses a running one**. Never add `--stop` to a run you did not start in this

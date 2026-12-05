@@ -29,7 +29,11 @@ done.  The lifecycle of one run (``run_local``, then ``_run_locally``):
    running on as an orphan; the run ends once every such group is gone.
    Cut-off tasks go back to ``pending`` (flagged ``interrupted``), not
    ``failed``; unstarted ones were never touched.
-5. **Wrap-up.**  Outcome is ``halted``, ``interrupted``, ``failed`` or ``done``.
+5. **Postprocess.**  If nothing is left pending, the summary is written and the
+   ``[postprocess]`` command, if there is one, runs now, in this process's
+   lock, through the wrapper (`scut.postprocess`); a run that stopped early or
+   halted does neither.
+6. **Wrap-up.**  Outcome is ``halted``, ``interrupted``, ``failed`` or ``done``.
    It is written to ``<version_dir>/schedules/<id>.json`` (if systemd started
    the run) and printed with ``--json``.  Exit code ``HALTED`` (75) if the
    campaign halted, else 1 if any task failed, else 0.  Alerts
@@ -51,6 +55,7 @@ timer that later runs the same command.
 
 from __future__ import annotations
 
+import copy
 import json
 import os
 import signal
@@ -65,12 +70,12 @@ from typing import Any
 
 from loguru import logger
 
-from scut import alerts, clock, halt
+from scut import abort, alerts, clock, halt, postprocess, products
 from scut.config import Refusal
 from scut.model import HaltRecord, NodeChecks, Task, TasksFile, WrapperInvocation
-from scut.products import produced_from, read_outcome
+from scut.products import Found, produced_from, read_outcome
 from scut.tasks import task_argv
-from scut.wrap import HALT_EXIT
+from scut.wrap import HALT_EXIT, write_summary_only_outcome
 
 from . import outcome
 from .common import (
@@ -213,6 +218,7 @@ def run_local(
     not_after: datetime | None = None,
     schedule_id: str | None = None,
     json_out: bool = False,
+    rerun_postprocess: bool = False,
 ) -> int:
     """No scheduler: run the pending tasks here, `jobs` at a time.
 
@@ -259,8 +265,16 @@ def run_local(
             "wrapper_path": data["wrapper_path"],
         }
         remaining = pending_tasks(data, limit)
+        if rerun_postprocess and not postprocess.is_declared(data):
+            raise Refusal(
+                f"{tasks_path} runs nothing at the end (no summary, no command), "
+                f"so there is nothing to run again",
+                "build a new campaign from a config that does not turn the summary off "
+                "(docs/postprocess.rst)",
+            )
         try:
             check_wrapper_python(data, remaining)
+            abort.check(tasks_path)
             if remaining:
                 halt.check(data, tasks_path)
         except Refusal as r:
@@ -271,6 +285,14 @@ def run_local(
             raise
         if out_file:
             outcome.write(out_file, summary.to_json())
+        if rerun_postprocess:
+            data["postprocess_due"] = True
+        if remaining and postprocess.is_declared(data):
+            # Work is about to run: a hook left unfinished (this process was
+            # killed during it) would report on an unfinished campaign.
+            postprocess.supersede(data, tasks_path)
+            data["postprocess_due"] = True
+            persist(data, tasks_path)
 
         # --- Phases 3-4: feed loop and (if requested) stop; see _run_locally.
         result = _run_locally(
@@ -285,8 +307,12 @@ def run_local(
             # JSON on ours.
             child_stdout=2 if json_out else None,
         )
+        # --- Phase 5: the hook, still under the lock; see _postprocess_locally.
+        hook_code = _postprocess_locally(
+            data, tasks_path, result, child_stdout=2 if json_out else None
+        )
 
-    # --- Phase 5: wrap-up, after the lock is released.
+    # --- Phase 6: wrap-up, after the lock is released.
     record = halt.read(tasks_path) if result.outcome is State.HALTED else None
     summary = replace(
         summary, outcome=result.outcome, result=result, finished_at=clock.now(), halt=record
@@ -298,7 +324,109 @@ def run_local(
         alerts.campaign_halted(tasks_path, record, data)
         return HALTED
     alerts.campaign_finished(data, tasks_path)
-    return 1 if result.failed else 0
+    return 1 if result.failed or hook_code else 0
+
+
+def _postprocess_locally(
+    data: TasksFile, tasks_path: Path, result: LocalResult, *, child_stdout: int | None
+) -> int:
+    """Run the ``[postprocess]`` hook if it is due and the campaign has nothing
+    left pending.  -> its exit code; 0 if it did not run.
+
+    A stop or a halt means the campaign is not finished, so the hook waits for
+    the run that finishes it.  The hook's failure does not change a task: it is
+    in the generation's ``outcome.json`` and an alert.
+    """
+    if (
+        not postprocess.is_due(data)
+        or result.pending_left
+        or result.outcome
+        not in (
+            State.DONE,
+            State.FAILED,
+        )
+    ):
+        return 0
+    generation = postprocess.begin(data, tasks_path)
+    postprocess.record(data, generation, job_id=None, after=[])
+    persist(data, tasks_path)
+    directory = postprocess.generation_dir(tasks_path, generation)
+    table = data["postprocess"]
+    if table["summary"]:
+        _summarize_locally(data, tasks_path, generation, postprocess.local_readers(table))
+    if not postprocess.has_command(table):
+        write_summary_only_outcome(directory)
+        postprocess.repoint_latest(tasks_path, generation)
+        return 0
+    logger.info(f"running the postprocess hook, generation {generation}, in {directory}")
+    code = _run_hook_process(
+        postprocess.wrapper_argv(data, tasks_path, generation, on_this_machine=True),
+        str(directory),
+        child_stdout,
+    )
+    ended = read_outcome(directory)
+    if code == HALT_EXIT and halt.halted_outcome(ended):
+        return 0
+    if code == 0:
+        postprocess.repoint_latest(tasks_path, generation)
+        logger.success(f"postprocess generation {generation} landed ({directory})")
+    else:
+        logger.error(
+            f"postprocess generation {generation} failed (exit {code}); "
+            f"see {directory}/stderr, then `scut submit --local --postprocess` to run it again"
+        )
+    alerts.postprocess_ended(
+        tasks_path, generation, ended or {"exit_code": code, "signal": None}, directory
+    )
+    return code
+
+
+def _summarize_locally(data: TasksFile, tasks_path: Path, generation: int, readers: int) -> None:
+    """The generation's ``summary.json``.  Never raises: the command runs
+    whether or not it could be written."""
+    try:
+        # A campaign copied from the cluster has run dirs that exist only there; the
+        # summary reads them where they are now.  A copy, so that `data`, which is
+        # persisted, keeps the paths it was built with.
+        here = products.rebase_run_dirs(copy.deepcopy(data), tasks_path)
+        outcomes: dict[str, Found] = {}
+        postprocess.read_missing(here, outcomes, readers)
+        path = postprocess.write_summary(
+            tasks_path, postprocess.summarize(here, outcomes, generation)
+        )
+        logger.info(f"wrote {path}")
+    except Exception as e:  # the summary is a convenience; the command is what was asked
+        logger.warning(f"could not write the summary of generation {generation}: {e!r}")
+
+
+def _run_hook_process(argv: list[str], run_dir: str, child_stdout: int | None) -> int:
+    """Start the hook's wrapper and wait for it; SIGTERM or SIGINT go to its
+    process group, and SIGKILL follows after `KILL_GRACE` if it is still there.
+
+    The wait is a poll, as in the feed loop, because a handler must not do the
+    signalling (see `_run_locally`): this is the local runner, on a machine
+    of the user's own.
+    """
+    received: list[int] = []
+
+    def on_signal(signum: int, _frame: FrameType | None) -> None:
+        received.append(signum)
+
+    previous = {s: signal.signal(s, on_signal) for s in (signal.SIGTERM, signal.SIGINT)}
+    try:
+        proc = start_one(argv, run_dir, child_stdout, own_group=True)
+        termed_at = None
+        while proc.poll() is None:
+            if received and termed_at is None:
+                _signal_group(proc.pid, signal.SIGTERM)
+                termed_at = time.monotonic()
+            if termed_at is not None and time.monotonic() - termed_at > KILL_GRACE:
+                _signal_group(proc.pid, signal.SIGKILL)
+            time.sleep(POLL_SECONDS)
+        return proc.returncode
+    finally:
+        for s, handler in previous.items():
+            signal.signal(s, handler)
 
 
 def _report(summary: RunSummary, out_file: Path | None, json_out: bool) -> None:
@@ -439,7 +567,7 @@ def _run_locally(  # noqa: PLR0912, PLR0915 -- one scheduling loop; splitting it
             signal.signal(s, handler)
         running_path(tasks_path).unlink(missing_ok=True)
 
-    # --- Phase 5 (summary half): classify the run and report it.  A halt wins:
+    # --- Phase 6 (summary half): classify the run and report it.  A halt wins:
     # it is the one that needs the user.  A stop that cut nothing off
     # (everything had already finished) is not "interrupted".
     if tally.halted:

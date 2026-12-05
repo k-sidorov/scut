@@ -25,7 +25,7 @@ the wrapper, job arrays, or ``sbatch``:
 
    [slurm]
    experiment_name = "demo"
-   partition = "compute"
+   partition = "compute-p2"
    account = "my-account"    # optional: without it, Slurm charges your default account
    constraint = "amd"        # optional: sbatch --constraint, e.g. one CPU type on a mixed partition
    qos = "normal"            # optional: sbatch --qos, where the default QOS is not the one to use
@@ -35,6 +35,12 @@ the wrapper, job arrays, or ``sbatch``:
    time_limit_minutes = 40
    cpus = 1
    mem_per_cpu = 8000
+
+- ``[slurm]`` and ``[resource_limits]`` are optional for a campaign that only runs locally
+  (:doc:`local`). Anything submitted to Slurm needs ``experiment_name`` and ``partition`` in
+  the first and all three keys of the second. On a machine with Slurm, ``scut build`` refuses
+  a config that lacks them; a campaign built elsewhere is refused at ``scut submit`` instead,
+  and the fix is to add them and build again.
 
 - ``${name}`` is filled from ``-Dname=value`` at build time. Anything left unfilled is
   **asked for** when ``build`` runs in a terminal, one variable at a time, with tab-completion
@@ -81,6 +87,14 @@ the wrapper, job arrays, or ``sbatch``:
   That is a field next to ``status``, not a status: a task can be ``done`` without being
   ``produced`` (it exited cleanly without its file, say a timeout reported as data), but never
   the reverse. ``scut status`` counts it.
+
+A script for when it is done
+----------------------------
+
+Every campaign ends with a summary, ``summary.json``: every task's outcome in one file, written
+by one more Slurm job (or after the last task of a local run). ``[postprocess]`` can add a
+command that runs after it, instead of you running it by hand on a login node, give the job
+more CPUs, or turn the summary off (``summary = false``). See :doc:`postprocess`.
 
 Variables you'd rather not retype
 ---------------------------------

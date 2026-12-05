@@ -49,6 +49,7 @@ finishes or fails without checking, set up :doc:`user/alerts`.
    view
    local
    user/index
+   postprocess
    chaining
    timing
    handoff

@@ -10,6 +10,9 @@ from collections.abc import Iterable
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
+from scut.model import Task
+from scut.tasks import variant_slug
+
 STATES = (
     "pending",
     "interrupted",
@@ -20,6 +23,7 @@ STATES = (
     "failed",
     "killed",
     "missing",
+    "aborted",
     "reading",
 )
 #: Settled for good, as far as this campaign is concerned.
@@ -52,12 +56,42 @@ class AcctRow:
 
 
 @dataclass(frozen=True, slots=True)
+class Arm:
+    """One arm of the comparison: a program and one level of each factor.
+
+    Built from the task's own ``program`` and ``factors``, not by taking the
+    text ``program/factor=level+...`` apart again: a level may itself contain
+    ``=``, ``+`` or ``/``.  ``str(arm)`` is that text, which is what a task id,
+    ``status --json`` and the viewer's ``arm=`` filter use, so it stays as it was.
+    """
+
+    program: str
+    #: ``(factor, level)`` in the config's order; empty for a campaign without factors.
+    levels: tuple[tuple[str, str], ...] = ()
+
+    @classmethod
+    def of(cls, task: Task) -> Arm:
+        factors = task.get("factors") or {}
+        return cls(task["program"], tuple((k, str(v)) for k, v in factors.items()))
+
+    def __str__(self) -> str:
+        slug = variant_slug(dict(self.levels))
+        return f"{self.program}/{slug}" if slug else self.program
+
+    def describe(self) -> str:
+        """``solve  seed=1 minimise=maxsat``: the program, then one ``factor=level`` each."""
+        if not self.levels:
+            return self.program
+        return f"{self.program}  " + " ".join(f"{k}={v}" for k, v in self.levels)
+
+
+@dataclass(frozen=True, slots=True)
 class TaskView:
     """One task, as it is now."""
 
     index: int
     id: str
-    arm: str
+    arm: Arm
     input: str
     state: str
     #: Slurm's reason for a queued task, the kind of a missing one, ``exit N``, ...
@@ -69,7 +103,7 @@ class TaskView:
 
 @dataclass(frozen=True, slots=True)
 class ArmProgress:
-    arm: str
+    arm: Arm
     total: int
     counts: dict[str, int]
 
@@ -119,7 +153,8 @@ class Placement:
     """Where one task ran, as `colocation` needs it."""
 
     input: str
-    #: ``program/variant``: what the tasks of one input differ in.
+    #: ``str(arm)``: what the tasks of one input differ in.  A string, since `nodes`
+    #: only has the text.
     arm: str
     #: ``""`` while it has not run.
     node: str
@@ -174,7 +209,7 @@ class Snapshot:
             "effective": self.effective,
             "missing": self.missing,
             "arms": [
-                {"arm": a.arm, "total": a.total, "counts": a.counts, "finished": a.finished}
+                {"arm": str(a.arm), "total": a.total, "counts": a.counts, "finished": a.finished}
                 for a in self.arms
             ],
             "arm_imbalance": self.imbalanced,

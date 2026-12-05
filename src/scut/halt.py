@@ -42,15 +42,17 @@ from __future__ import annotations
 
 import hashlib
 import json
+import time
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
 from loguru import logger
 
 from . import clock, dependencies
-from .config import SCUT_ITSELF, SCUT_WRAPPER, Refusal
+from .config import SCUT_ITSELF, SCUT_WRAPPER, Refusal, ScutError
 from .model import ExpectedFile, HaltChange, HaltPoint, HaltRecord, NodeChecks, Task, TasksFile
-from .wrap import HALT_FILE, create_halt, write_halted_outcome
+from .wrap import HALT_FILE, READ_ATTEMPTS, READ_PAUSE_S, create_halt, write_halted_outcome
 
 #: The modules ``run_one`` executes on a node, relative to the scut package.
 #: The wrapper is checked as a file of its own (`SCUT_WRAPPER`).
@@ -75,20 +77,55 @@ def read(tasks_path: Path) -> HaltRecord | None:
     return HaltRecord.from_json(json.loads(text))
 
 
+def _digest(p: Path) -> str:
+    """sha256 of a file's content; raises OSError if it cannot be read."""
+    with p.open("rb") as fh:
+        return hashlib.file_digest(fh, "sha256").hexdigest()
+
+
 def _sha256(p: Path) -> str | None:
     try:
-        with p.open("rb") as fh:
-            return hashlib.file_digest(fh, "sha256").hexdigest()
+        return _digest(p)
     except OSError:
         return None
 
 
+class ScutUnreadableError(ScutError):
+    """A module of scut could not be read, so its fingerprint cannot be had.
+
+    Not a change: it says nothing about whether the scut is the one that
+    submitted.  `submit.slurm.run_one` fails the task for it and does not halt
+    the campaign.
+    """
+
+
+def _digest_with_retries(p: Path) -> str:
+    """`_digest`, tried `READ_ATTEMPTS` times; the last error is `ScutUnreadableError`."""
+    for attempt in range(1, READ_ATTEMPTS + 1):
+        try:
+            return _digest(p)
+        except OSError as e:
+            if attempt == READ_ATTEMPTS:
+                raise ScutUnreadableError(
+                    f"cannot read {p} after {attempt} tries, so scut cannot tell whether it "
+                    f"is the scut that submitted: {e!r}"
+                ) from e
+            logger.warning(f"cannot read {p} (try {attempt} of {READ_ATTEMPTS}): {e!r}")
+            time.sleep(READ_PAUSE_S)
+    raise AssertionError("unreachable")
+
+
 def scut_fingerprint() -> str:
-    """sha256 over `NODE_MODULES`, as this scut has them now."""
+    """sha256 over `NODE_MODULES`, as this scut has them now.
+
+    Raises `ScutUnreadableError` if a module stays unreadable.  An unreadable
+    file must not be hashed as if it were content: that once made the same
+    scut look like a changed one.
+    """
     package = Path(__file__).parent
     h = hashlib.sha256()
     for rel in NODE_MODULES:
-        h.update(f"{rel} {_sha256(package / rel)}\n".encode())
+        h.update(f"{rel} {_digest_with_retries(package / rel)}\n".encode())
     return h.hexdigest()
 
 
@@ -127,7 +164,7 @@ def halt_for_scut(
     write_halted_outcome(Path(run_dir))
 
 
-def halted_outcome(outcome: dict[str, Any] | None) -> bool:
+def halted_outcome(outcome: Mapping[str, Any] | None) -> bool:
     """Whether a run's ``outcome.json`` says it halted, before or during its run."""
     return bool(outcome and (outcome.get("halted") or outcome.get("dependency_changed")))
 
@@ -141,7 +178,10 @@ def put_back(task: Task, outcome: dict[str, Any]) -> None:
 
 def _current(change: HaltChange) -> str | None:
     if change.dependency == SCUT_ITSELF:
-        return scut_fingerprint()
+        try:
+            return scut_fingerprint()
+        except ScutUnreadableError:
+            return None  # not restored as far as anyone can tell: `check` refuses
     return _sha256(change.path)
 
 

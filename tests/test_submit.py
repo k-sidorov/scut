@@ -17,9 +17,9 @@ from typing import ClassVar
 
 import pytest
 from loguru import logger
-from test_toolchain import MINIMAL_CONFIG
+from test_toolchain import MINIMAL_CONFIG, NO_SUMMARY
 
-from scut import alerts, cli, limits
+from scut import alerts, cli, host, limits
 from scut.config import Refusal, ScutError
 from scut.model import ResourceLimits, SlurmSpec
 from scut.submit import slurm
@@ -234,7 +234,7 @@ def _built(tmp_path, config: str) -> Path:
     (tmp_path / "inputs").mkdir()
     (tmp_path / "inputs" / "a.dzn").write_text("x")
     cfg = tmp_path / "sweep.toml"
-    cfg.write_text(config)
+    cfg.write_text(config + NO_SUMMARY)  # these tests are about the arrays
     assert cli.main(["build", str(cfg), f"-Droot={tmp_path}"]) == 0
     return (tmp_path / "experiments" / "latest" / "tasks.json").resolve()
 
@@ -262,6 +262,47 @@ def test_a_missing_slurm_key_is_refused_at_submit_not_at_build(tmp_path, monkeyp
     assert str(tmp_path / "sweep.toml") in e.value.message
     assert calls == []
     assert {t["status"] for t in json.loads(tasks.read_text())["tasks"]} == {"pending"}
+
+
+#: MINIMAL_CONFIG as someone writes it for a local run: no Slurm tables at all.
+LOCAL_ONLY_CONFIG = MINIMAL_CONFIG.split("[slurm]")[0]
+
+
+def test_a_local_campaign_needs_neither_slurm_table(tmp_path):
+    """Both tables are written to tasks.json even when empty, so that readers
+    (and older scut versions) can index them as they always have."""
+    tasks = _built(tmp_path, LOCAL_ONLY_CONFIG)
+    data = json.loads(tasks.read_text())
+    assert data["slurm"] == {}
+    assert data["resource_limits"] == {}
+
+
+def test_a_campaign_without_the_tables_is_refused_at_submit(tmp_path, monkeypatch):
+    """One built on a laptop and carried to a cluster: the refusal names all
+    the keys, and nothing is asked of Slurm."""
+    tasks = _built(tmp_path, LOCAL_ONLY_CONFIG)
+    calls = _fake_squeue(monkeypatch)
+    with pytest.raises(Refusal) as e:
+        slurm.submit(tasks)
+    assert "[slurm].experiment_name" in e.value.message
+    assert "[slurm].partition" in e.value.message
+    assert "[resource_limits].time_limit_minutes" in e.value.message
+    assert calls == []
+
+
+def test_a_slurm_host_refuses_to_build_without_the_tables(tmp_path, monkeypatch, capsys):
+    """There the campaign can only be submitted, so the refusal comes at build,
+    before any numbered dir exists."""
+    monkeypatch.setattr(host, "has_slurm", lambda: True)
+    (tmp_path / "inputs").mkdir()
+    (tmp_path / "inputs" / "a.dzn").write_text("x")
+    cfg = tmp_path / "sweep.toml"
+    cfg.write_text(LOCAL_ONLY_CONFIG)
+    assert cli.main(["build", str(cfg), f"-Droot={tmp_path}", "--json"]) == 1
+    error = json.loads(capsys.readouterr().out)["error"]
+    assert "[slurm].partition" in error
+    assert "[resource_limits].cpus" in error
+    assert not (tmp_path / "experiments").exists()
 
 
 def _recording_submitit(monkeypatch, *, fake_quota: bool = True) -> dict:
@@ -380,7 +421,8 @@ def test_submit_stops_at_the_limit(tmp_path, monkeypatch):
     for i in range(15):
         (inputs / f"i{i:02d}.dzn").write_text("x")
     cfg = tmp_path / "sweep.toml"
-    cfg.write_text(MINIMAL_CONFIG.replace('account = "a"', 'account = "nq46"'))
+    # No summary job: its kept slot would make it 9 of 15.
+    cfg.write_text(MINIMAL_CONFIG.replace('account = "a"', 'account = "nq46"') + NO_SUMMARY)
     assert cli.main(["build", str(cfg), f"-Droot={tmp_path}"]) == 0
     tasks = (tmp_path / "experiments" / "latest" / "tasks.json").resolve()
 
@@ -398,7 +440,7 @@ def _campaign_of(tmp_path, n: int, config: str = MINIMAL_CONFIG) -> Path:
     for i in range(n):
         (inputs / f"i{i:02d}.dzn").write_text("x")
     cfg = tmp_path / "sweep.toml"
-    cfg.write_text(config)
+    cfg.write_text(config + NO_SUMMARY)  # these tests are about the arrays
     assert cli.main(["build", str(cfg), f"-Droot={tmp_path}"]) == 0
     return (tmp_path / "experiments" / "latest" / "tasks.json").resolve()
 
@@ -529,7 +571,7 @@ def fake_submitit(monkeypatch):
 def _sleeper(tmp_path) -> Path:
     from test_schedule import build_sleeper
 
-    return build_sleeper(tmp_path, exp="lift")
+    return build_sleeper(tmp_path, exp="lift", summary=False)  # about the arrays
 
 
 def _alerts_toml(text: str) -> None:

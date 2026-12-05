@@ -37,18 +37,24 @@ Who issues an alert, with no daemon
 
 Nothing of scut keeps running to watch a campaign: login nodes are shared, and a
 process left polling there gets killed and reported. An alert is recorded, and pushed to your channels, by a scut process that is
-running anyway, at the moment it notices the event. There are three such processes:
+running anyway, at the moment it notices the event. There are four such processes:
 
 **The job of the task that finishes.** On Slurm, every array task runs scut's
 ``run_one`` inside its own job: it starts the wrapper, waits for it, and, once the
 wrapper has written the run's ``outcome.json``, takes a numbered ticket under
 ``<campaign>/finished/`` (:ref:`below <alerts-on-slurm>`). The task that takes the last
 ticket of its array records ``array.finished``; the one that takes the last ticket of
-the campaign records ``campaign.finished``. Each pushes its alert from the node, in the
+the campaign records ``campaign.finished``. The first task of the campaign to start,
+before its program runs, records ``campaign.started``. Each pushes its alert from the node, in the
 same job, before the job ends: that is why these arrive within seconds of the last
 program exiting, with no process left behind. A task whose run halts the campaign
 records ``campaign.halted`` the same way. The wrapper itself never records alerts: it
 is standard-library only, and writes files that scut reads.
+
+**The postprocess hook.** Its job, on the node, records ``postprocess.finished`` when the
+hook succeeded and ``postprocess.failed`` when it did not (:doc:`../postprocess`), after
+its result is in place. A hook that did not run (a halted or cancelled campaign) records
+nothing.
 
 **The local runner.** ``scut submit --local``, run by you or by a systemd timer, records
 ``campaign.finished`` when its last task ends, ``campaign.halted`` when a run halts, and
@@ -191,6 +197,11 @@ Compute nodes usually have no network, but they can send mail: on DelftBlue, ``/
 works from a node and arrives from your own address. So with ``[mail]`` in
 ``~/.config/scut/alerts.toml`` (on the cluster), the nodes tell you themselves:
 
+- ``campaign.started``: the first task of the campaign to begin running mails which task
+  it was and on which node. Arrays can wait in the queue for hours; this tells you when
+  the campaign stops waiting and starts being worked through. It is sent once per
+  campaign (a later ``build --extend`` does not send it again), and it is ``info``, so
+  set ``min_severity = "info"`` to receive it.
 - ``array.finished``: the last task of each array mails how many of its tasks failed,
   **per node**, and which runs failed: their factors and inputs. Failures piling up on one node are a
   broken node, which no single failed run shows.
@@ -199,7 +210,9 @@ works from a node and arrives from your own address. So with ``[mail]`` in
 These go out within seconds of the event, from the job of the last task, with scut's own
 subject and body (:ref:`alerts-issued`). Which task is last is settled with numbered ticket files under ``<campaign>/finished/`` (see
 ``scut.tally``), since several nodes finish at once and their view of a directory can lag.
-``finished/`` is only alerting's scratch space: the record of each run stays its
+The first task to start is settled the same way, by creating the file
+``<campaign>/started``: the file server lets only one task create it.
+``finished/`` and ``started`` are only alerting's scratch space: the record of each run stays its
 ``outcome.json``, and ``tasks.json`` is still only written by ``scut submit``. With
 ``min_severity = "warning"`` (the default), only arrays with failures mail.
 

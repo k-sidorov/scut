@@ -11,14 +11,19 @@ import json
 from pathlib import Path
 from typing import Any
 
+import pytest
 from test_schedule import build_sleeper
-from textual.widgets import Collapsible, DataTable, Static
+from textual.widgets import Button, Collapsible, DataTable, Static
 
+from scut import abort, host
 from scut.snapshot.model import Snapshot
 from scut.snapshot.poller import Poller
 from scut.submit import local
 from scut.tui import details
-from scut.tui.app import DetailsScreen, ViewApp
+from scut.tui.app import ViewApp
+from scut.tui.modals.abort import AbortScreen
+from scut.tui.modals.command import CommandScreen
+from scut.tui.modals.task import DetailsScreen
 
 
 def run_app(tasks_path: Path, keys: list[str], check) -> None:
@@ -38,7 +43,7 @@ def run_app(tasks_path: Path, keys: list[str], check) -> None:
 
 def rows(app: ViewApp) -> list[str]:
     table = app.query_one("#tasks", DataTable)
-    return [str(table.get_row_at(i)[0 if not app.plan_mode else 1]) for i in range(table.row_count)]
+    return [str(row.key.value) for row in table.ordered_rows]
 
 
 def test_plan_mode_shows_every_task_and_the_command(tmp_path):
@@ -57,6 +62,44 @@ def test_plan_mode_shows_every_task_and_the_command(tmp_path):
     run_app(tasks_path, ["down"], check)
     assert tasks_path.stat().st_mtime_ns == before
     assert not lock.exists(), "the viewer touched the lock"
+
+
+def test_the_table_has_a_column_per_part_of_the_id(tmp_path):
+    tasks_path = build_sleeper(tmp_path)
+
+    def check_plan(app: ViewApp) -> None:
+        table = app.query_one("#tasks", DataTable)
+        assert [str(c.label) for c in table.ordered_columns] == [
+            "program",
+            "arm",  # the sleeper config's one factor
+            "set",
+            "run",
+            "#",
+        ]
+        assert table.get_row_at(0)[:4] == ["sleep", "x", "cases", "a"]
+
+    run_app(tasks_path, [], check_plan)
+
+    local.run_local(tasks_path, jobs=2)
+
+    def check_run(app: ViewApp) -> None:
+        table = app.query_one("#tasks", DataTable)
+        labels = [str(c.label) for c in table.ordered_columns]
+        assert labels[:4] == ["program", "arm", "set", "run"]  # as in the plan
+        assert labels[4:] == ["state", "node", "elapsed", "reason / exit"]
+
+    run_app(tasks_path, [], check_run)
+
+
+def test_the_nodes_tab_names_arms_as_status_does(tmp_path):
+    tasks_path = build_sleeper(tmp_path, seconds=0.1)
+    local.run_local(tasks_path, jobs=2)
+
+    def check(app: ViewApp) -> None:
+        labels = [str(c.label) for c in app.query_one("#nodes", DataTable).ordered_columns]
+        assert labels == ["node", "sleep  arm=x", "sleep  arm=y", "total"]
+
+    run_app(tasks_path, [], check)
 
 
 def test_run_mode_filter_and_details(tmp_path):
@@ -115,7 +158,7 @@ def test_dependencies_as_rows_with_the_changed_ones_marked():
 
 
 def test_dependencies_open_only_when_one_changed():
-    from scut.tui.app import _dependencies
+    from scut.tui.modals.task import _dependencies
 
     same = details.Dependency("a", "/x/a", "1" * 64)
     assert _dependencies((same,)).collapsed
@@ -138,7 +181,7 @@ def submitted_campaign(tmp_path: Path) -> Path:
 
 def states(app: ViewApp) -> list[str]:
     table = app.query_one("#tasks", DataTable)
-    return [str(table.get_row_at(i)[1]) for i in range(table.row_count)]
+    return [str(table.get_row_at(i)[4]) for i in range(table.row_count)]
 
 
 def test_the_first_read_is_shown_as_it_goes_and_filled_in_place(tmp_path, monkeypatch):
@@ -191,5 +234,187 @@ def test_no_second_read_while_one_is_under_way(tmp_path, monkeypatch):
         app.refresh_snapshot()
         app.action_refresh()
         assert reads == []
+
+    run_app(tasks_path, [], check)
+
+
+def test_tmux_hint_only_when_tmux_will_not_forward(monkeypatch):
+    import subprocess
+
+    from scut.tui import clipboard
+
+    def tmux_says(value: str, code: int = 0):
+        return lambda argv, **_: subprocess.CompletedProcess(argv, code, stdout=value + "\n")
+
+    monkeypatch.delenv("TMUX", raising=False)
+    assert clipboard.tmux_hint() is None  # not in tmux: nothing to ask
+
+    monkeypatch.setenv("TMUX", "/tmp/tmux-1000/default,1,0")
+    monkeypatch.setattr(subprocess, "run", tmux_says("on"))
+    assert clipboard.tmux_hint() is None
+    monkeypatch.setattr(subprocess, "run", tmux_says("external"))
+    assert "set-clipboard on" in (clipboard.tmux_hint() or "")
+    monkeypatch.setattr(subprocess, "run", tmux_says("", code=1))
+    assert clipboard.tmux_hint() is None  # cannot ask: no claim
+
+
+# --- `A`: abort, which cannot be undone -------------------------------------
+
+
+@pytest.fixture
+def on_slurm(monkeypatch):
+    """A Slurm machine, and no command ever started: the screens are what is tested."""
+    monkeypatch.setattr(host, "has_slurm", lambda: True)
+    started: list[list[str]] = []
+
+    def not_started(self: CommandScreen) -> int:
+        started.append(self.argv)
+        return 0
+
+    monkeypatch.setattr(CommandScreen, "_piped", not_started)
+    return started
+
+
+def test_what_an_abort_does_is_counted_from_the_snapshot(tmp_path):
+    tasks_path = submitted_campaign(tmp_path)
+    data = json.loads(tasks_path.read_text())
+    data["tasks"][0]["status"] = "pending"
+    data["tasks"][1]["slurm_job_id"] = "9_1"  # Slurm not asked: submitted, no outcome
+    tasks_path.write_text(json.dumps(data))
+    for t in data["tasks"][1:2]:
+        (Path(t["run_dir"]) / "outcome.json").unlink()
+    effects = details.AbortEffects.of(Poller(tasks_path, slurm=False).refresh())
+    assert effects == details.AbortEffects(in_slurm=1, not_submitted=1, missing=0, kept=2)
+    assert effects.to_abort == 2
+
+
+def test_the_abort_dialog_says_what_it_costs_and_needs_the_word(tmp_path, on_slurm):
+    tasks_path = build_sleeper(tmp_path)  # four pending tasks
+
+    def check(app: ViewApp) -> None:
+        screen = app.screen
+        assert isinstance(screen, AbortScreen)
+        shown = str(screen.query_one("#effects", Static).render())
+        assert "4 tasks  not submitted yet" in shown
+        assert "0 tasks  finished" in shown
+        assert "cannot be resumed" in shown
+        assert "scut build" in shown
+        go = screen.query_one("#go", Button)
+        assert go.disabled
+        assert on_slurm == [], "nothing runs before the word is typed"
+
+    # Enter and `y` (typed into the reason) do not abort; neither does a near miss.
+    run_app(tasks_path, ["A"], check)
+    run_app(tasks_path, ["A", "y", "enter", "enter"], check)
+    run_app(tasks_path, ["A", "enter", *"abor", "enter"], check)
+    assert on_slurm == []
+
+
+def test_escape_leaves_the_campaign_as_it_was(tmp_path, on_slurm):
+    tasks_path = build_sleeper(tmp_path)
+
+    def check(app: ViewApp) -> None:
+        assert not isinstance(app.screen, AbortScreen)
+
+    run_app(tasks_path, ["A", *"abort", "escape"], check)
+    assert on_slurm == []
+
+
+def test_typing_the_word_runs_scut_abort_with_the_reason(tmp_path, on_slurm):
+    tasks_path = build_sleeper(tmp_path)
+
+    def check(app: ViewApp) -> None:
+        assert isinstance(app.screen, CommandScreen)
+
+    keys = ["A", *"wrong seed", "enter", *"abort", "enter"]
+    run_app(tasks_path, keys, check)
+    assert on_slurm == [[*on_slurm[0][:3], "abort", str(tasks_path), "--reason", "wrong seed"]]
+    assert on_slurm[0][1:3] == ["-m", "scut.cli"]
+
+
+def test_the_command_in_the_dialog_follows_the_reason(tmp_path, on_slurm):
+    tasks_path = build_sleeper(tmp_path)
+
+    def check(app: ViewApp) -> None:
+        shown = str(app.screen.query_one("#command", Static).render())
+        assert shown.endswith(f"abort {tasks_path} --reason oops")
+
+    run_app(tasks_path, ["A", *"oops"], check)
+
+
+def test_a_finished_campaign_has_nothing_to_abort(tmp_path, on_slurm):
+    tasks_path = build_sleeper(tmp_path, seconds=0.1)
+    local.run_local(tasks_path, jobs=2)
+
+    def check(app: ViewApp) -> None:
+        assert not isinstance(app.screen, AbortScreen)
+
+    run_app(tasks_path, ["A"], check)
+
+
+def test_without_slurm_abort_only_explains(tmp_path):
+    """`scut abort` cancels Slurm jobs; the machine conftest pins has none."""
+    tasks_path = build_sleeper(tmp_path)
+    told: list[str] = []
+
+    def check(app: ViewApp) -> None:
+        assert not isinstance(app.screen, AbortScreen)
+        app.notify = lambda message, **_kw: told.append(message)  # type: ignore[method-assign]
+        app.action_abort()
+        assert "no Slurm" in told[0]
+
+    run_app(tasks_path, ["A"], check)
+
+
+def aborted_campaign(tmp_path: Path) -> Path:
+    """Four tasks, as `scut abort` leaves them: two ran, two were given up on."""
+    tasks_path = build_sleeper(tmp_path, seconds=0.1)
+    local.run_local(tasks_path, jobs=2)
+    data = json.loads(tasks_path.read_text())
+    for t in data["tasks"][2:]:
+        t["status"] = "aborted"
+    tasks_path.write_text(json.dumps(data))
+    record = abort.AbortRecord("2026-12-05T10:00:00+00:00", "login1", "wrong seed", [], 2)
+    abort.path(tasks_path).write_text(json.dumps(record.to_json()))
+    return tasks_path
+
+
+def test_an_aborted_campaign_is_shown_as_aborted_and_cannot_be_submitted(tmp_path, on_slurm):
+    tasks_path = aborted_campaign(tmp_path)
+    told: list[str] = []
+
+    def check(app: ViewApp) -> None:
+        summary = str(app.query_one("#summary", Static).render())
+        assert "ABORTED: aborted at 2026-12-05T10:00:00+00:00 on login1: wrong seed" in summary
+        assert "an aborted one is not resumed" in summary
+        assert states(app).count("aborted") == 2
+        app.notify = lambda message, **_kw: told.append(message)  # type: ignore[method-assign]
+        app.action_submit_more()
+        app.action_abort()
+        assert "not resumed" in told[0]
+        assert told[1].startswith("already aborted at")
+        assert len(app.screen_stack) == 1, "no dialog was opened"
+
+    run_app(tasks_path, ["f", "f", "f", "f", "f", "f", "f"], check)  # round to `aborted`
+
+
+def test_the_aborted_filter_shows_what_was_given_up_on(tmp_path):
+    tasks_path = aborted_campaign(tmp_path)
+
+    def check(app: ViewApp) -> None:
+        assert details.STATE_FILTERS[app.state_filter] == "aborted"
+        assert rows(app) == ["sleep/arm=x/cases/b", "sleep/arm=y/cases/b"]
+
+    run_app(tasks_path, ["F"], check)  # backwards from `all`: the last filter
+
+
+def test_a_summary_is_said_to_be_where_the_outcomes_came_from(tmp_path):
+    tasks_path = build_sleeper(tmp_path, seconds=0.1)
+    local.run_local(tasks_path, jobs=2)  # ends with postprocess/1/summary.json
+
+    def check(app: ViewApp) -> None:
+        assert app.poller.summarised == 4
+        summary = str(app.query_one("#summary", Static).render())
+        assert "4 outcomes are from the campaign's summary.json" in summary
 
     run_app(tasks_path, [], check)

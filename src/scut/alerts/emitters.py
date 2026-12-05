@@ -18,8 +18,10 @@ from .details import (
     CampaignFinished,
     CampaignHalted,
     CampaignRef,
+    CampaignStarted,
     Detail,
     FailedRun,
+    PostprocessEnded,
     ScheduleEnded,
 )
 from .kinds import CATALOGUE, Severity
@@ -87,6 +89,26 @@ def emit(
         return None
     logger.debug(f"alert {alert.id[:12]} {kind}: {alert.subject}")
     return delivery.push(alert)
+
+
+def campaign_started(tasks_path: Path, detail: CampaignStarted) -> Alert | None:
+    """``campaign.started``, from the node of the campaign's first task.
+
+    Emitted on the node, so it can be mailed at once.  The key is the
+    tasks.json alone: a campaign starts once, and the claim that picks the
+    first task (`submit.slurm.report_start`) is what keeps the others from
+    trying; a campaign extended later does not start again.
+    """
+    try:
+        campaign: CampaignRef | None = campaign_ref(tasks_path)
+    except (OSError, json.JSONDecodeError, KeyError):
+        campaign = None  # the alert matters more than its subject line
+    return emit(
+        "campaign.started",
+        key=f"campaign.started:{tasks_path.resolve()}",
+        detail=detail,
+        campaign=campaign,
+    )
 
 
 def campaign_finished(data: TasksFile, tasks_path: Path) -> Alert | None:
@@ -229,3 +251,32 @@ def _failed_runs(data: TasksFile | None, failed: list[FinishedRun]) -> list[Fail
         for r in failed
         if 0 < r.position <= len(tasks)
     ]
+
+
+def postprocess_ended(
+    tasks_path: Path, generation: int, outcome: dict[str, Any], directory: Path
+) -> Alert | None:
+    """``postprocess.finished`` or ``postprocess.failed``, from a generation's
+    ``outcome.json``.
+
+    Keyed by the generation: it ends once, and the hook's job and a local run
+    never both report one.  Emitted on the node, so that the mail comes when the
+    result has landed.
+    """
+    ok = outcome.get("exit_code") == 0 and outcome.get("signal") is None
+    kind = "postprocess.finished" if ok else "postprocess.failed"
+    try:
+        campaign: CampaignRef | None = campaign_ref(tasks_path)
+    except (OSError, json.JSONDecodeError, KeyError):
+        campaign = None
+    return emit(
+        kind,
+        key=f"postprocess:{tasks_path.resolve()}:{generation}",
+        detail=PostprocessEnded(
+            generation=generation,
+            exit_code=outcome.get("exit_code"),
+            signal=outcome.get("signal"),
+            directory=str(directory),
+        ),
+        campaign=campaign,
+    )

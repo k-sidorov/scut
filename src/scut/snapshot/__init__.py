@@ -27,9 +27,17 @@ back.  Four modules, from the bottom up:
     Lustre/GPFS every check is a request to the metadata server, which is
     also why the viewer refreshes in a background thread.
 
-  The first refresh of a large campaign reads one ``outcome.json`` per task,
-  and on a busy cluster filesystem that took more than 90 seconds for one
-  user.  So `Poller.refresh` can hand out partial snapshots while it reads
+  A campaign that has ended has ``postprocess/<n>/summary.json``, every
+  started task's outcome in one file (`scut.postprocess`).  The first refresh
+  takes what it holds (`OutcomeCache.seed`), so that a finished campaign is
+  shown after two reads, not one per task; what it does not hold is read from
+  the run dirs as below.
+
+  Otherwise the first refresh of a large campaign reads one ``outcome.json``
+  per task, and on a busy cluster filesystem that took more than 90 seconds
+  for one user.  So they are read a few at a time (`scut.products.READERS`):
+  each read is mostly a wait for the metadata server.  And `Poller.refresh`
+  can hand out partial snapshots while it reads
   (``progress=``), in task order: the viewer draws the top of the table at
   once and fills the rest in as it arrives.  A task whose file has not been
   looked at yet is ``reading``, and `Snapshot.loading` says how far the read
@@ -49,6 +57,7 @@ Effective states, per task:
                 was SIGKILLed (wall time, memory, node failure, ``scancel``).
                 ``sacct`` says which: `scut.snapshot.model.MISSING_KINDS`.
 ``submitted``   submitted, no outcome yet, and Slurm was not asked
+``aborted``     given up on by ``scut abort`` (`scut.abort`) before it finished
 ``reading``     submitted, and its ``outcome.json`` not looked at yet: only in
                 a partial snapshot (`Snapshot.loading`)
 ==============  ==============================================================

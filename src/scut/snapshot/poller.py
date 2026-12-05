@@ -16,13 +16,15 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Protocol
 
-from scut import clock
+from scut import clock, postprocess
 from scut.model import TasksFile
+from scut.products import READERS
 from scut.tui import MIN_INTERVAL
 
 from . import views
 from .model import (
     AcctRow,
+    Arm,
     ArmProgress,
     Backlog,
     Colocation,
@@ -105,7 +107,8 @@ class Poller:
     """Reads a campaign over and over, as cheaply as it can; see the package docstring.
 
     Not thread-safe: one thread calls `refresh`.  `slurm` says whether to ask
-    Slurm at all; `runner` runs ``squeue``/``sacct``/``sacctmgr`` (tests fake it).
+    Slurm at all; `runner` runs ``squeue``/``sacct``/``sacctmgr`` (tests fake it);
+    `readers` is how many ``outcome.json`` files are read at once (`OutcomeReader`).
     """
 
     def __init__(
@@ -117,6 +120,7 @@ class Poller:
         schedules: bool = False,
         min_interval: float = MIN_INTERVAL,
         monotonic: Callable[[], float] = time.monotonic,
+        readers: int = READERS,
     ) -> None:
         self.tasks_path = tasks_path
         self.slurm = slurm
@@ -124,9 +128,13 @@ class Poller:
         self.schedules = schedules
         self.min_interval = min_interval
         self.monotonic = monotonic
+        self.readers = readers
         self._data: TasksFile | None = None
         self._stamp: tuple[int, int] | None = None
         self._outcomes = OutcomeCache()
+        self._seeded = False
+        #: How many outcomes the campaign's summary supplied (see `_seed_from_summary`).
+        self.summarised = 0
         self._acct: dict[str, AcctRow] = {}
         self._queue: dict[str, QueueRow] | None = None
         self._queue_at: float | None = None
@@ -205,6 +213,23 @@ class Poller:
                     break
         return self._quota
 
+    def _seed_from_summary(self, data: TasksFile) -> None:
+        """Once per session, take what the newest ``postprocess/<n>/summary.json``
+        holds of the tasks' outcomes (`OutcomeCache.seed`).
+
+        A campaign that has finished then costs two reads (the directory and
+        the file) instead of one per task, which on a busy ``/scratch`` was
+        minutes.  Once only: afterwards the cache has what is settled, and a
+        running campaign has no summary yet.  A campaign with no summary (one
+        from before it existed, or ``summary = false``) is read as always.
+        """
+        if self._seeded:
+            return
+        self._seeded = True
+        summary = postprocess.newest_summary(self.tasks_path)
+        if summary is not None:
+            self.summarised = self._outcomes.seed(data["tasks"], summary)
+
     def refresh(self, progress: Callable[[Snapshot], None] | None = None) -> Snapshot:
         """The campaign now.  With `progress`, partial snapshots (`Snapshot.loading`
         set) go to it while the outcomes are read; see `OutcomeReader`.
@@ -220,7 +245,8 @@ class Poller:
         schedules = _schedules(self.tasks_path) if self.schedules else []
         now = clock.now()
 
-        reader = OutcomeReader(data["tasks"], self._outcomes, self.monotonic)
+        self._seed_from_summary(data)
+        reader = OutcomeReader(data["tasks"], self._outcomes, self.monotonic, self.readers)
         for loading in reader:
             if progress is not None:
                 progress(
@@ -281,7 +307,7 @@ class Poller:
         ]
         effective = Counter(v.state for v in task_views)
         missing = Counter(v.detail.split(" ")[0] for v in task_views if v.state == "missing")
-        per_arm: dict[str, Counter[str]] = {}
+        per_arm: dict[Arm, Counter[str]] = {}
         for v in task_views:
             per_arm.setdefault(v.arm, Counter())[v.state] += 1
         arms = [ArmProgress(arm, sum(c.values()), dict(c)) for arm, c in per_arm.items()]
@@ -307,7 +333,7 @@ class Poller:
             missing=dict(missing),
             arms=arms,
             inputs=len({v.input for v in task_views}),
-            colocation=Colocation.of(Placement(v.input, v.arm, v.node) for v in task_views),
+            colocation=Colocation.of(Placement(v.input, str(v.arm), v.node) for v in task_views),
             backlog=backlog,
             slurm=self._slurm_state,
             produced=produced,

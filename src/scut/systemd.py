@@ -50,7 +50,7 @@ from typing import Any
 
 from loguru import logger
 
-from . import halt
+from . import abort, halt
 from .clock import iso, now
 from .config import Refusal
 from .submit import outcome
@@ -259,6 +259,7 @@ def plan(
             f"{tasks_path} has no pending tasks; nothing to schedule",
             f"`scut status {tasks_path}` shows what state they are in",
         )
+    abort.check(tasks_path)
     # Checked again when it fires; this is so a doomed schedule is not set at all.
     # A halted campaign is resumed only by the run itself, when it fires.
     halt.check(data, tasks_path, resume=False)

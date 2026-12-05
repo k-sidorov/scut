@@ -144,10 +144,17 @@ Slurm
    at least 2 minutes; ``OverTimeLimit`` 1 minute (Jip, 2026-11-13).
 
 Preemption
-   ``preempt/qos``, mode ``REQUEUE`` (Jip, 2026-11-13): a job may be stopped
-   for a higher-priority one and started again. scut does not handle a
-   restarted task yet: its second start overwrites the first's ``stdout``
-   (`#71 <https://github.com/k-sidorov/scut/issues/71>`__).
+   ``preempt/qos``, mode ``REQUEUE``, ``GraceTime`` 0, ``KillWait`` 20 s (Jip,
+   2026-11-13 and 2026-11-30). Only the ``irq`` QOS can be preempted: no QOS can
+   preempt ``normal`` or ``fitcq``, and Jip's 7219 jobs since 2026-09-28 include
+   none that was requeued or preempted (the rehearsal's apart); a node that
+   goes offline is the likelier cause. A requeued task would run again under the
+   same job id; scut keeps the first attempt's ``stdout``, ``stderr``, events,
+   ``outcome.json`` and products under ``attempts/<n>/`` of the run directory,
+   and nothing more: the first attempt reports its end, so an array can be
+   announced finished early (:doc:`../slurm`, "A requeued task";
+   `#71 <https://github.com/k-sidorov/scut/issues/71>`__).
+   ``scontrol requeue`` was measured; a preemption has not been.
 
 sbatch requirements
    Not stated.

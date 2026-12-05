@@ -44,7 +44,15 @@ dependency rebuilt in that time would make its remaining tasks run something els
 campaign on one version, half on another, and nothing to say which half is which. So every
 run hashes each ``file`` dependency, and the wrapper itself, again: before the program starts,
 and after it exits, since a program may start the dependency minutes into its run. On Slurm,
-the node also checks that the scut it imported is the one that submitted. The first run to
+the node also checks that the scut it imported is the one that submitted (by hashing three of
+its files). A read that **fails** is not a change: a node's view of ``/home`` or ``/scratch``
+can fail once and work a moment later. So a failed read of a dependency, of the wrapper, of
+scut's own files, of the halt file or of a declared product is tried again a few times, and if
+it keeps failing, that one task **fails** with exit code 74 and ``unreadable`` in its
+``outcome.json`` (saying what, and the error) instead of halting the campaign, since nothing
+shows that anything changed. If the program had already run, its own exit code is kept as
+``program_exit_code`` and the run is not ``produced``. A file that is gone, or whose content
+differs, is still a change. The first run to
 find a change **halts the campaign**: it writes ``HALTED.json`` next to ``tasks.json``, saying
 what changed, on which node, when, and both hashes, and exits with code 75. Every later run
 finds that file and exits at once, starting nothing; on Slurm, the queued tasks drain within

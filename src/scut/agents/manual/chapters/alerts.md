@@ -39,11 +39,15 @@ scut records what happened while nobody was watching as alerts, in a per-user st
   `"muted"`. Never mute a campaign the user started, or unmute one, without asking;
   `scut alerts unmute` affects only alerts emitted after it.
 
+- No `campaign.started` yet, long after `scut submit`, means the arrays are still queued
+  (`squeue`, or `scut status`): not a fault in itself. It is `info`, so it reaches a channel
+  only if the user set `min_severity = "info"`. A local run has none: it starts at once.
 - An `array.finished` alert whose `failed_by_host` piles up on one node points at a broken
   node, not a flaky program: report the node to the user.
 
 | kind                   | severity  | means |
 | ---------------------- | --------- | ----- |
+| `campaign.started`     | `info`    | the first task of a Slurm campaign has started running on a node |
 | `campaign.finished`    | `info`, or `warning` if a task failed or was not produced | nothing is `pending` or `submitted` any more |
 | `array.finished`       | `info`, or `warning` if a task failed | every task of one Slurm array has finished; `detail` counts failures per node (`failed_by_host`) |
 | `campaign.halted`      | `error`   | a dependency changed under a running campaign |
@@ -53,3 +57,5 @@ scut records what happened while nobody was watching as alerts, in a per-user st
 | `schedule.halted`      | `error`   | a timed local run was stopped by a dependency change |
 | `schedule.missed`      | `warning` | a timed local run started too late and was skipped, or its timer never fired |
 | `schedule.lost`        | `error`   | a timed local run started and never recorded an end (reboot, OOM) |
+| `postprocess.finished` | `info`    | the postprocess hook succeeded; its output is in `detail.directory` |
+| `postprocess.failed`   | `error`   | the postprocess hook exited nonzero or was killed (the time limit, `scancel`); see `detail.directory` |

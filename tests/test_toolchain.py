@@ -43,6 +43,10 @@ cpus = 1
 mem_per_cpu = 100
 """
 
+#: Appended to a config whose test is about something else than the end of a
+#: campaign: no summary job, so no extra ``squeue``, sbatch or quota slot.
+NO_SUMMARY = "\n[postprocess]\nsummary = false\n"
+
 
 def test_version_is_dynamic():
     """The version comes from git tags (hatch-vcs), never from pyproject.toml."""

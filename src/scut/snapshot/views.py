@@ -8,14 +8,14 @@ from __future__ import annotations
 
 import socket
 from collections.abc import Mapping
-from dataclasses import asdict
+from dataclasses import replace
 from datetime import datetime
 from typing import Any
 
+from scut.halt import halted_outcome
 from scut.model import Task
-from scut.tasks import variant_slug
 
-from .model import AcctRow, QueueRow, TaskView
+from .model import AcctRow, Arm, QueueRow, TaskView
 
 
 def missing_kind(row: AcctRow | None) -> str:
@@ -34,19 +34,13 @@ def missing_kind(row: AcctRow | None) -> str:
     }.get(state, "unknown")
 
 
-def arm_of(task: Task) -> str:
-    """``program`` or ``program/factor=level+...``: one arm of the comparison."""
-    slug = variant_slug(task.get("factors") or {})
-    return f"{task['program']}/{slug}" if slug else task["program"]
-
-
 def input_of(task: Task) -> str:
     """``<input set>/<run name>``: what an input's arms have in common.
 
     The task id is ``<arm>/<input set>/<run name>`` (see `tasks.build_tasks`);
     this is the id with the arm cut off the front.
     """
-    prefix = arm_of(task) + "/"
+    prefix = f"{Arm.of(task)}/"
     return task["id"][len(prefix) :] if task["id"].startswith(prefix) else task["id"]
 
 
@@ -77,8 +71,10 @@ def _settled(task: Task, out: Mapping[str, Any] | None) -> TaskView | None:
     """A finished task's view, from its record or its outcome; None if it isn't."""
     if task["status"] in ("done", "failed"):
         code, signal = task.get("exit_code"), task.get("killed_by")
-    elif task["status"] == "submitted" and out is not None:
-        # As `products.reconcile` decides it.
+    elif task["status"] == "submitted" and out is not None and not halted_outcome(out):
+        # As `products.reconcile` decides it.  A halted run's outcome is not an
+        # end: it is what the *previous* submission left (it stays until the
+        # new wrapper starts and clears it), see `task_view`.
         code, signal = out.get("exit_code"), out.get("signal")
     else:
         return None
@@ -100,7 +96,7 @@ def _settled(task: Task, out: Mapping[str, Any] | None) -> TaskView | None:
     return TaskView(
         index=-1,
         id=task["id"],
-        arm=arm_of(task),
+        arm=Arm.of(task),
         input=input_of(task),
         state=state,
         detail=detail,
@@ -130,17 +126,20 @@ def task_view(  # noqa: PLR0911 -- one return per row of the docstring's table
     base = TaskView(
         index=i,
         id=task["id"],
-        arm=arm_of(task),
+        arm=Arm.of(task),
         input=input_of(task),
         state="pending",
         job_id=task.get("slurm_job_id"),
     )
     settled = _settled(task, outcome)
     if settled is not None:
-        return TaskView(**{**asdict(settled), "index": i})
+        return replace(settled, index=i)
+    if task["status"] == "aborted":
+        # `scut abort` moved it here; whatever it left in its run dir is partial.
+        return replace(base, state="aborted")
     if task["status"] == "pending":
         if task["id"] in local_running:
-            return _replace(
+            return replace(
                 base,
                 state="running",
                 node=short_host(socket.gethostname()),
@@ -148,32 +147,35 @@ def task_view(  # noqa: PLR0911 -- one return per row of the docstring's table
                 detail="local",
             )
         if task.get("interrupted"):
-            return _replace(base, state="interrupted", detail=f"exit {task.get('last_exit_code')}")
+            return replace(base, state="interrupted", detail=f"exit {task.get('last_exit_code')}")
         return base
-    # submitted, no outcome yet
+    # submitted, no outcome yet (or only a halted run's, which is stale if the
+    # task has been submitted again)
     if not read:
-        return _replace(base, state="reading")
+        return replace(base, state="reading")
     jid = str(task.get("slurm_job_id") or "")
+    halted = halted_outcome(outcome)
     if queue is None:  # Slurm not asked: say what is known, no more
-        return _replace(base, state="submitted" if jid else "pending")
+        if halted:  # the halt put it back; whether it was resubmitted, nothing says
+            return replace(base, state="pending", detail="halted")
+        return replace(base, state="submitted" if jid else "pending")
     row = queue.get(jid)
+    if row is None and halted:
+        # Not in the queue and its last word was a halt: `submit` will put it back.
+        return replace(base, state="pending", detail="halted")
     if row is not None:
         # squeue states (``%T``) that mean "has a node"; any other is waiting
         # (``PENDING``, ``REQUEUED``, ...), and its reason says why.
         on_node = {"RUNNING", "COMPLETING", "CONFIGURING", "SUSPENDED", "STOPPED", "SIGNALING"}
         if row.state in on_node:
-            return _replace(base, state="running", node=row.node, elapsed=row.elapsed)
-        return _replace(base, state="queued", detail=row.reason or row.state.lower())
+            return replace(base, state="running", node=row.node, elapsed=row.elapsed)
+        return replace(base, state="queued", detail=row.reason or row.state.lower())
     a = acct.get(jid)
     kind = missing_kind(a)
-    return _replace(
+    return replace(
         base,
         state="missing",
         detail=kind if a is None or kind != "unknown" else f"unknown ({a.state})",
         node=a.node if a else "",
         elapsed=a.elapsed if a else "",
     )
-
-
-def _replace(view: TaskView, **changes: Any) -> TaskView:
-    return TaskView(**{**asdict(view), **changes})

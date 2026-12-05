@@ -25,3 +25,9 @@ during its run is also flagged `dependency_changed: true` in `tasks.json`.
   moves `HALTED.json` to `halts/<time>.json` and goes on with the `pending` tasks. If it
   is still changed, `submit` refuses and says what. If the change was intended, the
   answer is a new campaign, `scut build`; the old one stays halted.
+
+**A read that fails is not a halt.** If a read keeps failing on the node (scut's own files, a
+dependency, the wrapper, the halt file, a product) after a few tries, that task fails with exit code 74 and `unreadable: [...]` in
+its `outcome.json`; it is not a halt, so the campaign goes on. A run that had already run keeps its
+own code as `program_exit_code` and is not `produced`. Report it like any `failed` task, naming
+what `unreadable` lists; if the program did not start, its run dir has no `argv.json`.

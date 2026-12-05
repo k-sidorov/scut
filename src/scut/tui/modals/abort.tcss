@@ -1,0 +1,5 @@
+/* `AbortScreen`: the dialog's border is red, to tell it from the others.  Close
+   margins: it has to fit 80x24 with its button on screen. */
+#dialog.danger { border: thick $error; }
+#effects { margin: 1 0 0 0; }
+.buttons { margin-top: 0; }

@@ -10,11 +10,15 @@ into your home directory too (some clusters have it already: try ``uv
 
 .. code-block:: bash
 
-   curl -LsSf https://astral.sh/uv/install.sh | sh     # once, if there is no uv yet
-   uv tool install git+ssh://<host>/scut               # scut, in its own environment
-   uv tool update-shell                                # once: ~/.local/bin on PATH
+   curl -LsSf https://astral.sh/uv/install.sh | sh         # once; puts uv in ~/.local/bin
+   uv tool install git+ssh://git@github.com/k-sidorov/scut # scut, in its own environment
+   uv tool update-shell                                    # once: ~/.local/bin on PATH
    scut --version
-   scut doctor                                         # what scut makes of this machine
+   scut doctor                                             # what scut makes of this machine
+
+If you already have a full checkout on the Linux machine, you can install from it
+instead: run ``uv tool install .`` from the checkout directory. To work on the
+checkout itself, follow the development setup in the repository README.
 
 ``uv tool install`` puts the ``scut`` command in ``~/.local/bin``, which is not
 on ``PATH`` everywhere (M3's login shells leave it out); ``uv tool
@@ -61,6 +65,29 @@ that Python must be 3.9 or newer. ``scut build`` refuses an older one, and
 
       The module's Python lives on the shared software filesystem, so the
       compute nodes see the same path that ``tasks.json`` records.
+
+      **Load it at every login.** The module is gone from a new session, and
+      ``scut build`` (and ``scut doctor``) then see the old 3.6. Put the
+      ``module load`` line in ``~/.bashrc`` on DelftBlue, once, and every
+      session has it:
+
+      .. code-block:: bash
+
+         echo 'module load 2026 cpu python' >> ~/.bashrc
+
+      Name the stack as above, rather than a bare ``python``, so that what you
+      get does not change under you when the default does. ``module avail
+      python`` shows the versions the stack has; pin one (``python/<version>``)
+      if you want a campaign's interpreter to stay the same from one build to
+      the next. Only the login session needs it: a campaign records the
+      interpreter's full path when it is built, and the compute nodes use that
+      path whatever the module state of the job.
+
+      **Is the recorded Python still there?** ``scut plan`` prints it on its
+      ``wrapper`` line, and ``scut submit`` and ``scut submit --local`` check it
+      before queueing anything. If a stack has been retired and the path is
+      gone, they refuse once, saying so, and the fix is to load a current
+      Python and run ``scut build`` again (a new numbered campaign).
 
    .. tab-item:: Monash M3
       :sync: m3

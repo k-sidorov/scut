@@ -31,13 +31,25 @@ TZ = timezone(timedelta(hours=2))
 BASE = datetime(2026, 10, 2, 20, 15, 0, tzinfo=TZ)
 
 
-def build_sleeper(root: Path, seconds: float = 0.5, exp: str | None = None) -> Path:
+def build_sleeper(
+    root: Path, seconds: float = 0.5, exp: str | None = None, *, summary: bool = True
+) -> Path:
+    """The sleeper campaign; with ``summary=False``, its config turns the summary
+    job off (`test_toolchain.NO_SUMMARY`), for a test about something else."""
     exp = exp or f"t{uuid.uuid4().hex[:8]}"
+    config = SLEEPER / "sweep.toml"
+    if not summary:
+        from test_toolchain import NO_SUMMARY
+
+        root.mkdir(parents=True, exist_ok=True)
+        copy = root / "sleeper-no-summary.toml"
+        copy.write_text(config.read_text() + NO_SUMMARY)
+        config = copy
     assert (
         cli.main(
             [
                 "build",
-                str(SLEEPER / "sweep.toml"),
+                str(config),
                 f"-Dhere={SLEEPER}",
                 f"-Droot={root}",
                 f"-Dexp={exp}",

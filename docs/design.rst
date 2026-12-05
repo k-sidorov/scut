@@ -12,7 +12,7 @@ Why it exists, and why not something else
 
 It grew out of a pile of scripts written after `gourd
 <https://github.com/ConSol-Lab/gourd>`__ (ConSol-Lab), which did this job well,
-stopped being maintained (its last commit is from June 2025). What scut kept
+stopped being maintained (its last commit is from May 2025). What scut kept
 from gourd is the central idea: the runs are declared in a TOML file, and the
 tool expands and tracks them. It goes well beyond that:
 

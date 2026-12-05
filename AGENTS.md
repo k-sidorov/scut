@@ -78,6 +78,44 @@ is named; keep it importable everywhere. macOS is planned as a whole feature
 (#38), not piecemeal. A change for another platform is a design change: stop
 and ask.
 
+## Slurm's behaviour: read its documentation first
+
+Anything scut does that depends on what Slurm does (a job state, a field of
+`scontrol`, `squeue` or `sacct` output, an environment variable, a signal, a
+limit) is written from Slurm's documentation at <https://slurm.schedmd.com/>,
+not from memory and not from one machine's output. Memory is how a `None`
+that M3 prints for an unset `PreemptTime` got past review once (#86): a
+list of "unset" words was written from the ones seen so far.
+
+- **Read the page before coding.** Usually `scontrol`, `squeue`, `sacct`,
+  `sbatch`, `slurm.conf` or the topic page (`preempt.html`). Take the keys,
+  states and values from there. `scut doctor` shows the Slurm version of the
+  machine at hand; the site documents the newest release, so say so when
+  that matters.
+- **Quote, don't paraphrase, and check that it is a quote.** A fetch tool may
+  return a model-written summary of a long page's middle, which is not the
+  page: read the part you rely on at its own offset until it is verbatim, and
+  say in the commit or PR what you only have second-hand.
+- **Say what the documentation does not say.** Often it gives neither a
+  format nor what is printed when a value is unset or not applicable. Then
+  scut must not guess a list of the placeholders seen (`None`, `N/A`,
+  `Unknown`, `(null)`): accept only what the documentation defines (a time
+  that parses, a state it names), and treat anything else as no answer.
+- **Where it is silent, measure, and write down where.** A fact learnt from a
+  cluster goes in a comment or the docs with its date and machine ("measured on
+  DelftBlue 2026-11-10"), and a rehearsal (below) is how it is measured; a
+  unit test that fakes Slurm's output proves only that the code reads what its
+  author imagined.
+- **Cite it.** A claim that rests on Slurm's documentation gets an entry in
+  `docs/references.bib` (the page, the Slurm version it shows, what was read,
+  the date) and `:footcite:p:` where the claim is made, as the Conventions
+  below ask for any outside source.
+- **A command that can fail is asked again, and its failure is logged.** Do
+  not discard the return code and stderr of `scontrol` or `sacct`: a node
+  can fail to reach the controller once and succeed a moment later. Retry
+  within the time the step has (`KillWait`), and say in the log what was
+  answered. The wrapper's reads of files do the same (`READ_ATTEMPTS`).
+
 ## Layout
 
 ```
@@ -107,13 +145,15 @@ src/scut/
   systemd.py         `submit --local --at` and `scut schedule`: user timers
   host.py            Slurm machine or not, and what that allows
   products.py        declared products: `produced`, `scut collect`
+  postprocess.py     what runs at the end: summary.json, the [postprocess] command, generations, `latest` (run by submit/slurm.py and submit/local.py)
   nodes.py           which node ran what, from sacct
   doctor.py          `scut doctor`: what scut infers about this machine, read-only
   limits.py          which Slurm limit applies (QOS, association, partition) and why
   snapshot/          a campaign as it stands now: model.py (the types), views.py (a task's state), outcomes.py (reading outcome.json), poller.py (squeue/sacct, bounded load)
   tui/               status --watch (text.py, no Textual) and the Textual screens:
-                     app.py (`scut view`), form.py (`scut build`'s form); details.py and
-                     preview.py hold their logic as plain functions
+                     app.py (`scut view`, layout in app.tcss) with one screen per file in
+                     modals/, form.py (`scut build`'s form); details.py and preview.py hold
+                     their logic as plain functions
   wrap.py            the per-run wrapper (see constraints)
   parsers/           the stock parser, loguru_evt
   events.py          emit_event, for experiment programs to import
@@ -159,8 +199,9 @@ Also keep in mind, though nothing checks them:
   `tasks.json`. Only code that holds the lock (`submit/common.task_lock`) persists it.
   They may write the user's alert store (the banner records schedule alerts and
   acknowledges `info` ones), never a campaign's files.
-- **Textual only in `tui/app.py` and `tui/form.py`**, imported only by the commands that
-  open them: it is an optional extra (`scut-cli[tui]`), and `--help` must stay fast.
+- **Textual only in `tui/app.py`, `tui/modals/` and `tui/form.py`** (one screen per file;
+  `app.py` is orchestration), imported only by the commands that open them: it is an
+  optional extra (`scut-cli[tui]`), and `--help` must stay fast.
 - **No new runtime dependencies without asking**, and no validation frameworks
   (pydantic, attrs, ...): dataclasses and `TypedDict` are the house style.
 - **Docs move with behaviour.** A change visible to users updates the `docs/` page it

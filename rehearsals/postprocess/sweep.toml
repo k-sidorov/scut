@@ -1,0 +1,46 @@
+# The postprocess hook starts only after every task has ended, and a hook that has
+# not ended is cancelled and replaced when it is asked for again.
+#
+#   scut build sweep.toml -Dhere=$PWD -Dpartition=... -Daccount=...
+#   scut submit
+#   scut submit --postprocess      # at once: generation 1 is still queued behind the tasks
+#   python3 check.py experiments/latest [sacct.txt]   # once both hooks have left the queue
+#
+# summary-only.toml is the same campaign with no [postprocess]: its job writes the
+# summary alone (its own experiment root, experiments-summary/).
+#   scut build summary-only.toml -Dhere=$PWD -Dpartition=... -Daccount=...
+#   scut submit
+#   python3 check.py --summary-only experiments-summary/latest   # once its job has left the queue
+experiment_root = "${here}/experiments"
+
+# scut needs an input; this file is it, and the programs ignore it ($0 of bash -c).
+[input.self]
+arguments = ["config", "path|${here}/sweep.toml"]
+
+# Two tasks that outlast the first `scut submit --postprocess`, so that the hook
+# queued behind them is still queued when it is replaced.
+[program.sleeper]
+command = ["bash", "-c", "sleep 60", "${input}"]
+
+[program.napper]
+command = ["bash", "-c", "sleep 45", "${input}"]
+
+# Counts the tasks that had an outcome.json when the hook began: all of them, if the hook
+# waited for the tasks (check.py wants "2 2").
+[postprocess]
+command = [
+  "python3", "-c",
+  "import json, pathlib, sys; data = json.load(open(sys.argv[1])); root = pathlib.Path(sys.argv[3]); seen = sum((root / pathlib.Path(t['run_dir']).relative_to(data['campaign_dir']) / 'outcome.json').is_file() for t in data['tasks']); pathlib.Path(sys.argv[2], 'seen.txt').write_text(f\"{seen} {len(data['tasks'])}\")",
+  "${tasks_json}", "${postprocess_dir}", "${campaign_dir}",
+]
+time_limit_minutes = 3
+
+[slurm]
+experiment_name = "rehearsal-postprocess"
+partition = "${partition}"
+account = "${account}"
+
+[resource_limits]
+time_limit_minutes = 3
+cpus = 1
+mem_per_cpu = 100
