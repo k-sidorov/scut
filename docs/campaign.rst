@@ -107,7 +107,7 @@ missing; ``--no-slurm`` asks neither. Each task's ``outcome.json`` is read once 
 settled, which on a large campaign is thousands of small reads on ``/scratch``; a campaign
 that has ended is read from its :doc:`summary <postprocess>` instead, two reads whatever
 the size. What the summary does not hold (a task added since, one that ran again) is read
-from its run directory as before.
+from its run directory as before. For every task in a table, see :doc:`view`.
 
 5. Which nodes ran what
 =======================

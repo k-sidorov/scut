@@ -100,6 +100,20 @@ class TaskView:
     elapsed: str = ""
     job_id: str | None = None
 
+    @property
+    def input_set(self) -> str:
+        """The key of the config's ``[input.*]`` table this task's input came from.
+
+        `input` is ``<input set>/<run name>``; the set name is taken not to
+        contain ``/`` (the viewer's ``set=`` filter relies on it too).
+        """
+        return self.input.partition("/")[0]
+
+    @property
+    def run_name(self) -> str:
+        """The input's name within its set: a path, so it may contain ``/``."""
+        return self.input.partition("/")[2]
+
 
 @dataclass(frozen=True, slots=True)
 class ArmProgress:

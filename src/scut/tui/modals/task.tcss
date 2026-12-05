@@ -1,0 +1,6 @@
+#details { width: 95%; height: 95%; border: thick $primary;
+           background: $surface; padding: 0 1; }
+.section { height: auto; padding: 0 1;
+           border: round $primary 50%; border-title-color: $text-muted; }
+Collapsible { border-top: none; padding: 0; margin-top: 1; background: transparent; }
+Collapsible Contents { padding: 0 0 0 2; }

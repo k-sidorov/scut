@@ -6,6 +6,7 @@ Verbs, in the order a campaign uses them::
     scut plan                                    # what it will run, without running it
     scut submit                                  # into the queue, within quota
     scut status                                  # how far along
+    scut view                                    # the same, full-screen and live
     scut collect --into corpus/                  # produced files, uniquely named
     scut nodes                                   # which node ran what
     scut replay --root experiments/latest        # re-parse captured output
@@ -17,7 +18,7 @@ Verbs, in the order a campaign uses them::
     scut agent-help                              # the operating manual for agents
     scut doctor [--todo]                         # what scut infers about this machine
 
-``plan``/``submit``/``status``/``nodes``/``collect`` default to
+``plan``/``submit``/``status``/``view``/``nodes``/``collect`` default to
 ``<experiment_root>/latest/tasks.json`` when given no path, because that is the
 one you almost always mean.
 """
@@ -687,6 +688,19 @@ def _can_redraw() -> bool:
         return False
 
 
+def cmd_view(args: argparse.Namespace) -> int:
+    path = _default_tasks_path(args.tasks_path)
+    try:
+        from scut.tui.app import run as run_view
+    except ImportError as e:
+        raise Refusal(
+            f"`scut view` needs Textual, which is not installed ({e.name or e})",
+            "install the extra: `uv tool install 'scut-cli[tui]'` (or `uv sync --extra tui` "
+            "in a checkout); without it, `scut status --watch` shows the same summary as text",
+        ) from None
+    return run_view(path, slurm=_ask_slurm(args), interval=_interval(args))
+
+
 def cmd_collect(args: argparse.Namespace) -> int:
     from scut import products
 
@@ -1015,6 +1029,15 @@ def _add_status_parser(sub: Subcommands) -> None:
     st.set_defaults(func=cmd_status)
 
 
+def _add_view_parser(sub: Subcommands) -> None:
+    v = sub.add_parser(
+        "view", help="full-screen viewer: the plan, then progress per arm and per task (tui extra)"
+    )
+    v.add_argument("tasks_path", nargs="?")
+    _live_options(v)
+    v.set_defaults(func=cmd_view)
+
+
 def _add_collect_parser(sub: Subcommands) -> None:
     from scut.products import LINK_MODES
 
@@ -1110,6 +1133,7 @@ _SUBCOMMANDS = (
     _add_agent_help_parser,
     _add_alerts_parser,
     _add_status_parser,
+    _add_view_parser,
     _add_collect_parser,
     _add_nodes_parser,
     _add_run_parser,

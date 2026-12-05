@@ -22,6 +22,6 @@ their meaning): `effective` counts tasks as `pending`, `interrupted`, `queued`, 
   `scut submit` would submit anything.
 
 This asks `squeue` and `sacct` once each; `--no-slurm` skips them. A campaign that has
-ended is read from its `postprocess/<n>/summary.json` (two reads, not one per task);
-until then, each task's `outcome.json` is read once it has settled. Never `--watch` (that
-is for people, and redraws on a timer).
+ended is read from its `postprocess/<n>/summary.json` (two reads, not one per task); until
+then, each task's `outcome.json` is read once it has settled. Never `--watch` or `scut view`
+(both are for people at a terminal, and redraw on a timer).

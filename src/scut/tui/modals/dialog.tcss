@@ -1,0 +1,8 @@
+/* What the small dialogs (help, confirm, collect, command) share.  Loaded by
+   `ViewApp.CSS_PATH`, since an app's CSS applies to every screen it pushes. */
+ModalScreen { align: center middle; }
+#dialog { width: 90%; height: auto; max-height: 90%; padding: 1 2;
+          border: thick $primary; background: $surface; }
+#output { height: 20; }
+.buttons { height: auto; margin-top: 1; }
+OptionList { height: auto; max-height: 12; margin-top: 1; }

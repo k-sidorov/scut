@@ -16,6 +16,7 @@ landed on.
    scut plan                            # what will run, without running it
    scut submit                          # into the queue, within quota
    scut status                          # how far along
+   scut view                            # the same, full-screen
    scut nodes                           # which node ran what, and its CPU features
    scut collect --into corpus/          # the files the runs produced, uniquely named
 
@@ -45,6 +46,7 @@ finishes or fails without checking, set up :doc:`user/alerts`.
    :caption: Running it
 
    campaign
+   view
    local
    user/index
    postprocess

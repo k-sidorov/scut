@@ -37,7 +37,7 @@ from scut.snapshot.model import (
 from scut.snapshot.outcomes import OutcomeCache, OutcomeReader
 from scut.snapshot.poller import Poller, parse_sacct, parse_squeue
 from scut.submit import local, slurm
-from scut.tui import MIN_INTERVAL, text
+from scut.tui import MIN_INTERVAL, details, text
 
 NOW = datetime(2026, 10, 28, 14, 0, 0, tzinfo=timezone(timedelta(hours=1)))
 
@@ -710,9 +710,114 @@ def test_watch_redraws_until_interrupted(tmp_path):
     assert sleeps == [60, 60]
 
 
+def test_view_without_textual_refuses_and_points_to_watch(tmp_path, monkeypatch, capsys):
+    tasks_path = build_sleeper(tmp_path)
+    monkeypatch.setitem(sys.modules, "scut.tui.app", None)
+    assert cli.main(["view", str(tasks_path)]) == 1
+    assert "status --watch" in capsys.readouterr().err
+
+
 def test_interval_has_a_floor():
     args = cli.build_argparser().parse_args(["status", "--watch", "--interval", "5"])
     assert cli._interval(args) == MIN_INTERVAL
+
+
+@pytest.mark.parametrize(
+    ("query", "state", "ids"),
+    [
+        ("", "all", ["p/arm=x/s/a", "p/arm=y/s/a", "p/arm=x/t/b"]),
+        ("arm=p/arm=y", "all", ["p/arm=y/s/a"]),
+        ("set=t", "all", ["p/arm=x/t/b"]),
+        ("s/a", "all", ["p/arm=x/s/a", "p/arm=y/s/a"]),
+        ("", "failed", ["p/arm=y/s/a", "p/arm=x/t/b"]),
+        ("arm=*x", "failed", ["p/arm=x/t/b"]),
+    ],
+)
+def test_filters(tmp_path, monkeypatch, query, state, ids):
+    snap = refresh(
+        tmp_path,
+        monkeypatch,
+        [
+            task("p/arm=x/s/a", status="done", exit_code=0),
+            task("p/arm=y/s/a", "y", "failed", exit_code=1),
+            task("p/arm=x/t/b", status="failed", exit_code=1, killed_by=9),
+        ],
+    )
+    q = details.Query.parse(query, state)
+    assert [v.id for v in snap.tasks if q(v)] == ids
+
+
+def test_unknown_filter_keys_are_reported():
+    assert details.Query.parse("color=red x").unknown == ("color",)
+
+
+def _details_of(tasks_path: Path, index: int, **changes: Any) -> details.TaskDetails:
+    data = json.loads(tasks_path.read_text())
+    data.update(changes.pop("data", {}))
+    t = data["tasks"][index]
+    t.update(changes)
+    view = TaskView(index=index, id=t["id"], arm=Arm(""), input="", state="failed")
+    return details.details(t, view, data, tasks_path)
+
+
+def test_details_of_a_failed_run(tmp_path):
+    tasks_path = build_sleeper(tmp_path, seconds=0.1)
+    local.run_local(tasks_path, jobs=2)
+    d = _details_of(tasks_path, 3)  # b.json, arm y: the one that fails
+    assert d.factors == (details.FactorLevel("arm", "y"),)
+    assert d.argv[d.argv.index("--") + 1 :][:2] == ("python3", "-u")
+    assert d.outcome is not None
+    assert d.outcome[0] == details.Fact("exit code", "1", bad=True)
+    # `dependencies` (the hashes the run was checked against) are rows of their
+    # own, not a fact: they say the same in every healthy run.
+    assert [f.label for f in d.outcome] == ["exit code", "started", "finished", "host", "produced"]
+    assert [(dep.name, dep.changed) for dep in d.dependencies] == [("scut-wrapper", False)]
+    assert [log.name for log in d.logs] == ["stderr", "stdout"]
+    start = next(e for e in d.events if e.type == "start")
+    assert start.at is not None
+    assert details.Fact("arm", "y") in start.fields
+    assert all(f.label != "_ts_us" for e in d.events for f in e.fields)
+
+
+def test_details_before_a_run_and_a_table_factor_s_tokens(tmp_path):
+    tasks_path = build_sleeper(tmp_path)
+    d = _details_of(tasks_path, 1, data={"level_tokens": {"arm": {"y": ["--fast", "-k", "3"]}}})
+    assert d.factors == (details.FactorLevel("arm", "y", ("--fast", "-k", "3")),)
+    assert (d.outcome, d.dependencies, d.logs, d.events_file, d.events) == (None, (), (), None, ())
+
+
+def test_details_turn_an_outcome_into_facts(tmp_path):
+    tasks_path = build_sleeper(tmp_path)
+    run_dir = tmp_path / "run"
+    (run_dir / "events").mkdir(parents=True)
+    outcome = {
+        "exit_code": -15,
+        "signal": 15,
+        "started_at_us": 1_799_999_999_000_000,
+        "program_started_at_us": 1_800_000_000_000_000,
+        "program_exited_at_us": 1_800_000_075_000_000,
+        "finished_at_us": 1_800_000_076_000_000,
+        "host": "n1",
+        "products": {"a.csv": {"size": 10, "sha256": "x"}, "b.csv": None},
+        "produced": False,
+        "added_later": [1],
+    }
+    (run_dir / "outcome.json").write_text(json.dumps(outcome))
+    d = _details_of(tasks_path, 0, run_dir=str(run_dir))
+    assert d.outcome is not None
+    got = {f.label: (f.value, f.bad) for f in d.outcome}
+    assert got["exit code"] == ("-15", True)
+    assert got["killed by"] == ("signal 15 (SIGTERM)", True)
+    assert got["finished"][0].endswith("(0:01:15)")
+    assert got["produced"] == ("no", True)
+    assert got["  a.csv"] == ("10 bytes", False)
+    assert got["  b.csv"] == ("missing", True)
+    assert got["added_later"] == ("[1]", False), "a field this scut does not know is still shown"
+
+
+@pytest.mark.parametrize(("seconds", "shown"), [(0.14, "0.1 s"), (42.4, "42 s"), (3723, "1:02:03")])
+def test_duration(seconds, shown):
+    assert details.duration(seconds) == shown
 
 
 def test_help_imports_neither_the_snapshot_nor_textual():
@@ -753,6 +858,20 @@ def test_arm_is_built_from_the_factors_and_described_as_key_values():
     assert arm.describe() == "solve  seed=1 cmd=a=b+c/d"
     bare = Arm.of(cast("Any", {"program": "solve", "factors": {}}))
     assert str(bare) == bare.describe() == "solve"
+
+
+def test_a_task_is_named_in_columns_one_per_part_of_its_id():
+    def v(program: str, levels: tuple[tuple[str, str], ...], input_: str) -> TaskView:
+        return TaskView(index=0, id="", arm=Arm(program, levels), input=input_, state="done")
+
+    a = v("solve", (("seed", "1"), ("cmd", "a=b")), "hard/j30/j3010_1")
+    b = v("solve", (("seed", "2"), ("cmd", "a=b"), ("new", "x")), "easy/i1")  # an arm added later
+    assert (a.input_set, a.run_name) == ("hard", "j30/j3010_1")  # the run name is a path
+    columns = details.IdentityColumns.of([a, b])
+    assert columns.factors == ("seed", "cmd", "new")
+    assert columns.headers == ("program", "seed", "cmd", "new", "set", "run")
+    assert columns.cells(a) == ("solve", "1", "a=b", "", "hard", "j30/j3010_1")
+    assert columns.cells(b) == ("solve", "2", "a=b", "x", "easy", "i1")
 
 
 # A halted run leaves an outcome.json (exit_code None) that stays until the next

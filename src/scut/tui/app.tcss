@@ -1,0 +1,12 @@
+/* The layout of `scut view`'s main screen; see `ViewApp.CSS_PATH`. */
+Screen { overflow: hidden; }
+#tabs, TabPane { height: 1fr; }
+#top { height: 1; background: $boost; padding: 0 1; }
+#summary { height: auto; max-height: 40%; overflow-y: auto; padding: 0 1;
+           border: round $primary; }
+#filterbar { height: auto; }
+#states { width: auto; padding: 0 1; }
+#filter { width: 1fr; display: none; }
+#filter.shown { display: block; }
+#preview { height: auto; max-height: 6; padding: 0 1; border-top: solid $primary; }
+DataTable { height: 1fr; }
