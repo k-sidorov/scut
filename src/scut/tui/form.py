@@ -22,25 +22,23 @@ from __future__ import annotations
 
 import os
 import sys
-from pathlib import Path
+from pathlib import PurePath
 from typing import ClassVar
 
-from rich.table import Table
 from rich.text import Text
 from textual import work
 from textual.app import App, ComposeResult
 from textual.binding import Binding, BindingType
 from textual.containers import Horizontal, Vertical, VerticalScroll
-from textual.message import Message
-from textual.suggester import Suggester
 from textual.timer import Timer
 from textual.widgets import Button, Input, Label, Static
 
-from scut.cli.prompt import complete_path, emphasise
 from scut.config import Plan, Variable
 from scut.variables import normalise
 
-from .preview import TIMES, Arms, Cancelled, Check, Preview, code_of, names_in, preview, waiting_for
+from .form_text import SECTIONS, check_lines, summary
+from .form_widgets import Footer, PathInput, PathSuggester, Uses, stale
+from .preview import Arms, Cancelled, Preview, preview
 
 #: Wait this long after the last key press before recomputing the preview.
 DEBOUNCE = 0.4
@@ -57,149 +55,14 @@ def available() -> bool:
         return False
 
 
-def looks_like_path(value: str) -> bool:
-    return value.startswith(("/", "~", ".")) or "/" in value
-
-
-def stale(v: Variable) -> bool:
-    """A stored absolute path that no longer exists: the value most likely to be wrong."""
-    if v.source != "stored" or not v.value:
-        return False
-    try:
-        p = Path(v.value).expanduser()
-    except RuntimeError:  # `~name` for no such user: not a path
-        return False
-    return p.is_absolute() and not p.exists()
-
-
-class PathSuggester(Suggester):
-    """The first path completion, as grey text after the cursor (→ accepts it)."""
-
-    def __init__(self) -> None:
-        super().__init__(use_cache=False, case_sensitive=True)
-
-    async def get_suggestion(self, value: str) -> str | None:
-        if not looks_like_path(value):
-            return None
-        found = complete_path(value)
-        return found[0] if found else None
-
-
-class PathInput(Input):
-    """An input whose Tab completes a path, as a shell's does.
-
-    Tab extends the value to what every candidate shares; with nothing left to
-    extend, it lists the candidates.  Empty, or no candidate: Tab moves on.
-    """
-
-    BINDINGS: ClassVar[list[BindingType]] = [
-        Binding("tab", "complete", "complete", show=False),
-    ]
-
-    def action_complete(self) -> None:
-        # Any word, not only one that looks like a path: `da` completes to
-        # `data/` in the config's directory, as it would in a shell.
-        found = complete_path(self.value) if self.value else []
-        if not found:
-            self.screen.focus_next()
-            return
-        prefix = os.path.commonprefix(found)
-        if len(prefix) > len(self.value):
-            self.value = prefix
-            self.cursor_position = len(prefix)
-            return
-        names = [f.rstrip("/").rsplit("/", 1)[-1] + ("/" if f.endswith("/") else "") for f in found]
-        shown = "  ".join(names[:12]) + ("  …" if len(names) > 12 else "")
-        self.app.notify(shown, title=f"{len(found)} candidates", timeout=4)
-
-
 #: Lines the inline frame takes beyond the content (the heading and its borders).
 INLINE_CHROME = 3
 #: Never squeeze the rows below this, however tall the footer.
 MIN_ROWS = 4
 
 
-class Uses(Static):
-    """Where a variable is used: the first line of code, ``(+N more)``; or,
-    toggled by ^T (the focused row), ^O (every row) or a click, every line that uses it.
-
-    The first use shown is in code, not a comment (a header comment's usage
-    example would otherwise come first), without the line's own comment.
-    """
-
-    def __init__(self, plan: Plan, v: Variable, *, id: str, classes: str) -> None:  # noqa: A002 -- Textual's own name for it
-        super().__init__(id=id, classes=classes)
-        self.plan, self.variable = plan, v
-        self.expanded = False
-
-    def on_mount(self) -> None:
-        self.update(self.text())
-
-    def toggle(self) -> None:
-        self.show(expanded=not self.expanded)
-        # The lines it grew by may be below the rows' visible part.
-        self.call_after_refresh(self.scroll_visible)
-
-    def show(self, *, expanded: bool) -> None:
-        self.expanded = expanded
-        self.update(self.text())
-
-    def on_click(self) -> None:
-        self.toggle()
-
-    def _line(self, n: int) -> Text:
-        name = self.variable.name
-        code = code_of(self.plan.line(n))
-        # A use in a comment is shown with its comment, or nothing would be left.
-        shown = code if name in names_in(code) else self.plan.line(n)
-        out = Text(f"{self.plan.config_path.name}:{n}  ")
-        out.append_text(Text.from_markup(emphasise(_escape(shown), name, "[b]", "[/b]")))
-        return out
-
-    def text(self) -> Text:
-        name, lines = self.variable.name, self.variable.lines
-        if self.expanded:
-            return Text("\n").join(self._line(n) for n in lines)
-        in_code = [n for n in lines if name in names_in(code_of(self.plan.line(n)))]
-        out = self._line(in_code[0] if in_code else lines[0])
-        if len(lines) > 1:
-            out.append(f"  (+{len(lines) - 1} more)", style="dim")
-        return out
-
-
-class Footer(Vertical):
-    """The summary, the checks and the button.  It grows and shrinks with
-    them, and says so, for `BuildForm.fit` to measure it once its layout is done."""
-
-    class Resized(Message):
-        pass
-
-    def on_resize(self) -> None:
-        self.post_message(self.Resized())
-
-
 class BuildForm(App[dict[str, str] | None]):
-    CSS = """
-    Screen { height: auto; }
-    #rows { height: auto; }
-    #footer { height: auto; }
-    .row { height: auto; margin-bottom: 1; }
-    .head { height: 1; }
-    .name { content-align: left middle; text-style: bold; }
-    .source { width: 16; padding-left: 1; }
-    .source.missing { color: $warning; }
-    .source.stale { color: $error; text-style: bold; }
-    .head Input { width: 1fr; height: 1; border: none; padding: 0 1; }
-    .head Input:disabled { color: $text-muted; }
-    .used { color: $text-muted; height: auto; }
-    /* One line per input however narrow the terminal: the tasks line repeats what is missing. */
-    #summary { height: auto; text-wrap: nowrap; text-overflow: ellipsis; }
-    #error { color: $error; text-style: bold; }
-    .checks { height: auto; }
-    .checks Static { width: 1fr; height: auto; }
-    #actions { height: 1; margin-top: 1; }
-    #actions Button { height: 1; min-width: 9; border: none; margin-right: 2; }
-    """
+    CSS_PATH: ClassVar[list[str | PurePath]] = ["form.tcss"]
     BINDINGS: ClassVar[list[BindingType]] = [
         Binding("escape", "abort", "abort; nothing is stored"),
         Binding("ctrl+r", "reset", "reset to stored"),
@@ -417,89 +280,6 @@ class BuildForm(App[dict[str, str] | None]):
         v = next((v for v in self.plan.variables if v.name == name), None)
         if v is not None and (v.value or v.default):
             focused.value = v.value or v.default or ""
-
-
-def summary(p: Preview, width: int) -> Text:
-    """The inputs, arms and tasks, each once, under labels as wide as the names::
-
-    inputs    [rcpsp-max]  ${rcpsp_max}/${glob}  waiting for ${rcpsp_max}
-              [rcpsp]      ${rcpsp}/${glob}      1 080 files
-    arms      12: solver 4 x lifting 3
-    tasks     waiting for ${rcpsp_max}
-    """
-    out = Text("\n")
-
-    def label(name: str) -> None:
-        out.append(name.ljust(width), style="bold")
-
-    pattern_width = max((len(c.pattern) for c in p.inputs), default=0)
-    input_width = max((len(c.input) for c in p.inputs), default=0) + 2
-    for i, c in enumerate(p.inputs):
-        label("inputs" if i == 0 else "")
-        out.append(f"[{c.input}]".ljust(input_width + 1))
-        out.append(c.pattern.ljust(pattern_width + 2), style="dim")
-        style = "dim" if c.count is None else "red" if c.count == 0 else "green"
-        out.append(c.describe() + "\n", style=style)
-
-    label("arms")
-    if p.arms.count is not None:
-        out.append(f"{p.arms.count}")
-        out.append(f": {p.arms.detail}\n" if p.arms.detail else "\n", style="dim")
-    elif p.arms.waiting:
-        out.append(waiting_for(p.arms.waiting) + "\n", style="dim")
-    else:
-        out.append("known once it builds\n", style="dim")
-
-    label("tasks")
-    if p.tasks is None:
-        waiting = p.waiting()
-        out.append(waiting_for(waiting) if waiting else "not known", style="dim")
-        return out
-    files = f"{p.files:,} file{'s' if p.files != 1 else ''}"
-    out.append(f"{p.tasks:,}".replace(",", " "), style="bold green" if p.complete else "bold")
-    out.append(f" = {files}{TIMES}{p.arms.count} arms".replace(",", " "))
-    if not p.complete and not p.error:
-        out.append(", if it builds", style="dim")
-        if p.unfilled:
-            out.append(f" ({waiting_for(p.unfilled)})", style="dim")
-    return out
-
-
-#: The footer's rows of checks: `Check.section` -> its label.
-SECTIONS = {"dependency": "deps", "program": "programs"}
-MARKS = {"warning": ("! ", "yellow"), "error": ("✗ ", "red")}
-
-
-def check_lines(checks: list[Check]) -> Table:
-    """A grid: each check's name, then what is fine on one line (cut with "…"
-    when narrow), then one line per problem, wrapped under it in full::
-
-    [pumpkin]  at its expect · clean · pumpkin-solver is executable · main @ 5fab…
-               ✗ dirty (in src/a.rs): the build will refuse; commit or stash, or
-               pass --allow-dirty
-    """
-    grid = Table.grid(padding=(0, 1))
-    grid.add_column(no_wrap=True)
-    grid.add_column(ratio=1)
-    for c in checks:
-        # What it waits for first: it is what to do, and the end may be cut.
-        fine = [waiting_for(c.waiting)] if c.waiting else []
-        fine += [n.text for n in c.notes if n.level == "ok"]
-        style = "" if c.notes else "dim"
-        # Text, not a str: Rich would read "[name]" in a cell as markup.
-        grid.add_row(
-            Text(f"[{c.name}]"), Text(" · ".join(fine), style, no_wrap=True, overflow="ellipsis")
-        )
-        for n in c.notes:
-            if n.level in MARKS:
-                mark, style = MARKS[n.level]
-                grid.add_row("", Text(mark + n.text, style))
-    return grid
-
-
-def _escape(text: str) -> str:
-    """For `Text.from_markup`: the config line's own brackets are not markup."""
-    return text.replace("[", r"\[")
 
 
 def ask(plan: Plan, title: str, *, allow_dirty: bool = False) -> dict[str, str] | None:

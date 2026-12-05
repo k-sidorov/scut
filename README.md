@@ -8,7 +8,7 @@ and tells you afterwards which node each task actually landed on. You describe t
 experiment; it deals with the cluster.
 
 ```bash
-uv tool install git+ssh://<host>/scut
+uv tool install git+ssh://git@github.com/k-sidorov/scut
 
 scut build sweep.toml -Dhere=$PWD    # -> experiments/1/tasks.json, and latest -> 1
 scut plan                            # 12 tasks; here is exactly what task 1 will run

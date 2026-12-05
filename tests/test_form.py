@@ -19,7 +19,7 @@ from textual.css.scalar import Scalar
 from textual.widgets import Input, Label
 
 from scut import cli, config, variables
-from scut.tui import form, preview
+from scut.tui import form, form_text, form_widgets, preview
 
 
 @pytest.fixture
@@ -49,7 +49,7 @@ def test_resolve_lists_every_variable_in_file_order_with_its_source(project):
     ]
     assert plan.unused_defines == ("unused",)
     assert plan.missing() == ["greeting"]
-    assert form.stale(plan.variables[1])
+    assert form_widgets.stale(plan.variables[1])
     assert plan_of(cfg, reprompt=True).variables[1].default == "/gone/away"
 
 
@@ -309,7 +309,7 @@ def test_interactive_and_no_input_are_refused_together(project):
 
 
 def test_a_stored_tilde_that_names_no_user_is_not_stale():
-    assert not form.stale(config.Variable("v", "~no-such-user-here/x", "stored", (1,)))
+    assert not form_widgets.stale(config.Variable("v", "~no-such-user-here/x", "stored", (1,)))
 
 
 def test_a_failing_preview_is_shown_not_fatal(project, monkeypatch):
@@ -338,7 +338,7 @@ def test_ctrl_t_a_click_and_ctrl_o_show_every_use(project):
         app = form.BuildForm(plan, "test")
         async with app.run_test(size=(100, 30)) as pilot:
             await pilot.pause()
-            uses = app.query_one("#u-greeting", form.Uses)
+            uses = app.query_one("#u-greeting", form_widgets.Uses)
             assert "(+1 more)" in str(uses.render())
             await pilot.press("ctrl+t")
             shown = str(uses.render())
@@ -351,9 +351,9 @@ def test_ctrl_t_a_click_and_ctrl_o_show_every_use(project):
             # ^O: all of them; with some expanded already, it expands the rest first.
             await pilot.press("ctrl+t")
             await pilot.press("ctrl+o")
-            assert all(u.expanded for u in app.query(form.Uses))
+            assert all(u.expanded for u in app.query(form_widgets.Uses))
             await pilot.press("ctrl+o")
-            assert not any(u.expanded for u in app.query(form.Uses))
+            assert not any(u.expanded for u in app.query(form_widgets.Uses))
             await pilot.press("escape")
 
     asyncio.run(main())
@@ -462,7 +462,7 @@ def test_the_form_shows_checks_and_passes_allow_dirty(project):
 
         checks = asyncio.run(main())
         console = Console(width=120, record=True, file=io.StringIO())
-        console.print(form.check_lines([c for c in checks if c.section == "dependency"]))
+        console.print(form_text.check_lines([c for c in checks if c.section == "dependency"]))
         return console.export_text()
 
     assert "✗ dirty (in src.txt): the build will refuse" in shown(allow_dirty=False)
