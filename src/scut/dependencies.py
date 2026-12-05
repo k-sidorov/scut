@@ -37,14 +37,21 @@ changes on top builds with ``--allow-dirty`` like any other.  ``submit``
 difference.  There is no override: a rebuild is cheap and never overwrites,
 and one campaign should mean one set of dependencies.  Every check reports
 every dependency at fault, not only the first.
+
+`inspect` says what `record` would find, early: the build form calls it as
+values are typed.  It applies the same rules but records nothing, and skips
+what is slow or has effects: it hashes nothing and runs no ``command``.
 """
 
 from __future__ import annotations
 
 import hashlib
 import os
+import shutil
 import subprocess
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 
 from loguru import logger
 
@@ -119,6 +126,21 @@ def _content(p: Path) -> bytes:
 def _fingerprint_git(name: str, path: str, pinned: str | None = None) -> GitFingerprint:
     """The work tree at `path`: the commit checked out, and its difference from
     `pinned` (by default, from that same commit)."""
+    commit, describe = _head(name, path)
+    difference = _difference_from(name, path, pinned or commit)
+    fp: GitFingerprint = {
+        "path": path,
+        "commit": commit,
+        "describe": describe,
+        "dirty": bool(difference),
+    }
+    if difference:
+        fp["diff_sha256"] = _sha256(difference)
+    return fp
+
+
+def _head(name: str, path: str) -> tuple[str, str]:
+    """-> (the full hash of the commit checked out at `path`, its ``git describe``)."""
     if not Path(path).is_dir():
         raise ScutError(f"[dependency.{name}].git: {path} is not a directory")
     # Say "not a git work tree", but keep git's reason: it is not always that
@@ -130,16 +152,7 @@ def _fingerprint_git(name: str, path: str, pinned: str | None = None) -> GitFing
         raise ScutError(f"[dependency.{name}].git: {not_a_tree}")
     commit = _git(name, path, "rev-parse", "--verify", "HEAD").decode().strip()
     describe = _git(name, path, "describe", "--tags", "--always").decode().strip()
-    difference = _difference_from(name, path, pinned or commit)
-    fp: GitFingerprint = {
-        "path": path,
-        "commit": commit,
-        "describe": describe,
-        "dirty": bool(difference),
-    }
-    if difference:
-        fp["diff_sha256"] = _sha256(difference)
-    return fp
+    return commit, describe
 
 
 def _fingerprint_file(name: str, path: str) -> str:
@@ -362,3 +375,93 @@ def summary(rec: DependencyRecord) -> str:
     if "command" in rec:
         parts.append(f"command output sha256 {rec['command']['sha256'][:12]}")
     return ", ".join(parts)
+
+
+@dataclass(frozen=True, slots=True)
+class Note:
+    """One finding of `inspect`.  ``error``: `record` would refuse or fail on
+    it.  ``warning``: it would build, but probably not as meant."""
+
+    level: Literal["ok", "warning", "error"]
+    text: str
+
+
+def inspect(name: str, spec: DependencySpec, *, allow_dirty: bool) -> list[Note]:
+    """What `record` would find for this dependency, said before the build; see the
+    module docstring for what it leaves out."""
+    notes: list[Note] = []
+    head: list[Note] = []
+    if spec.git is not None:
+        found = _inspect_git(name, _absolute(spec.git), spec.expect, allow_dirty=allow_dirty)
+        # Where the tree is goes last, where a narrow screen cuts it: it is the
+        # longest note, and the least urgent.
+        notes += found[:-1] if found[-1].level == "ok" else found
+        head = found[-1:] if found[-1].level == "ok" else []
+    if spec.file is not None:
+        notes.append(_inspect_executable(_absolute(spec.file), "file"))
+    if spec.command is not None:
+        where = shutil.which(spec.command[0])
+        notes.append(
+            Note("ok", f"{spec.command[0]} -> {where}")
+            if where
+            else Note("error", f"command: {spec.command[0]} not found on PATH")
+        )
+    return [*notes, *head]
+
+
+def _inspect_executable(path: str, key: str) -> Note:
+    """A `file` must exist (`record` hashes it); one that cannot be executed is
+    worth a warning, since a pinned binary is usually there to be run."""
+    p = Path(path)
+    if not p.is_file():
+        return Note("error", f"{key}: {path} does not exist or is not a file")
+    if not os.access(p, os.X_OK):
+        return Note("warning", f"{key}: {path} is not executable (fine if it is not a program)")
+    return Note("ok", f"{p.name} is executable")
+
+
+def _inspect_git(name: str, path: str, expect: str | None, *, allow_dirty: bool) -> list[Note]:
+    """The work tree: whether it is at `expect`, whether it is dirty, by
+    `record`'s rules (`_refusal`); and last, where it is (branch, commit, subject).
+    A single error if it is not a work tree at all."""
+    try:
+        commit, describe = _head(name, path)
+    except ScutError as e:
+        return [Note("error", _unprefixed(name, str(e)))]
+    # Dirt is judged below, by `_differing_paths`; `_refusal` is asked about `expect` only.
+    fp: GitFingerprint = {"path": path, "commit": commit, "describe": describe, "dirty": False}
+    branch = _git(name, path, "branch", "--show-current").decode().strip() or "detached"
+    subject = _git(name, path, "log", "-1", "--format=%s").decode().strip()
+    # `describe` only when it says more than the hash: a tag, and how far past it.
+    tag = "" if commit.startswith(describe) else f" ({describe})"
+    # Last; see `inspect`.
+    head = Note("ok", f"{branch} @ {commit[:12]}{tag} \u201c{subject}\u201d")
+    notes = []
+    if expect is not None:
+        refused = _refusal(name, DependencySpec(None, None, None, expect), fp, allow_dirty=True)
+        notes.append(
+            Note("error", f"{_unprefixed(name, refused[0])}; the build will refuse")
+            if refused
+            else Note("ok", "at its expect")
+        )
+    where = _differing_paths(name, path, fp["commit"])
+    if not where:
+        notes.append(Note("ok", "clean"))
+    elif allow_dirty:
+        notes.append(
+            Note("warning", f"dirty{where}: --allow-dirty builds it, but no commit reproduces it")
+        )
+    else:
+        notes.append(
+            Note(
+                "error",
+                f"dirty{where}: the build will refuse; commit or stash, or pass --allow-dirty",
+            )
+        )
+    return [*notes, head]
+
+
+def _unprefixed(name: str, message: str) -> str:
+    """`message` without its leading ``[dependency.<name>]``: the form shows it
+    under that name already.  ``.git: x`` becomes ``git: x``."""
+    return message.removeprefix(f"[dependency.{name}]").lstrip(".: ")

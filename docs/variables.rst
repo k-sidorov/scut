@@ -73,6 +73,34 @@ wins and is never remembered.
 
       ``/scratch2`` is not backed up; ``/projects`` is.
 
+The build form
+--------------
+
+With the ``tui`` extra installed (:doc:`view`), the prompt is a **form** instead: every
+variable on one screen, in file order, under your shell prompt. ``-D`` values are shown
+locked, remembered ones filled in (a path that has gone is flagged), missing ones empty.
+Tab completes paths; under each variable is the first line that uses it; ^T (or a click)
+shows every one, ^O does so for all variables at once. A form taller than the terminal
+scrolls its variables, keeping the counts below in view.
+
+Below the variables, as you type: each ``[input.*]`` glob with the files it matches (or the
+variable it waits for), the arms, and the tasks they make. The task count appears as soon as
+the globs are filled, marked "if it builds" until every value is in, since a value such as a
+solver's path decides whether the build works, not its size.
+
+Each ``[dependency.*]`` is checked as soon as its values are in, by the rules the build
+applies: a work tree's branch and commit, whether it is at its ``expect``, and whether it is
+dirty (a refusal to come, or a warning with ``--allow-dirty``); whether a ``file`` is there
+and executable, and a ``command`` on ``PATH``. So is each program's first token, which every
+task starts, and the first token of the ``[postprocess]`` command, if the config has one,
+which the campaign runs when it has ended (:doc:`postprocess`); the row says so too when the
+summary is on. Nothing is hashed or run until you build.
+
+Esc aborts and remembers nothing. After the build it prints the equivalent
+``scut build ... -D...`` command, which builds the same without asking. ``-i`` shows the form
+even when nothing is missing, to review the remembered values; ``SCUT_NO_TUI=1`` keeps the
+line prompts.
+
 ``tasks.json`` records each variable's value and where it came from
 (``variable_sources``: ``define``, ``stored`` or ``prompt``), so a campaign
 says how it was built on which machine.
