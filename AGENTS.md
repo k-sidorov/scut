@@ -148,6 +148,8 @@ src/scut/
   nodes.py           which node ran what, from sacct
   doctor.py          `scut doctor`: what scut infers about this machine, read-only
   limits.py          which Slurm limit applies (QOS, association, partition) and why
+  snapshot/          a campaign as it stands now: model.py (the types), views.py (a task's state), outcomes.py (reading outcome.json), poller.py (squeue/sacct, bounded load)
+  tui/               showing a campaign to people: status --watch (text.py)
   wrap.py            the per-run wrapper (see constraints)
   parsers/           the stock parser, loguru_evt
   events.py          emit_event, for experiment programs to import

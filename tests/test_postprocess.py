@@ -664,6 +664,36 @@ def test_the_job_writes_every_started_tasks_outcome_into_the_summary(finished):
         assert summary["tasks"][t["id"]]["outcome"] == own
 
 
+def write_generation(tasks_path: Path, generation: int, text: str | None = None) -> None:
+    """``postprocess/<generation>/summary.json`` holding `text`, or a real empty summary."""
+    summary = postprocess.Summary(generation, "2026-12-01T00:00:00+00:00", {})
+    path = postprocess.summary_path(tasks_path, generation)
+    path.parent.mkdir(parents=True)
+    path.write_text(text if text is not None else json.dumps(summary.to_json()))
+
+
+def test_the_newest_summary_is_the_newest_generation_that_has_a_readable_one(tmp_path):
+    """Not ``postprocess/latest``: that is the newest whose *command* succeeded."""
+    tasks = tmp_path / "tasks.json"
+    assert postprocess.newest_summary(tasks) is None, "no postprocess directory"
+    write_generation(tasks, 1)
+    write_generation(tasks, 2)
+    write_generation(tasks, 10)  # a number, not a name: 10 is newer than 2
+    write_generation(tasks, 11, text="{ half a file")
+    write_generation(tasks, 12, text="[1, 2]")  # JSON, but not a summary
+    (tmp_path / "postprocess" / "latest").symlink_to("1")
+    found = postprocess.newest_summary(tasks)
+    assert found is not None
+    assert found.generation == 10
+
+
+def test_a_summary_that_cannot_be_read_is_no_summary(tmp_path):
+    assert postprocess.read_summary(tmp_path / "nothing.json") is None
+    broken = tmp_path / "summary.json"
+    broken.write_text('{"generation": "x"}')
+    assert postprocess.read_summary(broken) is None
+
+
 def test_the_command_is_given_the_summary(finished):
     data = read(finished)
     script = (

@@ -41,6 +41,12 @@ done.  The lifecycle of one run (``run_local``, then ``_run_locally``):
    ``missed`` and a refusal in phases 1-2), ``campaign.halted``, and
    ``campaign.finished`` once nothing is left pending.
 
+While it runs, ``running.json`` beside ``tasks.json`` lists the tasks in
+flight (`write_running`): they stay ``pending`` in ``tasks.json`` until reaped,
+and ``scut view`` must not try the lock to find out (trying it *takes* it, for
+a moment in which a starting ``submit`` would be refused).  It is removed when
+the run ends; one left behind by a killed run names a pid that is gone.
+
 Nothing but ``tasks.json`` carries state between runs: rerunning picks up
 whatever is still ``pending`` -- interrupted and never-started tasks included.
 ``scut submit --local --at`` adds nothing to this; it only installs a systemd
@@ -53,6 +59,7 @@ import copy
 import json
 import os
 import signal
+import socket
 import subprocess
 import time
 from dataclasses import dataclass, replace
@@ -79,12 +86,26 @@ from .common import (
     persist,
     start_one,
     task_lock,
+    write_json,
 )
 from .outcome import State
 
 KILL_GRACE = 30  # seconds between SIGTERM and SIGKILL for a local run
 REAP_GRACE = 5  # seconds past the SIGKILL to wait for a group to be gone
 POLL_SECONDS = 0.2
+RUNNING_FILE = "running.json"
+
+
+def running_path(tasks_path: Path) -> Path:
+    return tasks_path.with_name(RUNNING_FILE)
+
+
+def write_running(tasks_path: Path, running: dict[str, str]) -> None:
+    """Record which tasks are in flight (id -> when it started), for viewers only."""
+    write_json(
+        running_path(tasks_path),
+        {"pid": os.getpid(), "host": socket.gethostname(), "running": running},
+    )
 
 
 def _signal_group(pgid: int, sig: int) -> bool:
@@ -488,6 +509,7 @@ def _run_locally(  # noqa: PLR0912, PLR0915 -- one scheduling loop; splitting it
 
             # --- (b) Phase 3: top up.  Fill free slots in list order.  After a
             # stop the queue is empty, so this is a no-op.
+            started_any = False
             while queue and len(running) < jobs:
                 t = queue.pop(0)
                 argv = task_argv(t, wrapper, checks)
@@ -495,6 +517,7 @@ def _run_locally(  # noqa: PLR0912, PLR0915 -- one scheduling loop; splitting it
                 t["started_at"] = clock.iso(clock.now())
                 running[start_one(argv, t["run_dir"], child_stdout, own_group=True)] = t
                 tally.ran += 1
+                started_any = True
 
             # --- (c) Phase 3: reap.  A task's status is decided here, from its exit
             # code, and persisted immediately (see `persist`).
@@ -531,6 +554,10 @@ def _run_locally(  # noqa: PLR0912, PLR0915 -- one scheduling loop; splitting it
                 if t.get("products"):
                     t["produced"] = t["status"] == "done" and produced_from(code, run_outcome)
                 persist(data, tasks_path)
+            if started_any or finished:
+                write_running(
+                    tasks_path, {t["id"]: t["started_at"] or "" for t in running.values()}
+                )
             # A reaped wrapper's group lingers only while something it started does.
             stopped = {g for g in stopped if _signal_group(g, 0)}
             if not finished:
@@ -538,6 +565,7 @@ def _run_locally(  # noqa: PLR0912, PLR0915 -- one scheduling loop; splitting it
     finally:
         for s, handler in previous.items():
             signal.signal(s, handler)
+        running_path(tasks_path).unlink(missing_ok=True)
 
     # --- Phase 6 (summary half): classify the run and report it.  A halt wins:
     # it is the one that needs the user.  A stop that cut nothing off

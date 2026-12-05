@@ -72,15 +72,6 @@ class SacctRow:
 NO_ROW = SacctRow(node="", state="", elapsed="")
 
 
-@dataclass(frozen=True, slots=True)
-class Arm:
-    """One arm of a comparison: what the tasks of one input differ in."""
-
-    program: str
-    #: The variant slug, ``""`` without factors.
-    variant: str
-
-
 def base_job_ids(tasks: list[Task]) -> list[str]:
     """The array job ids to query, i.e. everything before the ``_<index>`` suffix."""
     ids = set()
@@ -170,7 +161,8 @@ def collect(
         features = node_features(query_sinfo())
 
     out_path = output or tasks_path.parent / "nodes.tsv"
-    rows, missing = [], 0
+    rows: list[dict[str, str]] = []
+    missing = 0
     for t in submitted:
         jid = str(t["slurm_job_id"])
         row = acct.get(jid, NO_ROW)
@@ -183,38 +175,41 @@ def collect(
         variant = variant_slug(t.get("factors") or {})
         instance = t["id"].removeprefix("/".join(x for x in (program, variant) if x) + "/")
         rows.append(
-            (
-                t["id"],
-                program,
-                variant,
-                instance,
-                jid,
-                row.node,
-                row.state,
-                row.elapsed,
-                features.get(row.node, ""),
-            )
+            {
+                "task_id": t["id"],
+                "program": program,
+                "variant": variant,
+                "instance": instance,
+                "slurm_job_id": jid,
+                "node": row.node,
+                "state": row.state,
+                "elapsed": row.elapsed,
+                "features": features.get(row.node, ""),
+            }
         )
 
     with out_path.open("w", newline="") as f:
-        out = csv.writer(f, delimiter="\t", lineterminator="\n")
-        out.writerow(HEADER)
+        out = csv.DictWriter(f, fieldnames=HEADER, delimiter="\t", lineterminator="\n")
+        out.writeheader()
         out.writerows(rows)
 
     # The headline number: of inputs whose arms all have a node, how many shared one.
-    by_instance: dict[str, dict[Arm, str]] = {}
+    from .snapshot.model import (
+        Colocation,
+        Placement,
+    )  # lazily: `cli` imports this for every command
+
+    co = Colocation.of(
+        Placement(r["instance"], f"{r['program']}/{r['variant']}", r["node"]) for r in rows
+    )
     hardware: dict[str, set[str]] = {}  # input -> the feature sets its arms ran on
-    for _, program, variant, instance, _, node, _, _, feats in rows:
-        if node:
-            by_instance.setdefault(instance, {})[Arm(program, variant)] = node
-        if feats:
-            hardware.setdefault(instance, set()).add(feats)
-    complete = {i: v for i, v in by_instance.items() if len(v) > 1}
-    same = sum(1 for v in complete.values() if len(set(v.values())) == 1)
-    if complete:
+    for r in rows:
+        if r["features"]:
+            hardware.setdefault(r["instance"], set()).add(r["features"])
+    if co.complete:
         logger.info(
-            f"co-located: {same}/{len(complete)} "
-            f"({100 * same / len(complete):.0f}%) of inputs ran every arm on one node"
+            f"co-located: {co.same}/{co.complete} "
+            f"({100 * co.same / co.complete:.0f}%) of inputs ran every arm on one node"
         )
     kinds = set().union(*hardware.values()) if hardware else set()
     if len(kinds) > 1:

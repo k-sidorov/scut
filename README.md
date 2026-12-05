@@ -13,7 +13,7 @@ uv tool install git+ssh://<host>/scut
 scut build sweep.toml -Dhere=$PWD    # -> experiments/1/tasks.json, and latest -> 1
 scut plan                            # 12 tasks; here is exactly what task 1 will run
 scut submit                          # into the queue, within quota
-scut status                          # how far along
+scut status                          # how far along (--watch to keep looking)
 scut nodes                           # which node ran what, recovered from sacct
 scut doctor                          # what scut makes of this machine; run it first
 ```

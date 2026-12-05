@@ -34,7 +34,7 @@ import os
 import re
 import subprocess
 import sys
-from collections.abc import Iterator
+from collections.abc import Iterator, Set
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -346,7 +346,16 @@ def status_counts(data: TasksFile) -> dict[str, int]:
     return counts
 
 
-def status(tasks_path: Path, json_out: bool = False) -> int:
+def status(
+    tasks_path: Path,
+    json_out: bool = False,
+    *,
+    live: dict[str, Any] | None = None,
+    live_lines: list[str] | None = None,
+    in_flight: Set[str] = frozenset(),
+) -> int:
+    """`live`/`live_lines`: what `scut.snapshot` adds, to the JSON and to the text.
+    The JSON keys this has always printed come first and keep their meaning."""
     from . import abort, alerts, halt, postprocess, products
 
     data = products.read_campaign(tasks_path)
@@ -355,7 +364,7 @@ def status(tasks_path: Path, json_out: bool = False) -> int:
     muted = alerts.is_muted(tasks_path)
     # Read-only: a finished Slurm task shows as finished here, but only
     # `submit` (under the lock) writes that back.
-    products.reconcile(data)
+    products.reconcile(data, in_flight)
     counts = status_counts(data)
     total = len(data["tasks"])
     declares = any(t.get("products") for t in data["tasks"])
@@ -373,6 +382,7 @@ def status(tasks_path: Path, json_out: bool = False) -> int:
                     "aborted": aborted.to_json() if aborted else None,
                     "muted": muted,
                     "postprocess": hook.to_json(),
+                    **(live or {}),
                 },
                 indent=2,
             )
@@ -388,6 +398,10 @@ def status(tasks_path: Path, json_out: bool = False) -> int:
         print(f"  {'produced':12s} {produced:6d}")
     if muted:
         print("  alerts are muted: recorded, not pushed (`scut alerts unmute`)")
+    if live_lines:
+        print("now:")
+        for line in live_lines:
+            print(f"  {line}")
     if aborted is not None:
         print(f"\n{tasks_path.parent.name} was {aborted.describe()}")
         print(f"  {abort.REMEDY}")

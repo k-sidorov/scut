@@ -91,6 +91,24 @@ finish) for the rest; it never submits a task twice.
 Check when you want to know, not on a timer: a ``watch scut status`` on a
 login node is exactly the kind of process that gets noticed.
 
+``scut status`` counts what ``tasks.json`` records, and below it what is happening *now*: a task
+that is ``submitted`` there is ``queued`` (with Slurm's reason), ``running`` (with its node), or
+``missing``, killed by Slurm before its wrapper could write an outcome. ``sacct`` says why:
+``timeout``, ``oom``, ``node_fail``, ``cancelled``, or ``unknown`` once accounting has forgotten it.
+A task that ``scut abort`` gave up on is ``aborted``, and is not counted as left to do.
+Under the counts, each arm's progress: arms that drift apart (more than 10 points of
+completion) are the confound the task order exists to prevent, so they are flagged. And the
+backlog: how many tasks are not submitted yet, and how much of the quota is free for the
+next ``scut submit``.
+
+``scut status --watch`` redraws that every minute (``--interval``, at least 30 s), until Ctrl-C.
+It asks ``squeue`` once per refresh and ``sacct`` only about tasks that have newly gone
+missing; ``--no-slurm`` asks neither. Each task's ``outcome.json`` is read once it has
+settled, which on a large campaign is thousands of small reads on ``/scratch``; a campaign
+that has ended is read from its :doc:`summary <postprocess>` instead, two reads whatever
+the size. What the summary does not hold (a task added since, one that ran again) is read
+from its run directory as before.
+
 5. Which nodes ran what
 =======================
 

@@ -17,7 +17,8 @@ What it produces in the run directory:
     events/events-<ts>.jsonl   one JSON object per event, **flushed per line**
     argv.json             exactly what was run
     env.txt               the environment (with ``--output-envs``)
-    outcome.json          written last, after exit: exit code, signal, products
+    outcome.json          written last, after exit: exit code, signal, products,
+                          host, start and end time
 
 The flush is not incidental: the runs you most want to inspect are the ones
 killed at the wall clock, and an unflushed buffer is exactly what you lose.
@@ -626,6 +627,10 @@ def write_outcome(
     the wrapper hashes every expected file before and after the program; these
     keep that time apart from the program's, which is what an experiment
     measures.  All four times are integer microseconds (see `now_us`).
+
+    ``host`` and the times say where and for how long it ran, so a viewer can
+    show both (and which inputs ran every arm on one node) without asking
+    ``sacct`` about every finished task.
     """
     finished_us = now_us()
     found: dict[str, dict[str, Any] | None] = {}
@@ -642,6 +647,7 @@ def write_outcome(
         "exit_code": UNREADABLE_EXIT if gave_up else code,
         "signal": killed_by,
         "finished_at_us": finished_us,
+        "host": socket.gethostname(),
         "products": found,
         "produced": (
             code == 0

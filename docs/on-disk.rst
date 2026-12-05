@@ -12,6 +12,7 @@ shows the state:
      latest -> 3
      3/
        tasks.json                     the whole campaign: every command, factor, status, job id
+       running.json                   while a local run goes: which tasks are in flight
        HALTED.json                    only while halted: which dependency changed, where, when
        halts/<time>.json              earlier halts, archived when the campaign resumed
        ABORTED.json                   only after `scut abort`: when, why, which Slurm arrays were cancelled
@@ -34,7 +35,7 @@ alert store, the campaign registry) is on :doc:`user/index`.
 
 ``outcome.json`` is each run's sentinel. The wrapper deletes it (and the declared products)
 when the run starts, and writes it last and atomically once the run has exited: exit code,
-forwarded signal, each product's size and sha256, ``produced``, and the dependency hashes the
+forwarded signal, the host, each product's size and sha256, ``produced``, and the dependency hashes the
 run was checked against (or ``halted``, or ``dependency_changed``, or ``unreadable``: what a read kept failing on,
 with exit code 74). A file left behind by a
 killed run therefore never counts, so a program needs no write-to-temp-then-rename of its

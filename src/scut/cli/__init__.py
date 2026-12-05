@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import subprocess
 import sys
 import textwrap
@@ -609,6 +610,11 @@ def cmd_alerts_test(args: argparse.Namespace) -> int:
     return 0 if all(r == "ok" for r in results.values()) else 1
 
 
+def _ask_slurm(args: argparse.Namespace) -> bool:
+    """Ask squeue/sacct only where they are, and not when told not to."""
+    return host.has_slurm() and not args.no_slurm
+
+
 def cmd_alerts_show(args: argparse.Namespace) -> int:
     from scut import alerts
 
@@ -644,7 +650,41 @@ def cmd_alerts_kinds(args: argparse.Namespace) -> int:
 
 
 def cmd_status(args: argparse.Namespace) -> int:
-    return tasks_mod.status(_default_tasks_path(args.tasks_path), json_out=args.json)
+    from scut.snapshot.poller import Poller
+    from scut.tui import text
+
+    path = _default_tasks_path(args.tasks_path)
+    poller = Poller(path, slurm=_ask_slurm(args))
+    if args.watch:
+        interval = _interval(args)
+        return text.watch(poller, interval, out=sys.stdout, clear=_can_redraw())
+    snap = poller.refresh()
+    lines = text.summary(snap)[1:] if snap.started else []
+    # Tasks Slurm has again, after a halt: their old halted outcome.json must not
+    # count them as pending in the recorded totals either.
+    in_flight = {v.id for v in snap.tasks if v.state in ("running", "queued")}
+    return tasks_mod.status(
+        path, json_out=args.json, live=snap.to_json(), live_lines=lines, in_flight=in_flight
+    )
+
+
+def _interval(args: argparse.Namespace) -> float:
+    from scut.tui import MIN_INTERVAL
+
+    if args.interval < MIN_INTERVAL:
+        logger.warning(
+            f"--interval {args.interval} is below the floor of {MIN_INTERVAL}s "
+            f"(a tight squeue loop is what cluster admins watch for); using the floor"
+        )
+        return MIN_INTERVAL
+    return float(args.interval)
+
+
+def _can_redraw() -> bool:
+    try:
+        return sys.stdout.isatty() and os.environ.get("TERM") != "dumb"
+    except (AttributeError, ValueError):
+        return False
 
 
 def cmd_collect(args: argparse.Namespace) -> int:
@@ -946,10 +986,32 @@ def _add_alerts_parser(sub: Subcommands) -> None:
     unmute.set_defaults(func=cmd_alerts_mute, mute=False)
 
 
+def _live_options(p: argparse.ArgumentParser) -> None:
+    """What `status --watch` and `view` share: how often, and whether to ask Slurm."""
+    from scut.tui import DEFAULT_INTERVAL, MIN_INTERVAL
+
+    p.add_argument(
+        "--interval",
+        type=int,
+        default=DEFAULT_INTERVAL,
+        metavar="SECONDS",
+        help=f"between refreshes (default {DEFAULT_INTERVAL}, at least {MIN_INTERVAL})",
+    )
+    p.add_argument(
+        "--no-slurm",
+        action="store_true",
+        help="do not ask squeue/sacct; show only what the files say",
+    )
+
+
 def _add_status_parser(sub: Subcommands) -> None:
-    st = sub.add_parser("status", help="task counts by status")
+    st = sub.add_parser("status", help="task counts by status, and what is happening now")
     st.add_argument("tasks_path", nargs="?")
     st.add_argument("--json", action="store_true")
+    st.add_argument(
+        "--watch", action="store_true", help="redraw the summary every --interval, until Ctrl-C"
+    )
+    _live_options(st)
     st.set_defaults(func=cmd_status)
 
 

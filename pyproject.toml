@@ -109,7 +109,7 @@ enable_error_code = [
 module = [
     "test_abort", "test_agent_help", "test_alerts", "test_briefing", "test_campaigns", "test_dependencies", "test_doctor", "test_entry", "test_factors", "test_golden",
     "test_halt", "test_invariants", "test_limits", "test_nodes", "test_notify", "test_parsers",
-    "test_placeholders", "test_postprocess", "test_products", "test_schedule", "test_schedule_systemd",
+    "test_placeholders", "test_postprocess", "test_products", "test_schedule", "test_schedule_systemd", "test_snapshot",
     "test_submit", "test_tally", "test_toolchain", "test_variables", "test_wrap_floor", "test_writers",
     "conftest", "sleeper", "prog",  # tests/conftest.py, tests/fixtures
 ]

@@ -32,7 +32,7 @@ import json
 import os
 import shutil
 from collections import deque
-from collections.abc import Generator, Mapping
+from collections.abc import Generator, Mapping, Set
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
 from itertools import islice
@@ -119,36 +119,45 @@ def read_outcomes(tasks: list[Task], readers: int | None = None) -> dict[str, Fo
     return {t["id"]: f for t, f in zip(tasks, found, strict=True)}
 
 
-def reconcile(data: TasksFile) -> bool:
+def reconcile(data: TasksFile, in_flight: Set[str] = frozenset()) -> bool:
     """Settle ``submitted`` tasks whose wrapper has written its outcome.
 
     Slurm runs never report back into ``tasks.json``; their ``outcome.json``
     does.  A halted run goes back to ``pending`` (`scut.halt`).  Changes `data`
     in place; the caller decides whether to persist (only ``submit``, which
     holds the lock, does).  -> whether anything changed.
+
+    `in_flight` are ids of tasks Slurm is running or has queued (read-only
+    callers know them from the snapshot): a halted outcome on one of them is
+    the previous submission's, left until the new wrapper starts, so it must
+    not put the task back.
     """
     submitted = [t for t in data["tasks"] if t["status"] == "submitted"]
     found = iter_outcomes([t["run_dir"] for t in submitted], default_readers())
     changed = False
     for t, out in zip(submitted, found, strict=True):
-        changed |= _settle_one(t, out)
+        changed |= _settle_one(t, out, in_flight)
     return changed
 
 
-def settle(data: TasksFile, outcomes: Mapping[str, Found]) -> bool:
+def settle(
+    data: TasksFile, outcomes: Mapping[str, Found], in_flight: Set[str] = frozenset()
+) -> bool:
     """`reconcile` with the outcomes already read: task id -> its outcome."""
     changed = False
     for t in data["tasks"]:
         if t["status"] == "submitted":
-            changed |= _settle_one(t, outcomes.get(t["id"]))
+            changed |= _settle_one(t, outcomes.get(t["id"]), in_flight)
     return changed
 
 
-def _settle_one(t: Task, out: Found) -> bool:
+def _settle_one(t: Task, out: Found, in_flight: Set[str]) -> bool:
     """Settle one ``submitted`` task from its outcome, if it has one; -> whether it changed."""
     if out is None:
         return False
     if halted_outcome(out):
+        if t["id"] in in_flight:
+            return False
         put_back(t, out)
         return True
     code = out.get("exit_code")

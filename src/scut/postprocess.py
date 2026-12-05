@@ -389,6 +389,42 @@ class Summary:
         )
 
 
+def read_summary(path: Path) -> Summary | None:
+    """The summary at `path`, or None if there is none or it cannot be read.
+
+    A reader of a summary is a convenience on top of ``outcome.json`` files, so
+    a file that is missing, half-written by an older scut or not a summary at
+    all is no error: the caller reads the run dirs as it would have without it.
+    """
+    try:
+        record = json.loads(path.read_text())
+        return Summary.from_json(record)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+
+
+def newest_summary(tasks_path: Path) -> Summary | None:
+    """The summary of the newest generation that has a readable one, else None.
+
+    Not ``postprocess/latest``: that points at the newest generation whose
+    *command* succeeded, and a campaign without a command, a halted one or a
+    cancelled one has summaries all the same (see the module docstring).  One
+    listing of ``postprocess/``, and one read.
+    """
+    try:
+        generations = sorted(
+            (int(p.name) for p in hook_dir(tasks_path).iterdir() if p.name.isdigit()),
+            reverse=True,
+        )
+    except OSError:
+        return None
+    for generation in generations:
+        found = read_summary(summary_path(tasks_path, generation))
+        if found is not None:
+            return found
+    return None
+
+
 def summarize(data: TasksFile, outcomes: dict[str, Found], generation: int) -> Summary:
     """The summary of `data`'s started tasks, from `outcomes` (task id -> what was read)."""
     return Summary(

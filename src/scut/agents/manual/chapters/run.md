@@ -28,7 +28,8 @@ On a cluster you are a guest on a shared machine whose staff watch how it is use
 
 - Start nothing that keeps running on the login node: no servers, no `watch`, no
   `sleep` loops. Check progress with one `scut status --json` when the user asks or a
-  session starts, not on a timer, and do not poll `squeue`.
+  session starts, not on a timer, and do not poll `squeue`. `scut agent-help status` says
+  what it reports.
 - Many small reads and writes on `/home` or `/scratch` slow the machine for everyone.
   If a program writes a lot of temporary files, point it at node-local `/tmp`.
 - Compute nodes have no network: a program that downloads anything as it starts fails
