@@ -49,8 +49,8 @@ The person running it
 
    To hand over only some runs (one arm, one difficult instance, one
    suspicious task), ``scut view`` makes the same archive out of the box,
-   pickle exclusion included: filter the table, then ``o`` and ``s`` for
-   every task shown, or ``o`` and ``a`` for the highlighted one, with a
+   pickle exclusion included: filter the table, then ``z`` for every task
+   shown, or ``o`` and ``a`` for the highlighted one, with a
    progress bar (see :ref:`view-operations`). It writes the run directories
    and ``tasks.json``; ``slurmlogs/``, ``nodes.tsv``, ``sinfo.txt`` and
    ``doctor.json`` are added with ``tar`` as above.

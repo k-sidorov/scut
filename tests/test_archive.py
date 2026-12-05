@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import tarfile
 from pathlib import Path
 
@@ -113,3 +114,31 @@ def test_pickle_files_are_left_out_and_counted(tmp_path):
     assert any(n.endswith("kept.txt") for n in got)
     assert result.pickles == 2
     assert seen[-1] == (result.members, result.members), "the total does not count them"
+
+
+def test_the_default_directory_is_scratch_when_there_is_one_else_home(tmp_path, monkeypatch):
+    monkeypatch.setattr("getpass.getuser", lambda: "me")
+    assert archive.default_directory(tmp_path) == Path.home()  # no <root>/me yet
+    (tmp_path / "me").mkdir()
+    assert archive.default_directory(tmp_path) == tmp_path / "me"
+    (tmp_path / "me").chmod(0o500)  # not ours to write: an archive there would fail
+    try:
+        if os.geteuid() != 0:  # root writes anywhere
+            assert archive.default_directory(tmp_path) == Path.home()
+    finally:
+        (tmp_path / "me").chmod(0o700)
+
+
+def test_a_path_in_a_git_repository_is_found(tmp_path):
+    (tmp_path / "repo" / ".git").mkdir(parents=True)
+    (tmp_path / "repo" / "deep" / "er").mkdir(parents=True)
+    assert archive.git_root(tmp_path / "repo" / "deep" / "er") == (tmp_path / "repo").resolve()
+    assert archive.git_root(tmp_path / "elsewhere") is None
+
+
+@pytest.mark.parametrize(
+    ("done", "total", "bar"),
+    [(0, 10, "░" * 10), (5, 10, "█" * 5 + "░" * 5), (10, 10, "█" * 10), (0, 0, "█" * 10)],
+)
+def test_the_progress_bar_is_drawn_in_blocks(done, total, bar):
+    assert archive.progress_bar(done, total, width=10) == bar

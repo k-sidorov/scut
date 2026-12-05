@@ -25,6 +25,7 @@ never overwritten and a cancelled one is removed.
 
 from __future__ import annotations
 
+import getpass
 import os
 import tarfile
 import time
@@ -95,6 +96,40 @@ class ArchiveResult:
     not_run: int
     #: Pickle files left out (`PICKLE_SUFFIXES`).
     pickles: int
+
+
+def default_directory(scratch_root: Path = Path("/scratch")) -> Path:
+    """Where an archive is offered to be written: the user's scratch, else home.
+
+    Never the directory ``scut view`` was started in: that is often the user's
+    experiment repository, and a file written there mid-campaign makes it dirty,
+    which can stop the next ``scut submit`` (it checks the code it runs).
+    Scratch is ``/scratch/<user>`` if that exists and is writable by us; it is a
+    guess about one layout (DelftBlue's), so anywhere else it is home.
+    """
+    scratch = scratch_root / getpass.getuser()
+    if scratch.is_dir() and os.access(scratch, os.W_OK):
+        return scratch
+    return Path.home()
+
+
+def git_root(path: Path) -> Path | None:
+    """The git work tree `path` is in, if any: the nearest parent with a ``.git``.
+
+    Looked for by name, without running ``git``; a ``.git`` file (a worktree or
+    submodule) counts as well as a directory.
+    """
+    where = path.expanduser().resolve()
+    for parent in (where, *where.parents):
+        if (parent / ".git").exists():
+            return parent
+    return None
+
+
+def progress_bar(done: int, total: int, width: int = 40) -> str:
+    """``████████░░░░`` for done of total: drawn in text, so it reads in any theme."""
+    filled = width if total <= 0 else min(width, done * width // total)
+    return "█" * filled + "░" * (width - filled)
 
 
 def is_pickle(name: str) -> bool:

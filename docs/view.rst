@@ -28,8 +28,8 @@ What it shows
   and its last events. There, ``c`` copies the command (to rerun the task by hand) and
   ``l`` opens its logs in ``$PAGER``.
 - ``o`` opens the operations on the highlighted task: copy its run directory's path or its
-  command, read one of its logs, archive it, or archive every task the table shows; see
-  :ref:`view-operations`.
+  command, read one of its logs, or archive it; ``z`` archives every task the table shows.
+  See :ref:`view-operations`.
 - Tabs (``t``): which node ran how many tasks of each arm, and the campaign's local
   schedules.
 - ``s`` runs ``scut submit`` (or, on your own machine, a local run that carries on after
@@ -61,8 +61,8 @@ cancels Slurm jobs. When every task has finished there is nothing to abort, and 
 Operations on a task
 --------------------
 
-``o`` on the highlighted task opens a menu; the first letter of a line, or Enter on it,
-takes it:
+``o`` on the highlighted task opens a menu; the key at the start of a line, or Enter on
+it, takes it:
 
 ``p``
    Copies the path of the task's run directory, to investigate a suspicious run from the
@@ -78,31 +78,37 @@ takes it:
    end, where a log says what went wrong.
 
 ``a``
-   Archives the task's run directory.
+   Archives the task's run directory. See below.
 
-``s``
-   Archives every task the table shows (the number is in the menu). See below.
+Archiving every task the table shows is ``z`` on the table itself, not in this menu, since
+it is about the filter and not about one task. (It is not ``a``, which would sit beside
+``A``, abort.)
 
 Archiving
 ~~~~~~~~~
 
 An archive is a gzipped tar, the file ``tar czf dump.tgz <rundir>`` would make, for handing
-a run to someone else (see :doc:`handoff`). The screen asks for a file name (relative to the
-directory you started ``scut view`` in) and then shows a progress bar and how many entries
-of how many are written. Besides the run directories it holds the campaign's ``tasks.json``,
+a run to someone else (see :doc:`handoff`). The screen asks where to write it and then shows
+a progress bar, the share done, the time left and how many entries of how many are written.
+The default is a file in ``/scratch/$USER`` if that directory exists and you can write to it,
+else in your home directory, always shown as an absolute path. It is never the directory
+you started ``scut view`` in, which is often your experiment's repository: a file written
+there makes it dirty, and ``scut submit`` checks the code it runs. If you choose a path in a
+git repository anyway, the screen says so and writes only when you press Archive a second
+time. Besides the run directories it holds the campaign's ``tasks.json``,
 so whoever unpacks it can tell what ran; names inside start with the campaign's directory
 (``1/...``). A task that has not run has no directory, and is skipped. Pickle files
 (``*.pkl``, ``*.pickle``) are always left out, wherever they are: loading one runs code, so
 they do not belong in something you send to someone else, and the screen says how many it
 left out.
 
-**It composes with the filter.** ``s`` archives the tasks *as filtered*, so to archive a
-problematic arm, filter on it (``/`` then ``arm=...``) and press ``o``, ``s``; to archive a
+**It composes with the filter.** ``z`` on the table archives the tasks *as filtered*, so to
+archive a problematic arm, filter on it (``/`` then ``arm=...``) and press ``z``; to archive a
 difficult instance, filter on its path (``input=...``) the same way; with no filter and the
-``all`` tab, it archives the whole campaign. The menu says what it holds (``37 tasks
-(state: failed, filter: arm=solve/*)``) and the archive screen says it again before you
-confirm. A task added or finished while the screen is open is not in it: what was shown when
-you pressed ``s`` is what is archived.
+``all`` tab, it archives the whole campaign. The archive screen says what it holds
+(``37 tasks (state: failed, filter: arm=solve/*)``) before you confirm. A task added or
+finished while the screen is open is not in it: what was shown when you pressed ``z`` is
+what is archived.
 
 Things worth knowing before archiving a large campaign:
 

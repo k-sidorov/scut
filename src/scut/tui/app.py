@@ -105,6 +105,7 @@ class ViewApp(App[int]):
         Binding("t", "next_tab", "tabs"),
         Binding("r", "refresh", "refresh"),
         Binding("o", "operations", "task operations"),
+        Binding("z", "archive_shown", "archive shown"),
         Binding("l", "page_log", "logs"),
         Binding("s", "submit_more", "submit more"),
         Binding("c", "collect", "collect"),
@@ -487,7 +488,7 @@ class ViewApp(App[int]):
         if got is None:
             return
         _, view = got
-        self.push_screen(TaskMenu(view.id, self._describe_shown()), self._operate)
+        self.push_screen(TaskMenu(view.id), self._operate)
 
     def _describe_shown(self) -> str:
         """The tasks the table shows, in words: what an archive of "shown" holds."""
@@ -526,19 +527,23 @@ class ViewApp(App[int]):
                     archive.ArchiveJob.for_tasks([task], self.tasks_path, "this run", view.id)
                 )
             )
-        elif what == "archive_shown":
-            tasks = self.poller.data()["tasks"]
-            shown = self._describe_shown()
-            self.push_screen(
-                ArchiveScreen(
-                    archive.ArchiveJob.for_tasks(
-                        (tasks[v.index] for v in self._shown),
-                        self.tasks_path,
-                        f"the {shown}",
-                        f"{self.tasks_path.resolve().parent.name}-{len(self._shown)}-runs",
-                    )
+
+    def action_archive_shown(self) -> None:
+        """Archive the tasks the table shows now: the filter is what picks them."""
+        if not self._shown:
+            self.notify("no task is shown: nothing to archive", severity="warning")
+            return
+        tasks = self.poller.data()["tasks"]
+        self.push_screen(
+            ArchiveScreen(
+                archive.ArchiveJob.for_tasks(
+                    (tasks[v.index] for v in self._shown),
+                    self.tasks_path,
+                    f"the {self._describe_shown()}",
+                    f"{self.tasks_path.resolve().parent.name}-{len(self._shown)}-runs",
                 )
             )
+        )
 
     # --- actions: the ordinary commands, after a confirmation ---------------
 

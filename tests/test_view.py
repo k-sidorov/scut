@@ -14,13 +14,14 @@ from typing import Any
 import pytest
 from test_archive import names
 from test_schedule import build_sleeper
+from textual.binding import Binding
 from textual.widgets import Button, Collapsible, DataTable, Input, Static
 
 from scut import abort, host
 from scut.snapshot.model import Snapshot
 from scut.snapshot.poller import Poller
 from scut.submit import local
-from scut.tui import details
+from scut.tui import archive, details
 from scut.tui.app import ViewApp
 from scut.tui.modals.abort import AbortScreen
 from scut.tui.modals.archive import ArchiveScreen
@@ -444,20 +445,22 @@ def test_archiving_what_the_filter_shows(tmp_path, monkeypatch):
     """Filter on an arm first, archive after: only that arm's runs are in the file."""
     tasks_path = build_sleeper(tmp_path, seconds=0.1)
     local.run_local(tasks_path, jobs=2)
-    monkeypatch.chdir(tmp_path)
+    out = tmp_path / "out"
+    out.mkdir()
+    monkeypatch.setattr(archive, "default_directory", lambda: out)  # never the real home
 
     async def main() -> None:
         app = ViewApp(tasks_path, slurm=False, interval=60)
         async with app.run_test(size=(100, 30)) as pilot:
             await app.workers.wait_for_complete()
             await pilot.pause()
-            for key in ["slash", *"arm=*x", "enter", "o", "s"]:
+            for key in ["slash", *"arm=*x", "enter", "z"]:
                 await pilot.press(key)
                 await pilot.pause()
             screen = app.screen
             assert isinstance(screen, ArchiveScreen)
             assert "2 tasks (filter: arm=*x)" in screen.job.label
-            await pilot.press("enter")  # the default name, in the directory we started in
+            await pilot.press("enter")  # the default name, in the default directory
             await app.workers.wait_for_complete()
             await pilot.pause()
             status = str(screen.query_one("#status", Static).render())
@@ -466,7 +469,7 @@ def test_archiving_what_the_filter_shows(tmp_path, monkeypatch):
             await pilot.press("q")
 
     asyncio.run(main())
-    (written,) = tmp_path.glob("*-2-runs-*.tgz")
+    (written,) = (tmp_path / "out").glob("*-2-runs-*.tgz")
     got = names(written)
     assert any("arm=x" in n for n in got)
     assert not any("arm=y" in n for n in got)
@@ -475,7 +478,9 @@ def test_archiving_what_the_filter_shows(tmp_path, monkeypatch):
 def test_the_archive_form_says_why_it_refused_and_stays_open(tmp_path, monkeypatch):
     tasks_path = build_sleeper(tmp_path, seconds=0.1)
     local.run_local(tasks_path, jobs=2)
-    monkeypatch.chdir(tmp_path)
+    out = tmp_path / "out"
+    out.mkdir()
+    monkeypatch.setattr(archive, "default_directory", lambda: out)
     (tmp_path / "taken.tgz").write_text("mine")
 
     async def main() -> None:
@@ -489,7 +494,7 @@ def test_the_archive_form_says_why_it_refused_and_stays_open(tmp_path, monkeypat
             screen = app.screen
             assert isinstance(screen, ArchiveScreen)
             box = screen.query_one("#dest", Input)
-            box.value = "taken.tgz"
+            box.value = str(tmp_path / "taken.tgz")
             await pilot.press("enter")
             await app.workers.wait_for_complete()
             await pilot.pause()
@@ -501,3 +506,57 @@ def test_the_archive_form_says_why_it_refused_and_stays_open(tmp_path, monkeypat
 
     asyncio.run(main())
     assert (tmp_path / "taken.tgz").read_text() == "mine"
+
+
+def test_the_menu_has_the_task_operations_only_and_marks_the_keys(tmp_path):
+    from textual.widgets import OptionList
+
+    tasks_path = build_sleeper(tmp_path, seconds=0.1)
+
+    def check(app: ViewApp) -> None:
+        options = app.screen.query_one(OptionList)
+        lines = [str(options.get_option_at_index(i).prompt) for i in range(options.option_count)]
+        assert [line.split()[0] for line in lines] == ["p", "c", "l", "a"]
+        assert not any("(" in line for line in lines), "keys are marked as the footer does"
+        assert "archive shown" not in "".join(lines)  # that is on the table
+
+    run_app(tasks_path, ["o"], check)
+
+
+def test_archive_shown_is_on_the_table_footer(tmp_path):
+    tasks_path = build_sleeper(tmp_path)
+
+    def check(app: ViewApp) -> None:
+        assert any(isinstance(b, Binding) and b.action == "archive_shown" for b in app.BINDINGS)
+
+    run_app(tasks_path, [], check)
+
+
+def test_the_archive_screen_warns_about_a_git_repository_and_asks_twice(tmp_path, monkeypatch):
+    tasks_path = build_sleeper(tmp_path, seconds=0.1)
+    local.run_local(tasks_path, jobs=2)
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    monkeypatch.setattr(archive, "default_directory", lambda: repo)
+
+    async def main() -> None:
+        app = ViewApp(tasks_path, slurm=False, interval=60)
+        async with app.run_test(size=(100, 30)) as pilot:
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+            await pilot.press("z")
+            await pilot.pause()
+            screen = app.screen
+            assert isinstance(screen, ArchiveScreen)
+            assert "git repository" in str(screen.query_one("#warning", Static).render())
+            await pilot.press("enter")  # the first press only warns
+            await pilot.pause()
+            assert not list(repo.glob("*.tgz"))
+            await pilot.press("enter")  # the second means it
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+            assert len(list(repo.glob("*.tgz"))) == 1
+            await pilot.press("escape")
+            await pilot.press("q")
+
+    asyncio.run(main())

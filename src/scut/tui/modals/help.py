@@ -18,8 +18,8 @@ asked at most every {floor}s whatever you press).
   /               filter         Esc     clear the filter / close
   f / F           next/previous state (all, failed, missing, running, ..., aborted)
   t               next tab (Tasks, Nodes, Schedules)
-  o               operations on the task: copy its path or command, read a log,
-                  archive it (or every task shown: filter first, archive after)
+  o               operations on the task: copy its path or command, read a log, archive it
+  z               archive every task shown (filter first, archive after)
   l               the task's logs in $PAGER
   s               submit more (`scut submit`), after a confirmation
   c               collect products (`scut collect`), after a form

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import threading
+import time
 from pathlib import Path
 from typing import ClassVar
 
@@ -12,9 +13,10 @@ from textual.app import ComposeResult
 from textual.binding import Binding, BindingType
 from textual.containers import Horizontal, Vertical
 from textual.screen import ModalScreen
-from textual.widgets import Button, Input, Label, ProgressBar, Static
+from textual.widgets import Button, Input, Label, Static
 
 from scut.config import ScutError
+from scut.tui import archive
 from scut.tui.archive import ArchiveJob, ArchiveResult, Cancelled, human_size, write
 
 
@@ -35,6 +37,11 @@ class ArchiveScreen(ModalScreen[None]):
         # screen, and setting them stops the screen from working at all.
         self._cancel_requested = threading.Event()
         self._archiving = False
+        #: When the entries were counted and writing began, for the time left.
+        self._began = 0.0
+        #: A destination in a git repository that the user has been warned about,
+        #: and so may be written to by pressing Archive again.
+        self._warned: Path | None = None
 
     def compose(self) -> ComposeResult:
         n = len(self.job.run_dirs)
@@ -43,22 +50,44 @@ class ArchiveScreen(ModalScreen[None]):
             yield Static(
                 f"{n:,} run director{'y' if n == 1 else 'ies'} and tasks.json, as a gzipped tar.  "
                 "A task that has not run has no directory and is skipped; pickle files are "
-                "left out.  Relative to where you started scut view; an existing file is "
-                "never overwritten."
+                "left out.  An existing file is never overwritten."
             )
-            yield Input(value=self.job.default_name, id="dest")
+            yield Input(value=str(archive.default_directory() / self.job.default_name), id="dest")
+            yield Static(id="warning")
             with Horizontal(classes="buttons", id="form-buttons"):
                 yield Button("Archive", id="start", variant="primary")
                 yield Button("Cancel", id="cancel")
-            yield ProgressBar(id="bar", show_eta=True)
+            yield Static(id="bar")
             yield Static(id="status")
 
     def on_mount(self) -> None:
-        self.query_one("#bar", ProgressBar).display = False
+        self.query_one("#bar", Static).display = False
         self.query_one("#dest", Input).focus()
+        self._warn(self.query_one("#dest", Input).value)
 
     def on_unmount(self) -> None:
         self._cancel_requested.set()  # a thread must not carry on writing for a screen that is gone
+
+    def on_input_changed(self, event: Input.Changed) -> None:
+        self._warn(event.value)
+
+    def _repository(self, name: str) -> Path | None:
+        """The git repository the archive would be written into, if any."""
+        if not name.strip():
+            return None
+        return archive.git_root(Path(name.strip()).expanduser().parent)
+
+    def _warn(self, name: str) -> None:
+        repo = self._repository(name)
+        self.query_one("#warning", Static).update(
+            Text(
+                f"{repo} is a git repository: a file here makes it dirty, and scut checks "
+                "the code it runs.  Archive again to write it there anyway.",
+                style="bold yellow",
+            )
+            if repo
+            else ""
+        )
 
     def on_input_submitted(self, _event: Input.Submitted) -> None:
         self._start()
@@ -77,9 +106,9 @@ class ArchiveScreen(ModalScreen[None]):
             self.dismiss(None)
 
     def _form(self, shown: bool) -> None:
-        self.query_one("#dest", Input).display = shown
-        self.query_one("#form-buttons").display = shown
-        self.query_one("#bar", ProgressBar).display = not shown
+        for widget in ("#dest", "#form-buttons", "#warning"):
+            self.query_one(widget).display = shown
+        self.query_one("#bar", Static).display = not shown
 
     def _start(self) -> None:
         if self._archiving:
@@ -88,12 +117,18 @@ class ArchiveScreen(ModalScreen[None]):
         if not name:
             self.notify("say where to write it", severity="error")
             return
+        dest = Path(name).expanduser()
+        if self._repository(name) and self._warned != dest:
+            self._warned = dest  # the warning is on screen already; a second press means it
+            self.query_one("#status", Static).update("not written yet: see the warning above")
+            return
         self._archiving = True
         self._cancel_requested.clear()
+        self._began = 0.0
         self._form(shown=False)
-        self.query_one("#bar", ProgressBar).update(total=None, progress=0)
+        self.query_one("#bar", Static).update("")
         self.query_one("#status", Static).update("counting what there is to archive…")
-        self._write(Path(name).expanduser())
+        self._write(dest)
 
     @work(thread=True)
     def _write(self, dest: Path) -> None:
@@ -110,8 +145,21 @@ class ArchiveScreen(ModalScreen[None]):
             self.app.call_from_thread(self._done, result)
 
     def _progress(self, done: int, total: int) -> None:
-        self.query_one("#bar", ProgressBar).update(total=total, progress=done)
-        self.query_one("#status", Static).update(f"{done:,} of {total:,} entries")
+        self._draw_bar(done, total)
+
+    def _draw_bar(self, done: int, total: int) -> None:
+        """A bar of blocks (Textual's own is invisible in some themes), the share, the time left."""
+        if not self._began:
+            self._began = time.monotonic()  # the first report comes when counting is over
+        share = 100 * done // total if total else 100
+        left = ""
+        if 0 < done < total:
+            seconds = (time.monotonic() - self._began) * (total - done) / done
+            left = f"   about {int(seconds) // 60}:{int(seconds) % 60:02d} left"
+        self.query_one("#bar", Static).update(
+            Text(archive.progress_bar(done, total), style="green")
+        )
+        self.query_one("#status", Static).update(f"{share}%   {done:,} of {total:,} entries{left}")
 
     def _failed(self, message: str) -> None:
         """Back to the form: a name that exists is the usual reason, and is quick to change."""
@@ -122,7 +170,7 @@ class ArchiveScreen(ModalScreen[None]):
 
     def _done(self, result: ArchiveResult) -> None:
         self._archiving = False
-        self.query_one("#bar", ProgressBar).update(total=result.members, progress=result.members)
+        self._draw_bar(result.members, result.members)
         skipped = f"; {result.not_run:,} had not run" if result.not_run else ""
         if result.pickles:
             skipped += f"; {result.pickles:,} pickle files left out"
