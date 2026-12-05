@@ -62,17 +62,21 @@ from scut.snapshot.model import Arm, Snapshot, TaskView
 from scut.snapshot.poller import Poller
 from scut.tasks import task_argv
 
-from . import details, text
+from . import archive, details, text
 from .modals.abort import AbortScreen
+from .modals.archive import ArchiveScreen
 from .modals.collect import CollectForm
 from .modals.command import CommandScreen
 from .modals.confirm import ConfirmScreen
+from .modals.copying import send_to_clipboard
 from .modals.help import HELP, HelpScreen
+from .modals.logs import LogPicker
+from .modals.menu import TaskMenu
 from .modals.task import DetailsScreen
 from .states import styled_state
 
 
-def table_columns(plan: bool, factors: tuple[str, ...]) -> tuple[str, ...]:
+def table_columns(plan: bool, identity: details.IdentityColumns) -> tuple[str, ...]:
     """The task table's columns, the same identity in the plan and in a run.
 
     A task is named by one column per part of its id: its program, a column for each
@@ -82,8 +86,8 @@ def table_columns(plan: bool, factors: tuple[str, ...]) -> tuple[str, ...]:
     only one view has follows: the position in the plan, the state and where it ran in a
     run.  The identity can be wider than the terminal; the table scrolls sideways.
     """
-    identity = ("program", *factors, "set", "run")
-    return (*identity, "#") if plan else (*identity, "state", "node", "elapsed", "reason / exit")
+    names = identity.headers
+    return (*names, "#") if plan else (*names, "state", "node", "elapsed", "reason / exit")
 
 
 class ViewApp(App[int]):
@@ -100,7 +104,8 @@ class ViewApp(App[int]):
         Binding("F", "state(-1)", "state", show=False),
         Binding("t", "next_tab", "tabs"),
         Binding("r", "refresh", "refresh"),
-        Binding("l", "page_log", "log"),
+        Binding("o", "operations", "task operations"),
+        Binding("l", "page_log", "logs"),
         Binding("s", "submit_more", "submit more"),
         Binding("c", "collect", "collect"),
         Binding("A", "abort", "abort campaign"),
@@ -266,8 +271,8 @@ class ViewApp(App[int]):
             return
         table = self.query_one("#tasks", DataTable)
         plan = not snap.started
-        factors = details.factor_names(snap.tasks)
-        columns = table_columns(plan, factors)
+        identity = details.IdentityColumns.of(snap.tasks)
+        columns = table_columns(plan, identity)
         if columns != self._columns:
             table.clear(columns=True)
             table.add_columns(*columns)
@@ -277,13 +282,13 @@ class ViewApp(App[int]):
         if plan != self.plan_mode:
             self.plan_mode = plan
             self.query_one("#preview", Static).display = plan
-        state = details.STATE_FILTERS[self.state_filter]
-        shown = details.select(snap, self.query_text, state)
+        query = self._query()
+        shown = [v for v in snap.tasks if query(v)]
         rows: list[tuple[Any, ...]] = [
-            (*details.identity_cells(v, factors), str(v.index))
+            (*identity.cells(v), str(v.index))
             if plan
             else (
-                *details.identity_cells(v, factors),
+                *identity.cells(v),
                 styled_state(v),
                 v.node,
                 v.elapsed,
@@ -311,6 +316,10 @@ class ViewApp(App[int]):
             except Exception:  # filtered out since: stay at the top
                 table.move_cursor(row=0)
         self._update_preview()
+
+    def _query(self) -> details.Query:
+        """What the table shows now: the state tab and the typed filter."""
+        return details.Query.parse(self.query_text, details.STATE_FILTERS[self.state_filter])
 
     def _update_cells(self, table: DataTable[Any], rows: list[tuple[Any, ...]]) -> None:
         """The same tasks in the same order: change only the cells that differ.
@@ -431,7 +440,7 @@ class ViewApp(App[int]):
             self.query_text = event.value
             self._draw_states()
             self._draw_tasks()
-            q = details.parse_query(event.value)
+            q = details.Query.parse(event.value)
             if q.unknown:
                 keys = ", ".join(details.FILTER_KEYS)
                 self.notify(f"unknown filter key(s) {', '.join(q.unknown)}; try {keys}")
@@ -459,7 +468,9 @@ class ViewApp(App[int]):
         if got is None:
             return
         task, _ = got
-        logs = details.log_files(task, self.tasks_path)
+        self._page(details.log_files(task, self.tasks_path))
+
+    def _page(self, logs: list[Path]) -> None:
         if not logs:
             self.notify("no log for this task yet", severity="warning")
             return
@@ -468,6 +479,66 @@ class ViewApp(App[int]):
             pager += ["+G"]  # the end is where a log says what went wrong
         with self.suspend():
             subprocess.run([*pager, *map(str, logs)], check=False)
+
+    # --- operations on the highlighted task, or on the tasks shown ----------
+
+    def action_operations(self) -> None:
+        got = self._highlighted()
+        if got is None:
+            return
+        _, view = got
+        self.push_screen(TaskMenu(view.id, self._describe_shown()), self._operate)
+
+    def _describe_shown(self) -> str:
+        """The tasks the table shows, in words: what an archive of "shown" holds."""
+        state = details.STATE_FILTERS[self.state_filter]
+        how = [f"state: {state}"] if state != "all" else []
+        if self.query_text:
+            how.append(f"filter: {self.query_text}")
+        n = len(self._shown)
+        return f"{n:,} task{'' if n == 1 else 's'}" + (f" ({', '.join(how)})" if how else "")
+
+    def _operate(self, what: str | None) -> None:
+        """Do what `TaskMenu` was asked for, on the task under the cursor."""
+        got = self._highlighted()
+        if what is None or got is None:
+            return
+        task, view = got
+        run_dir = task["run_dir"]
+        if what == "path":
+            send_to_clipboard(self, run_dir, "run directory")
+        elif what == "command":
+            send_to_clipboard(self, shlex.join(task_argv(task, self.poller.data())), "command")
+        elif what == "log":
+            logs = details.log_files(task, self.tasks_path)
+            if len(logs) > 1:
+
+                def picked(chosen: list[Path] | None) -> None:
+                    if chosen:  # None: closed without choosing
+                        self._page(chosen)
+
+                self.push_screen(LogPicker(logs), picked)
+            else:
+                self._page(logs)
+        elif what == "archive":
+            self.push_screen(
+                ArchiveScreen(
+                    archive.ArchiveJob.for_tasks([task], self.tasks_path, "this run", view.id)
+                )
+            )
+        elif what == "archive_shown":
+            tasks = self.poller.data()["tasks"]
+            shown = self._describe_shown()
+            self.push_screen(
+                ArchiveScreen(
+                    archive.ArchiveJob.for_tasks(
+                        (tasks[v.index] for v in self._shown),
+                        self.tasks_path,
+                        f"the {shown}",
+                        f"{self.tasks_path.resolve().parent.name}-{len(self._shown)}-runs",
+                    )
+                )
+            )
 
     # --- actions: the ordinary commands, after a confirmation ---------------
 

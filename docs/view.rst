@@ -7,7 +7,7 @@ fast without it:
 
 .. code-block:: bash
 
-   uv tool install 'scut-cli[tui] @ git+ssh://git@github.com/k-sidorov/scut'   # the viewer needs Textual
+   uv tool install "scut-cli[tui]"   # the viewer needs Textual
    scut view                    # experiments/latest/tasks.json
 
 What it shows
@@ -26,7 +26,10 @@ What it shows
   failed, missing, running, queued, and so on. Enter shows one task in full: where it ran,
   its factor levels, its command, its ``outcome.json``, the end of its stdout and stderr,
   and its last events. There, ``c`` copies the command (to rerun the task by hand) and
-  ``l`` opens its log in ``$PAGER``.
+  ``l`` opens its logs in ``$PAGER``.
+- ``o`` opens the operations on the highlighted task: copy its run directory's path or its
+  command, read one of its logs, archive it, or archive every task the table shows; see
+  :ref:`view-operations`.
 - Tabs (``t``): which node ran how many tasks of each arm, and the campaign's local
   schedules.
 - ``s`` runs ``scut submit`` (or, on your own machine, a local run that carries on after
@@ -53,11 +56,72 @@ tab of ``f``), ``s`` refuses with the remedy, and ``A`` says it is already done.
 machine without Slurm ``A`` only explains how a local run is stopped, since ``scut abort``
 cancels Slurm jobs. When every task has finished there is nothing to abort, and it says so.
 
-Copying
--------
+.. _view-operations:
 
-``c`` in a task's details copies its command with an OSC 52 escape sequence, which your
-*terminal emulator* turns into a clipboard write. Over a bare SSH connection that is all it
+Operations on a task
+--------------------
+
+``o`` on the highlighted task opens a menu; the first letter of a line, or Enter on it,
+takes it:
+
+``p``
+   Copies the path of the task's run directory, to investigate a suspicious run from the
+   primary sources.
+
+``c``
+   Copies the task's command line, to rerun it by hand.
+
+``l``
+   Asks which log to read: its ``stderr``, ``stdout``, scut's own ``events`` file and, on
+   Slurm, submitit's logs for its array task, with their sizes, or all of them one after
+   the other. The one chosen opens in ``$PAGER``, at its
+   end, where a log says what went wrong.
+
+``a``
+   Archives the task's run directory.
+
+``s``
+   Archives every task the table shows (the number is in the menu). See below.
+
+Archiving
+~~~~~~~~~
+
+An archive is a gzipped tar, the file ``tar czf dump.tgz <rundir>`` would make, for handing
+a run to someone else (see :doc:`handoff`). The screen asks for a file name (relative to the
+directory you started ``scut view`` in) and then shows a progress bar and how many entries
+of how many are written. Besides the run directories it holds the campaign's ``tasks.json``,
+so whoever unpacks it can tell what ran; names inside start with the campaign's directory
+(``1/...``). A task that has not run has no directory, and is skipped. Pickle files
+(``*.pkl``, ``*.pickle``) are always left out, wherever they are: loading one runs code, so
+they do not belong in something you send to someone else, and the screen says how many it
+left out.
+
+**It composes with the filter.** ``s`` archives the tasks *as filtered*, so to archive a
+problematic arm, filter on it (``/`` then ``arm=...``) and press ``o``, ``s``; to archive a
+difficult instance, filter on its path (``input=...``) the same way; with no filter and the
+``all`` tab, it archives the whole campaign. The menu says what it holds (``37 tasks
+(state: failed, filter: arm=solve/*)``) and the archive screen says it again before you
+confirm. A task added or finished while the screen is open is not in it: what was shown when
+you pressed ``s`` is what is archived.
+
+Things worth knowing before archiving a large campaign:
+
+- The compression runs inside the viewer, on the machine the viewer runs on, using one
+  core for as long as it takes. On a login node that is a shared resource: for a campaign
+  of many gigabytes, archive from inside a job instead (``tar`` in an ``sbatch`` script),
+  or one arm at a time.
+- It reads every file once, which on a cluster filesystem is slow for many small files
+  (the progress bar counts entries, not bytes, since counting bytes would mean a second
+  ``stat`` of each).
+- Esc cancels it and removes the half-written file. An existing file is never
+  overwritten (the screen says so and lets you choose another name), and a name inside one
+  of the directories being archived is refused.
+
+Copying
+~~~~~~~
+
+Copying a path or a command uses an OSC 52 escape sequence, which your *terminal emulator*
+turns into a clipboard write. Over a bare SSH connection that is all it
 takes: nothing on the cluster needs installing, and no X11 forwarding. ``scut`` cannot see
 whether your terminal obeyed, since there is no reply, so the message says "sent", not
 "copied". If the paste is empty:
@@ -71,14 +135,14 @@ whether your terminal obeyed, since there is no reply, so the message says "sent
   set-clipboard on`` is in ``~/.tmux.conf`` (its default, ``external``, ignores programs
   inside it). ``scut`` checks this when ``$TMUX`` is set and says so in the notification.
   Local tmux on your laptop and tmux on the cluster each need it if you nest them.
-- **Otherwise**, the command is shown in full under "command" in the same view: select it
-  with the mouse (hold Shift to bypass Textual's mouse handling).
+- **Otherwise**, the command is shown in full under "command" in the details view: select
+  it with the mouse (hold Shift to bypass Textual's mouse handling).
 
 What it costs
 -------------
 
 It only reads: nothing it shows is stored anywhere but in the campaign's files and Slurm,
-so quit and reopen it whenever. On a cluster, run it inside ``tmux``. It asks ``squeue``
+so quit and reopen it whenever. (Archiving writes the archive you ask for, and nothing in the campaign.) It asks ``squeue``
 once per refresh (never more often than every 30 s, whatever you press) and ``sacct`` only
 about tasks that have newly gone missing; ``--no-slurm`` asks neither.
 

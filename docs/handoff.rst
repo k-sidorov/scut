@@ -37,12 +37,23 @@ The person running it
    .. code-block:: bash
 
       cd ..
-      tar czf campaign.tgz "$(readlink latest)" ../doctor.json
+      tar czf campaign.tgz --exclude='*.pkl' --exclude='*.pickle' \
+          "$(readlink latest)" ../doctor.json
 
    It holds ``tasks.json`` (every command, factor, variable and dependency
    fingerprint), every run directory (stdout, stderr, events,
    ``outcome.json``, products), ``slurmlogs/``, ``nodes.tsv`` and
-   ``sinfo.txt``.
+   ``sinfo.txt``. Pickle files are left out (submitit leaves some in
+   ``slurmlogs/``): loading one runs code, so they do not belong in
+   something sent to someone else, and the analysis does not read them.
+
+   To hand over only some runs (one arm, one difficult instance, one
+   suspicious task), ``scut view`` makes the same archive out of the box,
+   pickle exclusion included: filter the table, then ``o`` and ``s`` for
+   every task shown, or ``o`` and ``a`` for the highlighted one, with a
+   progress bar (see :ref:`view-operations`). It writes the run directories
+   and ``tasks.json``; ``slurmlogs/``, ``nodes.tsv``, ``sinfo.txt`` and
+   ``doctor.json`` are added with ``tar`` as above.
 
 6. Write down its checksum, and send that along by a different route (an
    email, a chat message), so the other side can tell that what arrived is

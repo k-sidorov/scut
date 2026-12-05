@@ -1,0 +1,3 @@
+/* The archive screen's progress bar and status line; see `ArchiveScreen`. */
+#bar { margin-top: 1; }
+#status { margin-top: 1; }

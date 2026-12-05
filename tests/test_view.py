@@ -12,8 +12,9 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from test_archive import names
 from test_schedule import build_sleeper
-from textual.widgets import Button, Collapsible, DataTable, Static
+from textual.widgets import Button, Collapsible, DataTable, Input, Static
 
 from scut import abort, host
 from scut.snapshot.model import Snapshot
@@ -22,6 +23,7 @@ from scut.submit import local
 from scut.tui import details
 from scut.tui.app import ViewApp
 from scut.tui.modals.abort import AbortScreen
+from scut.tui.modals.archive import ArchiveScreen
 from scut.tui.modals.command import CommandScreen
 from scut.tui.modals.task import DetailsScreen
 
@@ -418,3 +420,84 @@ def test_a_summary_is_said_to_be_where_the_outcomes_came_from(tmp_path):
         assert "4 outcomes are from the campaign's summary.json" in summary
 
     run_app(tasks_path, [], check)
+
+
+def test_the_menu_copies_the_run_directory_and_the_command(tmp_path):
+    tasks_path = build_sleeper(tmp_path, seconds=0.1)
+    local.run_local(tasks_path, jobs=2)
+    first = json.loads(tasks_path.read_text())["tasks"][0]
+
+    def check_path(app: ViewApp) -> None:
+        assert app.clipboard == first["run_dir"]
+        said = [n.message for n in app._notifications]
+        assert said == ["run directory sent to the terminal's clipboard"]  # no jargon
+
+    run_app(tasks_path, ["o", "p"], check_path)
+
+    def check_command(app: ViewApp) -> None:
+        assert "sleeper.py --seconds 0.1 --arm x" in app.clipboard
+
+    run_app(tasks_path, ["o", "c"], check_command)
+
+
+def test_archiving_what_the_filter_shows(tmp_path, monkeypatch):
+    """Filter on an arm first, archive after: only that arm's runs are in the file."""
+    tasks_path = build_sleeper(tmp_path, seconds=0.1)
+    local.run_local(tasks_path, jobs=2)
+    monkeypatch.chdir(tmp_path)
+
+    async def main() -> None:
+        app = ViewApp(tasks_path, slurm=False, interval=60)
+        async with app.run_test(size=(100, 30)) as pilot:
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+            for key in ["slash", *"arm=*x", "enter", "o", "s"]:
+                await pilot.press(key)
+                await pilot.pause()
+            screen = app.screen
+            assert isinstance(screen, ArchiveScreen)
+            assert "2 tasks (filter: arm=*x)" in screen.job.label
+            await pilot.press("enter")  # the default name, in the directory we started in
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+            status = str(screen.query_one("#status", Static).render())
+            assert status.startswith("wrote ")
+            await pilot.press("escape")
+            await pilot.press("q")
+
+    asyncio.run(main())
+    (written,) = tmp_path.glob("*-2-runs-*.tgz")
+    got = names(written)
+    assert any("arm=x" in n for n in got)
+    assert not any("arm=y" in n for n in got)
+
+
+def test_the_archive_form_says_why_it_refused_and_stays_open(tmp_path, monkeypatch):
+    tasks_path = build_sleeper(tmp_path, seconds=0.1)
+    local.run_local(tasks_path, jobs=2)
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "taken.tgz").write_text("mine")
+
+    async def main() -> None:
+        app = ViewApp(tasks_path, slurm=False, interval=60)
+        async with app.run_test(size=(100, 30)) as pilot:
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+            for key in ["o", "a"]:
+                await pilot.press(key)
+                await pilot.pause()
+            screen = app.screen
+            assert isinstance(screen, ArchiveScreen)
+            box = screen.query_one("#dest", Input)
+            box.value = "taken.tgz"
+            await pilot.press("enter")
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+            assert isinstance(app.screen, ArchiveScreen)  # still the form: change the name
+            assert "exists already" in str(screen.query_one("#status", Static).render())
+            assert box.display
+            await pilot.press("escape")
+            await pilot.press("q")
+
+    asyncio.run(main())
+    assert (tmp_path / "taken.tgz").read_text() == "mine"

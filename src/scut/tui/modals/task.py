@@ -15,7 +15,8 @@ from textual.containers import Vertical, VerticalScroll
 from textual.screen import ModalScreen
 from textual.widgets import Collapsible, Footer, Static
 
-from scut.tui import clipboard, details
+from scut.tui import details
+from scut.tui.modals.copying import send_to_clipboard
 from scut.tui.states import STATE_STYLES
 from scut.wrap import OUTCOME_FILE
 
@@ -176,13 +177,4 @@ class DetailsScreen(ModalScreen[None]):
         return widget
 
     def action_copy_command(self) -> None:
-        # OSC 52, which the terminal may ignore and which cannot be detected
-        # (docs/view.rst, "Copying"): so say what was sent, not that it arrived.
-        self.app.copy_to_clipboard(shlex.join(self.shown.argv))
-        hint = clipboard.tmux_hint()
-        if hint:
-            self.notify(
-                hint, title="command sent, but tmux will not pass it on", severity="warning"
-            )
-        else:
-            self.notify("command sent to the terminal's clipboard (OSC 52)")
+        send_to_clipboard(self.app, shlex.join(self.shown.argv), "command")

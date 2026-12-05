@@ -32,79 +32,91 @@ FILTER_KEYS: dict[str, Callable[[TaskView], str]] = {
     "arm": lambda v: str(v.arm),
     "state": lambda v: v.state,
     "input": lambda v: v.input,
-    "set": lambda v: split_input(v)[0],
+    "set": lambda v: v.input_set,
     "node": lambda v: v.node,
 }
 
 
-def split_input(view: TaskView) -> tuple[str, str]:
-    """``(input set, run name)`` of a task's ``<input set>/<run name>``.
+@dataclass(frozen=True, slots=True)
+class IdentityColumns:
+    """The table columns that name a task: its program, each factor, its input set, its run name.
 
-    The run name is a path and may contain ``/``; the set name is a key of the
-    config's ``[input.*]`` table and is taken not to.
+    A task's id is one string, ``program/factor=level+.../set/run``; the table
+    shows its parts in columns instead, so a factor's name is in the header
+    once and not in every row.  What the columns are depends on the campaign,
+    hence this type: `of` finds them, `headers` names them, `cells` fills a row.
     """
-    input_set, _, run_name = view.input.partition("/")
-    return input_set, run_name
 
+    #: The factors of the config, in its order: one column each, between
+    #: ``program`` and ``set``.
+    factors: tuple[str, ...]
 
-def factor_names(views: Iterable[TaskView]) -> tuple[str, ...]:
-    """The factors of the config, in its order: one column each in the task table.
+    @classmethod
+    def of(cls, views: Iterable[TaskView]) -> IdentityColumns:
+        """Read the factors off the arms rather than a config.
 
-    Read off the arms rather than a config: the viewer has only ``tasks.json``,
-    and a campaign extended with new arms may have gained a factor, which then
-    shows blank for the older tasks.  Distinct arms are few, tasks may be 10^5.
-    """
-    names: dict[str, None] = {}
-    for arm in {v.arm for v in views}:
-        names.update(dict.fromkeys(k for k, _ in arm.levels))
-    return tuple(names)
+        The viewer has only ``tasks.json``, and a campaign extended with new
+        arms may have gained a factor, which then shows blank for the older
+        tasks.  Distinct arms are few, tasks may be 10^5.
+        """
+        names: dict[str, None] = {}
+        for arm in {v.arm for v in views}:
+            names.update(dict.fromkeys(k for k, _ in arm.levels))
+        return cls(tuple(names))
 
+    @property
+    def headers(self) -> tuple[str, ...]:
+        return ("program", *self.factors, "set", "run")
 
-def identity_cells(view: TaskView, factors: tuple[str, ...]) -> tuple[str, ...]:
-    """What names a task, one cell per column: program, each factor's level, set, run name."""
-    levels = dict(view.arm.levels)
-    input_set, run_name = split_input(view)
-    return (view.arm.program, *(levels.get(f, "") for f in factors), input_set, run_name)
+    def cells(self, view: TaskView) -> tuple[str, ...]:
+        """One string per header, for `view`; a factor its arm does not have is blank."""
+        levels = dict(view.arm.levels)
+        return (
+            view.arm.program,
+            *(levels.get(f, "") for f in self.factors),
+            view.input_set,
+            view.run_name,
+        )
 
 
 @dataclass(frozen=True, slots=True)
 class Query:
-    """A parsed filter: every ``key=pattern`` must match, and every word be in the id."""
+    """Which tasks the table shows: the state tab and what was typed after ``/``.
 
-    fields: tuple[tuple[str, str], ...]
-    words: tuple[str, ...]
-    #: Keys that are not in `FILTER_KEYS`, to say so rather than match nothing.
+    A predicate on tasks: ``[v for v in tasks if query(v)]``.
+    """
+
+    #: The state tab (`STATE_FILTERS`); ``all`` keeps every state.
+    state: str = "all"
+    #: ``(key, glob)`` of every ``key=glob`` typed; each must match its field.
+    fields: tuple[tuple[str, str], ...] = ()
+    #: Every other word typed; each must be in the task id.
+    words: tuple[str, ...] = ()
+    #: Typed keys that are not in `FILTER_KEYS`, to say so rather than match nothing.
     unknown: tuple[str, ...] = ()
 
+    @classmethod
+    def parse(cls, text: str, state: str = "all") -> Query:
+        """``arm=alpha/* state=failed i0017`` -> a `Query`.  Patterns are shell globs."""
+        fields, words, unknown = [], [], []
+        for token in text.split():
+            key, eq, pattern = token.partition("=")
+            if not eq:
+                words.append(token)
+            elif key in FILTER_KEYS:
+                fields.append((key, pattern))
+            else:
+                unknown.append(key)
+        return cls(state, tuple(fields), tuple(words), tuple(unknown))
 
-def parse_query(text: str) -> Query:
-    """``arm=alpha/* state=failed i0017`` -> a `Query`.  Patterns are shell globs."""
-    fields, words, unknown = [], [], []
-    for token in text.split():
-        key, eq, pattern = token.partition("=")
-        if not eq:
-            words.append(token)
-        elif key in FILTER_KEYS:
-            fields.append((key, pattern))
-        else:
-            unknown.append(key)
-    return Query(tuple(fields), tuple(words), tuple(unknown))
-
-
-def matches(v: TaskView, q: Query, state: str = "all") -> bool:
-    # "failed" also means "killed": both ended badly, and both want a look.
-    wanted = {state, "killed"} if state == "failed" else {state}
-    if state != "all" and v.state not in wanted:
-        return False
-    for key, pattern in q.fields:
-        if not fnmatch.fnmatchcase(FILTER_KEYS[key](v), pattern):
+    def __call__(self, v: TaskView) -> bool:
+        # "failed" also means "killed": both ended badly, and both want a look.
+        wanted = {self.state, "killed"} if self.state == "failed" else {self.state}
+        if self.state != "all" and v.state not in wanted:
             return False
-    return all(w in v.id for w in q.words)
-
-
-def select(s: Snapshot, query: str, state: str = "all") -> list[TaskView]:
-    q = parse_query(query)
-    return [v for v in s.tasks if matches(v, q, state)]
+        return all(
+            fnmatch.fnmatchcase(FILTER_KEYS[key](v), pattern) for key, pattern in self.fields
+        ) and all(w in v.id for w in self.words)
 
 
 @dataclass(frozen=True, slots=True)

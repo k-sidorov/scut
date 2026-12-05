@@ -5,3 +5,4 @@ ModalScreen { align: center middle; }
           border: thick $primary; background: $surface; }
 #output { height: 20; }
 .buttons { height: auto; margin-top: 1; }
+OptionList { height: auto; max-height: 12; margin-top: 1; }

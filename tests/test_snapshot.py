@@ -743,11 +743,12 @@ def test_filters(tmp_path, monkeypatch, query, state, ids):
             task("p/arm=x/t/b", status="failed", exit_code=1, killed_by=9),
         ],
     )
-    assert [v.id for v in details.select(snap, query, state)] == ids
+    q = details.Query.parse(query, state)
+    assert [v.id for v in snap.tasks if q(v)] == ids
 
 
 def test_unknown_filter_keys_are_reported():
-    assert details.parse_query("color=red x").unknown == ("color",)
+    assert details.Query.parse("color=red x").unknown == ("color",)
 
 
 def _details_of(tasks_path: Path, index: int, **changes: Any) -> details.TaskDetails:
@@ -865,11 +866,12 @@ def test_a_task_is_named_in_columns_one_per_part_of_its_id():
 
     a = v("solve", (("seed", "1"), ("cmd", "a=b")), "hard/j30/j3010_1")
     b = v("solve", (("seed", "2"), ("cmd", "a=b"), ("new", "x")), "easy/i1")  # an arm added later
-    assert details.split_input(a) == ("hard", "j30/j3010_1")  # the run name is a path
-    assert details.factor_names([a, b]) == ("seed", "cmd", "new")
-    names = details.factor_names([a, b])
-    assert details.identity_cells(a, names) == ("solve", "1", "a=b", "", "hard", "j30/j3010_1")
-    assert details.identity_cells(b, names) == ("solve", "2", "a=b", "x", "easy", "i1")
+    assert (a.input_set, a.run_name) == ("hard", "j30/j3010_1")  # the run name is a path
+    columns = details.IdentityColumns.of([a, b])
+    assert columns.factors == ("seed", "cmd", "new")
+    assert columns.headers == ("program", "seed", "cmd", "new", "set", "run")
+    assert columns.cells(a) == ("solve", "1", "a=b", "", "hard", "j30/j3010_1")
+    assert columns.cells(b) == ("solve", "2", "a=b", "x", "easy", "i1")
 
 
 # A halted run leaves an outcome.json (exit_code None) that stays until the next
