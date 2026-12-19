@@ -21,9 +21,10 @@ Do not install the PyPI package named ``scut``: it is an unrelated project.
 (``pip install scut-cli`` works too, inside a virtual environment of your own,
 but ``uv tool`` keeps scut out of the way of your experiments' packages.)
 
-**The full-screen viewer.** ``scut view`` (see :doc:`view`) needs `Textual
+**The full-screen viewer and the build form.** ``scut view`` (see :doc:`view`) and
+``scut build``'s form for missing values (see :doc:`variables`) need `Textual
 <https://textual.textualize.io/>`__, which is an optional extra, so that the plain
-install stays small and every other command starts fast. To have it, install the
+install stays small and every other command starts fast. To have them, install the
 extra instead of the plain package:
 
 .. code-block:: bash
@@ -32,7 +33,8 @@ extra instead of the plain package:
    pip install "scut-cli[tui]"              # in your own virtual environment
 
 Without it ``scut view`` says so and stops; ``scut status --watch`` shows the same
-campaign as plain text and needs nothing extra. Install the extra where you look at
+campaign as plain text and needs nothing extra, and ``scut build`` asks for missing
+values one line at a time. Install the extra where you look at
 campaigns (a login node, or your own machine for local runs): it is not needed on
 the compute nodes.
 

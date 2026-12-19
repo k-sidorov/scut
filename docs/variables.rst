@@ -76,7 +76,7 @@ wins and is never remembered.
 The build form
 --------------
 
-With the ``tui`` extra installed (:doc:`view`), the prompt is a **form** instead: every
+With the ``tui`` extra installed (:doc:`install`), the prompt is a **form** instead: every
 variable on one screen, in file order, under your shell prompt. ``-D`` values are shown
 locked, remembered ones filled in (a path that has gone is flagged), missing ones empty.
 Tab completes paths; under each variable is the first line that uses it; ^T (or a click)
