@@ -130,25 +130,39 @@ A rehearsal must be:
 
 ### Running one
 
-A rehearsal is run so that it cannot disturb other rehearsals or anyone's real
-campaigns:
+`scripts/rehearse.py` does this for a maintainer, from a checkout on the login
+node (`module load 2026 cpu python` first, for a `python3` >= 3.9):
 
-- **In its own directory**, `~/scut-rehearsals/<PR>/`, holding the campaigns
-  and a venv.
-- **With its own scut**: a venv installed from the PR's head commit, never
-  `uv tool install`. A queued job checks the scut and the wrapper that
-  submitted it, so installing a branch over your own scut halts every campaign
-  you have queued. For the same reason, don't reinstall into a venv whose job
-  is still queued. A comparison with master gets a second venv.
-- **With its own state**: `export XDG_STATE_HOME="$R/state"` in the shell that
-  builds and submits, which sbatch passes on to the job. The branch's scut then
-  writes its alert records and registry entry there, not into the store your
-  installed scut reads. Your alert config stays shared, so the rehearsal's
-  push alerts reach you as any campaign's do; `scut alerts mute` silences one.
-- **Cancelled only by job id**, never by user or by name pattern.
+```bash
+uv run scripts/rehearse.py submit <PR> --against master -Dpartition=… -Daccount=…
+# log out; once sacct shows the jobs have ended:
+uv run scripts/rehearse.py check <PR> [--comment]
+uv run scripts/rehearse.py clean <PR>
+```
 
-Then run `check.py` on each campaign once `sacct` shows its job has ended,
-post its line and the `sacct` line on the PR, and remove `~/scut-rehearsals/<PR>/`
-once nothing of it is queued. A `scripts/rehearse` that does all of this is
-planned.
+`submit` runs the rehearsals the PR adds or changes (`--only <slug>…` names
+them, `--all` takes every one), each in `~/scut-rehearsals/<PR>/`, so that it
+cannot disturb other rehearsals or anyone's real campaigns:
 
+- **With its own scut**: a venv per side (the PR; and, with `--against`,
+  master, which runs the PR's rehearsal to show it fails there), installed
+  from a commit and never reinstalled. Never `uv tool install` a branch: a
+  queued job checks the scut and the wrapper that submitted it, so installing
+  a branch over your own scut halts every campaign you have queued.
+- **With its own state**: `XDG_STATE_HOME` points into the run's directory, and
+  sbatch passes it on to the job, so the branch's scut writes its alert records
+  and registry entry there, not into the store your installed scut reads. Your
+  alert config stays shared, so the rehearsal's push alerts reach you as any
+  campaign's do; `scut alerts mute` silences one.
+- **Cancelled only by job id**, by you: the script never cancels anything.
+
+`check` makes one `sacct` call, and exits with status 3 ("check again later") if
+a job has not ended. Otherwise it runs each `check.py`, prints a Markdown table
+and exits 0 only if every PR-side check passed and every master-side one failed
+or was refused at build; `--comment` posts it on the PR with `gh`. `clean`
+removes the directory once `squeue` lists nothing of it.
+
+As an author, `uv run scripts/rehearse.py local <slug>` runs a rehearsal with
+your checkout's scut through `scut submit --local`, and then its `check.py`
+without a sacct file: that is the "tried locally" step. A rehearsal that is only
+about Slurm may fail there; its docstring says so.

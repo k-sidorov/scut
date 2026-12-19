@@ -1,0 +1,25 @@
+# #57: a wrapper killed outright must leave what the program printed in its run
+# dir.  Unattended: the program kills its own wrapper.
+#
+#   python3 check.py experiments/latest [sacct.txt]
+experiment_root = "${here}/experiments"
+
+# scut needs an input; this file is it, and the program ignores it ($0 of bash -c).
+[input.self]
+arguments = ["config", "path|${here}/*.toml"]
+
+# Print 20 lines to each stream, give the wrapper 5 s to pass them on, then
+# SIGKILL the wrapper ($PPID: it starts this bash directly), as the OOM killer
+# or Slurm's SIGKILL would.
+[program.talker]
+command = ["bash", "-c", "for i in $(seq 20); do echo out $i; echo err $i >&2; done; sleep 5; kill -KILL $PPID; sleep 5", "${input}"]
+
+[slurm]
+experiment_name = "rehearsal-kill-wrapper"
+partition = "${partition}"
+account = "${account}"
+
+[resource_limits]
+time_limit_minutes = 2
+cpus = 1
+mem_per_cpu = 100
