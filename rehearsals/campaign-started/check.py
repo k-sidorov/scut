@@ -11,7 +11,7 @@ submitted from (the nodes wrote their alerts into that store).  It passes when:
 - the alert is at least 10 s older than the campaign's ``campaign.finished``
   alert: each task sleeps 20 s, so an alert sent from the end of the first task
   (rather than from its start) would be seconds behind, not ahead;
-- with a sacct file, every job is ``COMPLETED``.
+- with a sacct file, every job of the tasks' arrays is ``COMPLETED``.
 
 On master there is no ``campaign.started`` kind, so the store has no such alert
 and the check fails.
@@ -87,7 +87,9 @@ def main(argv: list[str]) -> int:
 
     if len(argv) > 2:
         rows = [r.split("|") for r in Path(argv[2]).read_text().splitlines()[1:] if r]
-        rows = [r for r in rows if len(r) > 4]  # JobID|State|ExitCode|DerivedExitCode|Elapsed
+        # JobID|State|ExitCode|DerivedExitCode|Elapsed; the tasks' arrays only: the file also
+        # holds the end-of-campaign hook's job.
+        rows = [r for r in rows if len(r) > 4 and r[0].split("_")[0] in arrays]
         found.append("sacct " + ", ".join(r[1] for r in rows))
         if not rows or any(r[1] != "COMPLETED" for r in rows):
             problems.append("sacct does not say COMPLETED for every job")

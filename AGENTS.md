@@ -170,7 +170,6 @@ tests/
   conftest.py        pins every test to "no Slurm on this machine"
   fixtures/          sleeper (a test program), products, the golden config, Slurm outputs (qos/)
 docs/                the Sphinx site, reStructuredText only; conf.py pins the host
-docs/specs/          design specs; pedantic-toolchain.md explains the tooling
 ```
 
 ## Constraints
@@ -224,6 +223,7 @@ scripts/check                    # the definition of done; run before you say yo
 uv run --locked pytest tests/test_x.py -k name   # a focused run while iterating
 uv run --locked ruff format      # then ruff check --fix for the fixable lints
 uv run --locked mypy             # strict; config in pyproject.toml
+uv run --locked vulture          # dead code in src/; tests don't count as uses
 uv run scut …                    # the CLI from this checkout
 ```
 
@@ -240,6 +240,10 @@ uv run scut …                    # the CLI from this checkout
   `# noqa: PTH111 -- Path() would turn ./prog into prog`. A bare `# noqa` or
   `# type: ignore` fails the build. Prefer fixing over suppressing; for types, narrow
   (`assert x is not None  # noqa: S101 -- narrowing`) rather than ignore.
+- **Dead code is deleted**, not kept for its tests: vulture scans `src/` only, so a function
+  only `tests/` call is reported. If a finding is a dynamic use (a framework callback, a
+  field other scut versions read), add the name to `[tool.vulture] ignore_names` in
+  `pyproject.toml` under a comment that says who uses it; never to get past a real finding.
 - **Types**: strict mypy over `src/`. `dict[str, Any]` appears only at the `tomllib`
   boundaries: `config.validate`, and `agents.briefing.read_unresolved` (a config read
   without its values, for the briefing only); past them, use `model.Config`/

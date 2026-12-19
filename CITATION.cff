@@ -1,0 +1,28 @@
+# Read by GitHub ("Cite this repository") and by reference managers.
+# No `version` or `date-released`: the version comes from git tags only (see
+# CONTRIBUTING.md), and a copy written here would go stale. The DOI is the
+# concept DOI of the 4TU.ResearchData record, which resolves to the latest
+# version; the record lists a DOI per version for citing an exact one.
+cff-version: 1.2.0
+message: "If you use scut in published work, please cite it as below, until a paper about it is published."
+type: software
+title: "scut – a command-line tool that turns a TOML experiment description into Slurm job arrays, submits them within quota and records per-run results"
+abstract: >-
+  scut turns one TOML experiment description into a campaign of thousands of
+  short single-CPU tasks, runs them as Slurm job arrays within the user's
+  quota (or as local processes), and records what ran, where, and with what
+  outcome.
+authors:
+  - family-names: Sidorov
+    given-names: Konstantin
+doi: 10.4121/0bf0694b-3e80-4718-814b-e2d8606d0d60
+repository-code: "https://github.com/k-sidorov/scut"
+url: "https://scut.readthedocs.io/"
+license: MIT
+keywords:
+  - computer software
+  - Slurm
+  - computational experiments
+  - high-performance computing
+  - batch scheduling
+  - experiment management

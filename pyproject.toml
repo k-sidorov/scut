@@ -3,12 +3,35 @@ name = "scut-cli"
 dynamic = ["version"]             # from git tags via hatch-vcs; see CONTRIBUTING.md
 description = "A tool for researchers whose CV shouldn't read 'expert in sbatch flags.'"
 requires-python = ">=3.11"          # tomllib
+readme = "README.md"                # shown on PyPI: its links must be absolute
 license = "MIT"
 license-files = ["LICENSE"]
+authors = [{ name = "Konstantin Sidorov" }]
+keywords = ["slurm", "hpc", "experiments", "job-arrays", "benchmarking", "reproducibility"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Intended Audience :: Science/Research",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Scientific/Engineering",
+    "Topic :: System :: Distributed Computing",
+]
 dependencies = [
     "loguru>=0.7",
     "submitit>=1.5",
 ]
+
+[project.urls]
+Documentation = "https://scut.readthedocs.io/"
+Repository = "https://github.com/k-sidorov/scut"
+Issues = "https://github.com/k-sidorov/scut/issues"
+Changelog = "https://github.com/k-sidorov/scut/blob/master/CHANGELOG.md"
+Citation = "https://doi.org/10.4121/0bf0694b-3e80-4718-814b-e2d8606d0d60"
 
 [project.scripts]
 scut = "scut.entry:main"
@@ -26,6 +49,7 @@ dev = [
     "ruff>=0.13",
     "prek>=0.4",
     "textual>=8.2",
+    "vulture>=2.16",
 ]
 docs = [
     "furo>=2025.12.19",
@@ -49,6 +73,28 @@ version-file = "src/scut/_version.py"   # generated at build time; gitignored
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/scut"]
+
+[tool.hatch.build.targets.sdist]
+# Hatch's default is "everything git does not ignore", which also takes
+# untracked files, so a stray rehearsal tarball or local notes in the working
+# directory would be published (a 0.7.2.dev build once did). PyPI cannot
+# replace a file once uploaded, so list what belongs: pyproject.toml itself is
+# always included.
+include = [
+    "/src",
+    "/tests",
+    "/docs",
+    "/examples",
+    "/rehearsals",
+    "/scripts",
+    "/CHANGELOG.md",
+    "/CITATION.cff",
+    "/CONTRIBUTING.md",
+    "/LICENSE",
+    "/README.md",
+]
+# Local working notes under docs/ (see docs/conf.py's exclude_patterns).
+exclude = ["/docs/specs", "/docs/evaluations", "/docs/_build"]
 
 [tool.uv]
 # Rebuild a local (non-editable) install when the commit or tags move, not just
@@ -97,6 +143,42 @@ ignore = [
 "src/scut/parsers/*.py" = "py39"
 "examples/**/*.py" = "py39"
 
+[tool.vulture]
+# Dead-code finder (#89). It scans src/ only, so a function called only from
+# tests/ is reported: tests must not keep code alive. Run by scripts/check.
+paths = ["src"]
+min_confidence = 60
+# Every name here is used by something vulture cannot see, and each group says by
+# what. Do not add a name to silence a real finding: delete the code instead.
+ignore_names = [
+    # Textual calls these by naming convention, and reads these class attributes.
+    "compose", "on_*", "action_*", "key_*", "BINDINGS", "CSS_PATH", "TITLE",
+    # Textual's Suggester calls this on the build form's PathSuggester.
+    "get_suggestion",
+    # Textual widget properties (and styles) that scut only assigns to.
+    "display", "disabled", "border_title", "cursor_position", "padding", "max_height",
+    # Fields of the tasks.json / manifest TypedDicts in model.py: written for the
+    # wrapper, other scut versions and users' scripts to read (see model.py).
+    "last_exit_code", "dependency_changed", "wrapper_python", "wrapper_path",
+    "wrapper_python_version", "config_sha256", "dirty", "diff_sha256",
+    "source_config", "scut_source", "extensions", "campaign_dir",
+    "postprocess_runs", "postprocess_due",
+    # model.py: a member of the enum written to tasks.json, matched by value.
+    "END",
+    # The parser interface: wrap.py (and parsers/*) call these on a user's parser
+    # by name, so a parser module defines them without anyone importing them.
+    "Parser", "on_start", "on_stdout", "on_stderr", "on_exit",
+    # Public API for experiment programs: imported by them, never by scut.
+    "emit_event",
+    # Machine.replaying re-runs `scut doctor` on a report taken elsewhere (#76):
+    # a maintainer's tool, used from tests and by hand.
+    "replaying",
+    # A type alias that only annotations use.
+    "Writer",
+    # sys.dont_write_bytecode is read by the interpreter.
+    "dont_write_bytecode",
+]
+
 [tool.mypy]
 python_version = "3.11"
 files = ["src/scut", "tests"]
@@ -113,7 +195,7 @@ enable_error_code = [
 # tests/ is not a package (pytest puts it on sys.path), so its modules are
 # top-level; mypy patterns only glob after a dot, hence the list.
 module = [
-    "test_abort", "test_agent_help", "test_archive", "test_alerts", "test_briefing", "test_campaigns", "test_dependencies", "test_doctor", "test_entry", "test_factors", "test_form", "test_golden",
+    "test_abort", "test_agent_help", "test_archive", "test_alerts", "test_rehearse", "test_briefing", "test_campaigns", "test_dependencies", "test_doctor", "test_entry", "test_factors", "test_form", "test_golden",
     "test_halt", "test_invariants", "test_limits", "test_nodes", "test_notify", "test_parsers",
     "test_placeholders", "test_postprocess", "test_products", "test_schedule", "test_schedule_systemd", "test_snapshot",
     "test_submit", "test_tally", "test_toolchain", "test_variables", "test_view", "test_wrap_floor", "test_writers",

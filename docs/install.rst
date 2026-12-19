@@ -11,24 +11,46 @@ into your home directory too (some clusters have it already: try ``uv
 .. code-block:: bash
 
    curl -LsSf https://astral.sh/uv/install.sh | sh         # once; puts uv in ~/.local/bin
-   uv tool install git+ssh://git@github.com/k-sidorov/scut # scut, in its own environment
+   uv tool install scut-cli                                # scut, in its own environment
    uv tool update-shell                                    # once: ~/.local/bin on PATH
    scut --version
    scut doctor                                             # what scut makes of this machine
 
-If you already have a full checkout on the Linux machine, you can install from it
-instead: run ``uv tool install .`` from the checkout directory. To work on the
-checkout itself, follow the development setup in the repository README.
+The package on PyPI is called ``scut-cli``; the command it installs is ``scut``.
+Do not install the PyPI package named ``scut``: it is an unrelated project.
+(``pip install scut-cli`` works too, inside a virtual environment of your own,
+but ``uv tool`` keeps scut out of the way of your experiments' packages.)
+
+**The full-screen viewer.** ``scut view`` (see :doc:`view`) needs `Textual
+<https://textual.textualize.io/>`__, which is an optional extra, so that the plain
+install stays small and every other command starts fast. To have it, install the
+extra instead of the plain package:
+
+.. code-block:: bash
+
+   uv tool install "scut-cli[tui]"          # instead of the plain install
+   pip install "scut-cli[tui]"              # in your own virtual environment
+
+Without it ``scut view`` says so and stops; ``scut status --watch`` shows the same
+campaign as plain text and needs nothing extra. Install the extra where you look at
+campaigns (a login node, or your own machine for local runs): it is not needed on
+the compute nodes.
+
+To try a change that is not released yet, install from the repository: ``uv
+tool install git+https://github.com/k-sidorov/scut``. If you already have a
+full checkout on the Linux machine, run ``uv tool install .`` from its
+directory instead. To work on the checkout itself, follow the development
+setup in the repository README.
 
 ``uv tool install`` puts the ``scut`` command in ``~/.local/bin``, which is not
 on ``PATH`` everywhere (M3's login shells leave it out); ``uv tool
 update-shell`` adds it to your shell's startup file, and takes effect in the
 next shell.
 
-Installing from ``git+ssh://`` needs a key for the repository's host *on the
-cluster*, which many users do not have there ("Host key verification
-failed"). Then copy a clone over and install that instead; keep its ``.git``,
-since scut's version comes from its git tags:
+If the machine you install on cannot reach PyPI or GitHub (a login node
+behind a strict firewall), copy a clone over from a machine that can, and
+install that instead; keep its ``.git``, since scut's version comes from its
+git tags:
 
 .. code-block:: bash
 

@@ -396,6 +396,47 @@ def test_killed_wrapper_keeps_its_streams(tmp_path):
     assert not (run_dir / "outcome.json").exists()
 
 
+def test_a_signal_during_an_event_write_does_not_lose_or_crash(tmp_path):
+    """The handler's `ctx.emit` may run in the middle of another `emit`'s write, as a second
+    SIGTERM did at the time limit on DelftBlue: `BufferedWriter` refuses a reentrant call with
+    RuntimeError, which ended the wrapper with exit 1 and no outcome.json.  The nested event
+    must be written after the interrupted one, not by the handler, and not lost."""
+    ctx = wrap.Context(tmp_path, [])
+    real = ctx.events_path
+
+    class Writer:
+        """What the file is for this test: refuses a reentrant write, as io does, and gets a
+        signal in the middle of the first one."""
+
+        def __init__(self):
+            self.busy = False
+            self.lines: list[str] = []
+
+        def write(self, text):
+            if self.busy:
+                raise RuntimeError("reentrant call")
+            self.busy = True
+            try:
+                if not self.lines:
+                    signal.raise_signal(signal.SIGUSR1)
+                self.lines.append(text)
+            finally:
+                self.busy = False
+
+        def close(self):
+            real.close()
+
+    writer = Writer()
+    ctx.events_path = writer  # type: ignore[assignment]
+    previous = signal.signal(signal.SIGUSR1, lambda *_: ctx.emit({"type": "meta", "signal": 15}))
+    try:
+        ctx.emit({"type": "first"})
+    finally:
+        signal.signal(signal.SIGUSR1, previous)
+        ctx.close()
+    assert [json.loads(line)["type"] for line in writer.lines] == ["first", "meta"]
+
+
 @pytest.mark.parametrize("chunk", [1, 2, 3, 7, 65536])
 def test_lines_are_cut_as_a_text_pipe_cut_them(monkeypatch, chunk):
     """`wrap.LineSplitter` gives the lines ``readline()`` on a text pipe gave,

@@ -1,0 +1,28 @@
+# Read the Docs builds https://scut.readthedocs.io/ from this file.
+# Assembled from Read the Docs' build-customization and config-file pages
+# (read 2026-12-18): `python.install` with `method: uv` runs `uv sync` and
+# respects uv.lock, and `post_checkout` is where their page unshallows a clone.
+version: 2
+
+build:
+  os: ubuntu-24.04
+  tools:
+    python: "3.13"
+  jobs:
+    post_checkout:
+      # docs/conf.py imports scut._version, which hatch-vcs writes at install
+      # time from the git tags; a shallow clone has none, and the version would
+      # come out as 0.0.0+unknown.
+      - git fetch --unshallow || true
+      - git fetch --all --tags || true
+
+python:
+  install:
+    - method: uv
+      command: sync
+      groups:
+        - docs
+
+sphinx:
+  configuration: docs/conf.py
+  fail_on_warning: true     # as scripts/check builds it: -W

@@ -87,7 +87,9 @@ def main(argv: list[str]) -> int:
     if len(argv) > 2:
         rows = [r.split("|") for r in Path(argv[2]).read_text().splitlines()[1:] if r]
         # JobID|State|ExitCode|DerivedExitCode|Elapsed, as in the PR's command.
-        rows = [r for r in rows if len(r) > 4]
+        # The task's job only: the file also holds the end-of-campaign hook's.
+        job = str(task["slurm_job_id"]).split("_")[0]
+        rows = [r for r in rows if len(r) > 4 and r[0].split("_")[0] == job]
         found.append("sacct " + ", ".join(f"{r[1]} after {r[4]}" for r in rows))
         if [r[1] for r in rows] != ["TIMEOUT"]:
             problems.append("sacct does not say TIMEOUT")

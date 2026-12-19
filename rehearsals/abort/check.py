@@ -10,7 +10,7 @@ passes when:
 - every task that started (its run dir has ``started``) was sent SIGTERM, not
   SIGKILL: its run dir has ``got-sigterm`` and its ``outcome.json`` exists;
 - the aborting task's ``abort.log`` ends in ``scut abort exited 0``;
-- with a sacct file, every job is ``CANCELLED`` (and none ``TIMEOUT``, which
+- with a sacct file, every job of the tasks' arrays is ``CANCELLED`` (and none ``TIMEOUT``, which
   would mean the abort came too late to show anything).
 
 Not checked here, because a file cannot show it: that Slurm sent no mail for
@@ -70,10 +70,14 @@ def abort_log_problems(tasks: list) -> list:
     return []
 
 
-def sacct_problems(sacct_file: Path) -> list:
+def sacct_problems(sacct_file: Path, tasks: list) -> list:
+    """The tasks' array jobs; the sacct file also holds the end-of-campaign hook's job."""
+    arrays = {str(t["slurm_job_id"]).split("_")[0] for t in tasks}
     problems = []
     for line in sacct_file.read_text().splitlines()[1:]:
         job, state = line.split("|")[:2]
+        if job.split("_")[0] not in arrays:
+            continue
         if not state.startswith("CANCELLED"):
             problems.append(f"job {job} is {state}, not CANCELLED")
     return problems
@@ -89,7 +93,7 @@ def main(argv: list[str]) -> int:
     more, started = run_dir_problems(tasks)
     problems += more + abort_log_problems(tasks)
     if len(argv) > 2:
-        problems += sacct_problems(Path(argv[2]))
+        problems += sacct_problems(Path(argv[2]), tasks)
 
     found = f"{len(tasks)} tasks {statuses}, {started} started; mail: look"
     if problems:

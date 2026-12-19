@@ -8,44 +8,53 @@ and tells you afterwards which node each task actually landed on. You describe t
 experiment; it deals with the cluster.
 
 ```bash
-uv tool install git+ssh://git@github.com/k-sidorov/scut
+uv tool install scut-cli             # or: pip install scut-cli; the command is `scut`
+uv tool install "scut-cli[tui]"      # instead, to also get `scut view` (needs Textual)
 
 scut build sweep.toml -Dhere=$PWD    # -> experiments/1/tasks.json, and latest -> 1
 scut plan                            # 12 tasks; here is exactly what task 1 will run
 scut submit                          # into the queue, within quota
 scut status                          # how far along (--watch to keep looking)
-scut view                            # the same, full-screen: per arm, per task, live
+scut view                            # the same, full-screen: per arm, per task, live ([tui])
 scut nodes                           # which node ran what, recovered from sacct
 scut doctor                          # what scut makes of this machine; run it first
 ```
 
+The package is called `scut-cli` and the command `scut`. Install `scut-cli`, not `scut`: that
+name on PyPI belongs to an unrelated project. scut needs Python 3.11 or newer, and installs
+into your own account, with no root and no system packages; [installing](https://scut.readthedocs.io/en/stable/install.html)
+has the details per cluster (DelftBlue, Monash M3, and what to do if yours is not there).
+The full-screen viewer (`scut view`) is an optional extra, `scut-cli[tui]`, so that the plain
+install stays small and fast; without it, `scut status --watch` does the same in plain text.
+
 scut runs on Linux: a cluster's login node, or your own Linux machine for local runs. On
 Windows, use it over ssh on the cluster, and for local runs inside WSL2; why it does not run
-on Windows itself is in [`docs/linux-only.rst`](docs/linux-only.rst).
+on Windows itself is in [Linux only](https://scut.readthedocs.io/en/stable/linux-only.html).
 
 ## Documentation
 
-The documentation is a Sphinx site under [`docs/`](docs/index.rst); build it with
-`uv run --group docs sphinx-build docs docs/_build/html` and open
-`docs/_build/html/index.html`. What is where:
+The documentation is at **<https://scut.readthedocs.io/en/stable/>**; it is built from [`docs/`](https://github.com/k-sidorov/scut/tree/master/docs)
+in this repository. What is where:
 
-- **Getting started**: [installing](docs/install.rst) on a cluster or your own machine;
-  [Linux only](docs/linux-only.rst), and WSL2 on Windows; [one page per
-  cluster](docs/clusters/index.rst) (DelftBlue, Monash M3), and what to do if yours is not
+- **Getting started**: [installing](https://scut.readthedocs.io/en/stable/install.html) on a cluster or your own machine;
+  [Linux only](https://scut.readthedocs.io/en/stable/linux-only.html), and WSL2 on Windows; [one page per
+  cluster](https://scut.readthedocs.io/en/stable/clusters/index.html) (DelftBlue, Monash M3), and what to do if yours is not
   there.
-- **Writing an experiment**: [the config](docs/config.rst) (inputs, programs, factors,
-  products); [variables](docs/variables.rst) and their values per cluster;
-  [dependencies](docs/dependencies.rst), and the halts that keep a campaign on one version;
-  [writing a parser](docs/parsers.rst).
-- **Running it**: [a campaign end to end](docs/campaign.rst); [running
-  locally](docs/local.rst), including a first small campaign, now or at a set time; [your settings and state](docs/user/index.rst):
-  alerts (configuring mail, desktop, webhook or Slurm notifications in `alerts.toml`) and
-  the registry of campaigns built on a machine; [chaining
-  campaigns](docs/chaining.rst) (`collect`, `build --extend`); [timing on mixed CPU
-  types](docs/timing.rst); [handing a campaign to someone else](docs/handoff.rst);
-  [troubleshooting](docs/troubleshooting.rst).
-- **Reference**: [what ends up on disk](docs/on-disk.rst); [scut and
-  Slurm](docs/slurm.rst); the CLI (generated from `scut --help`); [the design](docs/design.rst); the works the docs cite ([`docs/references.bib`](docs/references.bib)).
+- **Writing an experiment**: [the config](https://scut.readthedocs.io/en/stable/config.html) (inputs, programs, factors,
+  products); [variables](https://scut.readthedocs.io/en/stable/variables.html) and their values per cluster;
+  [dependencies](https://scut.readthedocs.io/en/stable/dependencies.html), and the halts that keep a campaign on one version;
+  [writing a parser](https://scut.readthedocs.io/en/stable/parsers.html).
+- **Running it**: [a campaign end to end](https://scut.readthedocs.io/en/stable/campaign.html); [running
+  locally](https://scut.readthedocs.io/en/stable/local.html), including a first small campaign, now or at a set time; [your
+  settings and state](https://scut.readthedocs.io/en/stable/user/index.html): alerts (configuring mail, desktop, webhook or
+  Slurm notifications in `alerts.toml`) and the registry of campaigns built on a machine;
+  [chaining campaigns](https://scut.readthedocs.io/en/stable/chaining.html) (`collect`, `build --extend`); [timing on mixed
+  CPU types](https://scut.readthedocs.io/en/stable/timing.html); [handing a campaign to someone
+  else](https://scut.readthedocs.io/en/stable/handoff.html); [troubleshooting](https://scut.readthedocs.io/en/stable/troubleshooting.html).
+- **Reference**: [what ends up on disk](https://scut.readthedocs.io/en/stable/on-disk.html); [scut and
+  Slurm](https://scut.readthedocs.io/en/stable/slurm.html); [the CLI](https://scut.readthedocs.io/en/stable/cli.html) (generated from `scut --help`);
+  [the design](https://scut.readthedocs.io/en/stable/design.html); the works the docs cite
+  ([`docs/references.bib`](https://github.com/k-sidorov/scut/blob/master/docs/references.bib)).
 
 AI agents operating scut run `scut agent-help`, the manual versioned with the binary.
 
@@ -53,7 +62,7 @@ AI agents operating scut run `scut agent-help`, the manual versioned with the bi
 
 The design, and why scut rather than [mzn-bench](https://github.com/MiniZinc/mzn-bench),
 [Row](https://row.readthedocs.io/) or [copperbench](https://github.com/tlyphed/copperbench),
-is in the documentation's [Design](docs/design.rst) page. In short, it refuses to get four
+is in the documentation's [Design](https://scut.readthedocs.io/en/stable/design.html) page. In short, it refuses to get four
 things wrong, each of which once cost a real result and each pinned by a test in
 `tests/test_invariants.py`:
 
@@ -65,8 +74,32 @@ things wrong, each of which once cost a real result and each pinned by a test in
 
 ## Status
 
-Extracted from a working four-script harness; private while the papers it supports are in
-flight, public after.
+scut is at 0.x: usable, and the interface may still change before 1.0. It was extracted from a
+working four-script harness and has been run on DelftBlue (TU Delft) and Monash M3.
+
+## Citing
+
+If you use scut in published work, please cite the software, until a paper about it is
+published (this section will then point to the paper). The recommended citation is the
+archived record on 4TU.ResearchData:
+
+> Sidorov, K. (2026). *scut – a command-line tool that turns a TOML experiment description into Slurm job arrays, submits them within quota and records per-run results*. 4TU.ResearchData. <https://doi.org/10.4121/0bf0694b-3e80-4718-814b-e2d8606d0d60>
+
+```bibtex
+@software{sidorov_scut,
+  author    = {Sidorov, Konstantin},
+  title     = {scut – a command-line tool that turns a TOML experiment description into Slurm job arrays, submits them within quota and records per-run results},
+  year      = {2026},
+  publisher = {4TU.ResearchData},
+  doi       = {10.4121/0bf0694b-3e80-4718-814b-e2d8606d0d60},
+  url       = {https://doi.org/10.4121/0bf0694b-3e80-4718-814b-e2d8606d0d60},
+}
+```
+
+That DOI always resolves to the latest version. To cite the exact version you used, take the
+version-specific DOI from the record page (`scut --version` shows which release you have):
+`0.8.0rc1` is [10.4121/0bf0694b-3e80-4718-814b-e2d8606d0d60.v1](https://doi.org/10.4121/0bf0694b-3e80-4718-814b-e2d8606d0d60.v1). Reports of results should name the version
+either way.
 
 ## Development
 
@@ -75,7 +108,7 @@ newer), the virtualenv, the dev tools and the lock file; you never need `pip` or
 Python for scut itself.
 
 ```bash
-git clone <this repo> && cd scut     # a full clone: the version is derived from its tags
+git clone https://github.com/k-sidorov/scut && cd scut   # a full clone: the version comes from its tags
 uv sync --locked                     # .venv with scut (editable) and the dev tools, as locked
 uv run prek install                  # git hooks: format, lint, types on every commit
 git config blame.ignoreRevsFile .git-blame-ignore-revs   # blame looks through the reformat
@@ -107,11 +140,10 @@ Day to day:
 - **Dependencies** go through `uv add` (runtime) or `uv add --dev` (tools), which keep
   `uv.lock` in step; never edit the lock file by hand. `wrap.py` takes none, ever.
 
-[CONTRIBUTING.md](CONTRIBUTING.md) has the rules the checks enforce and how releases work;
-[the toolchain spec](docs/specs/pedantic-toolchain.md) has why each tool was chosen.
-AI agents working *on* scut start from [AGENTS.md](AGENTS.md) (agents *using* scut run
+[CONTRIBUTING.md](https://github.com/k-sidorov/scut/blob/master/CONTRIBUTING.md) has the rules the checks enforce and how releases work.
+AI agents working *on* scut start from [AGENTS.md](https://github.com/k-sidorov/scut/blob/master/AGENTS.md) (agents *using* scut run
 `scut agent-help` instead).
 
 ## License
 
-MIT; see [LICENSE](LICENSE).
+MIT; see [LICENSE](https://github.com/k-sidorov/scut/blob/master/LICENSE).

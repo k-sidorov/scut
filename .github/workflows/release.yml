@@ -1,0 +1,77 @@
+# Publishing is a pushed tag and nothing else:
+#   v0.8.0rc1  ->  TestPyPI only (a dry run of the real thing)
+#   v0.8.0     ->  TestPyPI, then PyPI once a reviewer approves the `pypi`
+#                  environment (so the files can be looked at on TestPyPI first)
+# Both publish through PyPI "trusted publishing" (OpenID Connect): there is no
+# API token anywhere, not in this repository and not in its secrets. The
+# publishers are registered on pypi.org and test.pypi.org with this repository,
+# this workflow file's name, and the environment names used below.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    outputs:
+      final: ${{ steps.kind.outputs.final }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0          # hatch-vcs needs the tags
+      - uses: astral-sh/setup-uv@v6
+      - run: uv build
+      # PyPI cannot replace a file once it is uploaded. A version with a
+      # `.devN` or `+g<hash>` suffix means the build did not see this tag as
+      # the commit's own, so stop before anything is uploaded.
+      - name: The wheel's version is the tag
+        run: test -f "dist/scut_cli-${GITHUB_REF_NAME#v}-py3-none-any.whl" || { ls dist; exit 1; }
+      - run: uvx twine check dist/*
+      # Only plain MAJOR.MINOR.PATCH goes to PyPI; anything else (rc1, ...) is
+      # a rehearsal and goes to TestPyPI.
+      - id: kind
+        run: |
+          if [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "final=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "final=false" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/
+
+  testpypi:
+    needs: build
+    runs-on: ubuntu-latest
+    environment: testpypi
+    permissions:
+      id-token: write             # the OIDC token PyPI exchanges for an upload
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          repository-url: https://test.pypi.org/legacy/
+
+  pypi:
+    # After TestPyPI, so that a release that TestPyPI refuses never reaches PyPI.
+    needs: [build, testpypi]
+    if: needs.build.outputs.final == 'true'
+    runs-on: ubuntu-latest
+    environment: pypi             # protected: a required reviewer approves the upload
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@release/v1

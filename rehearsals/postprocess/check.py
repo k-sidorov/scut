@@ -1,12 +1,16 @@
 """Did the hook wait for the tasks, and was a hook that had not ended replaced?
 
 Run as ``python3 check.py <campaign dir> [<sacct file>]`` once both hooks have left
-the queue, after ``scut submit`` and, at once, ``scut submit --postprocess``.  The
+the queue.  The campaign asks for the hook again by itself: its first task runs
+``scut submit --postprocess`` from its Slurm job, once ``scut submit`` has recorded
+generation 1, which is then still queued behind the tasks (see sweep.toml).  The
 sacct file, when given, holds the output of
 ``sacct -X -P -j <hook job 1>,<hook job 2> -o JobID,State,ExitCode,Elapsed``.  It
 passes when:
 
-- ``tasks.json`` records two generations of the hook, the first ``cancelled``;
+- ``tasks.json`` records two generations of the hook, the first ``cancelled``, and
+  the task that asked for the second has a ``poke.log`` ending in
+  ``scut submit exited 0``;
 - generation 1 never ran: it has no ``outcome.json`` (it was still queued behind the
   tasks when ``scancel`` took it), and with a sacct file its job is ``CANCELLED``;
 - generation 2 succeeded: ``outcome.json`` has exit code 0, ``postprocess/latest``
@@ -16,13 +20,12 @@ passes when:
 - its ``summary.json`` has both tasks, each with the ``outcome.json`` of its run dir;
 - with a sacct file, its job is ``COMPLETED``.
 
-``python3 check.py --summary-only <campaign dir>`` checks the campaign of
-``summary-only.toml`` instead: one generation, not cancelled, whose ``outcome.json``
-says ``summary_only``, whose ``summary.json`` has both tasks' outcomes, and which
-``postprocess/latest`` points at.
-
 On master there is no hook: ``[postprocess]`` is ignored, and ``tasks.json`` records no
 generation, so the first check fails.
+
+Slurm only: ``scut submit --postprocess`` from a task is refused on a machine without
+Slurm, so ``rehearse local`` finds one generation, not two, and fails.  The campaign with no
+command is ``postprocess-summary-only``.
 
 It works on a copy of the campaign at another path (the run dirs are found under the
 campaign directory given), so it can check a hook that was finished locally.
@@ -112,39 +115,25 @@ def summary_problems(path: Path, data: dict) -> list[str]:
     return problems
 
 
-def summary_only(campaign: Path) -> int:
-    """The campaign of summary-only.toml: one generation, the summary and no command."""
-    data = read_tasks(campaign)
-    runs = data.get("postprocess_runs", [])
-    path = campaign / "postprocess" / "1"
-    problems = [] if len(runs) == 1 else [f"found {len(runs)} generation(s), wanted 1"]
-    outcome = (
-        json.loads((path / "outcome.json").read_text()) if (path / "outcome.json").is_file() else {}
-    )
-    if not outcome.get("summary_only") or outcome.get("exit_code") != 0:
-        problems.append(
-            f"generation 1 did not end as a summary alone (outcome: {outcome or 'none'})"
-        )
-    problems += summary_problems(path, data)
-    latest = campaign / "postprocess" / "latest"
-    if not latest.is_symlink() or latest.readlink().name != "1":
-        problems.append("postprocess/latest does not point at generation 1")
-    print(f"summary only: {len(runs)} generation(s)")
-    for problem in problems:
-        print(f"PROBLEM: {problem}")
-    return 1 if problems else 0
+def poke_problems(data: dict) -> list[str]:
+    """The task that asked for the second generation says how it went; no log, no ask."""
+    logs = [Path(t["run_dir"]) / "poke.log" for t in data["tasks"] if t["program"] == "sleeper"]
+    if not logs or not logs[0].is_file():
+        return ["the first task never ran scut submit --postprocess: no poke.log"]
+    lines = logs[0].read_text().splitlines()
+    if not lines or lines[-1] != "scut submit exited 0":
+        return [f"poke.log: {' | '.join(lines)[-300:] or 'empty'}"]
+    return []
 
 
 def main(argv: list[str]) -> int:
-    if argv[1] == "--summary-only":
-        return summary_only(Path(argv[2]))
     campaign = Path(argv[1])
     data = read_tasks(campaign)
     runs = data.get("postprocess_runs", [])
     if len(runs) != 2:
         print(f"found {len(runs)} generation(s) of the hook, wanted 2")
         return 1
-    found, problems = [], []
+    found, problems = [], poke_problems(data)
     for line, more in (first_generation(campaign, runs[0]), second_generation(campaign, data)):
         found.append(line)
         problems += more

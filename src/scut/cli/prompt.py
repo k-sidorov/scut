@@ -183,7 +183,7 @@ class _PathCompletion:
             # Unhooked after each read: the next prompt may have no default.
             rl.set_startup_hook()
 
-    def __exit__(self, *exc: object) -> Literal[False]:
+    def __exit__(self, *_exc: object) -> Literal[False]:
         if self.rl is not None:
             self.rl.set_completer(self.saved[0])
             self.rl.set_completer_delims(self.saved[1])

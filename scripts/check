@@ -5,6 +5,8 @@ uv lock --check
 uv run --locked ruff format --check
 uv run --locked ruff check
 uv run --locked mypy
+# Dead code: scans src/ only, so code that only tests call is found too (#89).
+uv run --locked vulture
 uv run --locked coverage run -m pytest
 uv run --locked coverage report
 # The docs: -W makes every warning an error, -n every broken reference.

@@ -1,26 +1,46 @@
 # The postprocess hook starts only after every task has ended, and a hook that has
 # not ended is cancelled and replaced when it is asked for again.
 #
-#   scut build sweep.toml -Dhere=$PWD -Dpartition=... -Daccount=...
-#   scut submit
-#   scut submit --postprocess      # at once: generation 1 is still queued behind the tasks
-#   python3 check.py experiments/latest [sacct.txt]   # once both hooks have left the queue
+# Unattended: the campaign asks again by itself.  Its first task (sleeper) waits until
+# `scut submit` has recorded generation 1 of the hook, which is queued behind the
+# tasks, and then runs `scut submit --postprocess` from its own Slurm job, with this
+# checkout's scut (`${here}/venv`).  Generation 1 is then replaced while still queued.
 #
-# summary-only.toml is the same campaign with no [postprocess]: its job writes the
-# summary alone (its own experiment root, experiments-summary/).
-#   scut build summary-only.toml -Dhere=$PWD -Dpartition=... -Daccount=...
-#   scut submit
-#   python3 check.py --summary-only experiments-summary/latest   # once its job has left the queue
+#   python3 check.py experiments/latest [sacct.txt]   # once both hooks have left the queue
 experiment_root = "${here}/experiments"
 
 # scut needs an input; this file is it, and the programs ignore it ($0 of bash -c).
 [input.self]
 arguments = ["config", "path|${here}/sweep.toml"]
 
-# Two tasks that outlast the first `scut submit --postprocess`, so that the hook
-# queued behind them is still queued when it is replaced.
+# Two tasks that outlast the replacement of the hook queued behind them.  $0 is the
+# input, which the programs ignore.  The program starts in the directory scut was run
+# from, so sleeper goes to its run dir, where check.py looks for poke.log.
 [program.sleeper]
-command = ["bash", "-c", "sleep 60", "${input}"]
+command = [
+  "bash", "-c", '''
+cd "$EXPERIMENT_RUN_DIR"
+tasks=${here}/experiments/latest/tasks.json
+i=0
+until python3 -c "import json, sys; sys.exit(0 if json.load(open(sys.argv[1])).get('postprocess_runs') else 1)" "$tasks" 2>/dev/null; do
+  i=$((i+1))
+  if [ "$i" -gt 20 ]; then
+    echo "generation 1 never recorded; not asking again" > poke.log
+    exit 0
+  fi
+  sleep 2
+done
+# A job submitted from inside a Slurm step inherits the step's SLURM_* variables (sbatch
+# propagates them always), among them its CPU binding, which the new job's own srun then
+# cannot satisfy: "CPU binding outside of job step allocation", FAILED in 3 s without
+# running (DelftBlue, cmp266 and cmp231, 2026-12-19).  So submit from a clean environment.
+for v in $(env | sed -n 's/^\(SLURM_[A-Za-z0-9_]*\|SBATCH_[A-Za-z0-9_]*\)=.*/\1/p'); do unset "$v"; done
+${here}/venv/bin/scut submit --postprocess "$tasks" > poke.log 2>&1
+echo "scut submit exited $?" >> poke.log
+sleep 20
+''',
+  "${input}",
+]
 
 [program.napper]
 command = ["bash", "-c", "sleep 45", "${input}"]
@@ -43,4 +63,4 @@ account = "${account}"
 [resource_limits]
 time_limit_minutes = 3
 cpus = 1
-mem_per_cpu = 100
+mem_per_cpu = 200

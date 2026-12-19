@@ -1,0 +1,29 @@
+# #57: a wrapper killed outright must leave what the program printed in its run
+# dir.  Unattended: the program kills its own wrapper.
+#
+#   python3 check.py experiments/latest [sacct.txt]
+experiment_root = "${here}/experiments"
+
+# scut needs an input; this file is it, and the program ignores it ($0 of bash -c).
+[input.self]
+arguments = ["config", "path|${here}/*.toml"]
+
+# Print 20 lines to each stream, give the wrapper 5 s to pass them on, then
+# SIGKILL the wrapper ($PPID: it starts this bash directly), as the OOM killer
+# or Slurm's SIGKILL would.
+[program.talker]
+command = ["bash", "-c", "for i in $(seq 20); do echo out $i; echo err $i >&2; done; sleep 5; kill -KILL $PPID; sleep 5", "${input}"]
+
+[slurm]
+experiment_name = "rehearsal-kill-wrapper"
+partition = "${partition}"
+account = "${account}"
+
+[resource_limits]
+# 4 minutes, not 2: Slurm signals SIGUSR2 at the limit minus 90 s (`--signal=B:USR2@90`),
+# which for a 2-minute limit is 30 s in.  On DelftBlue, 2026-12-19, the runs of this
+# rehearsal and of campaign-started ended FAILED 0:12 (signal 12) at exactly 30 s, before their
+# program had started; why the signal reached them is not known.
+time_limit_minutes = 4
+cpus = 1
+mem_per_cpu = 200

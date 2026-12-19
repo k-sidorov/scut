@@ -157,6 +157,9 @@ class Context:
         # the module would leak from one run into the next.
         self.state: Any = None
         self.killed_by: int | None = None  # the signal forwarded to the child, if any
+        # See `emit`: lines waiting to be written, and whether a write is under way.
+        self._unwritten: list[str] = []
+        self._writing = False
         # When `run_live` started the program and got it back, in microseconds
         # (see `now_us`), for ``outcome.json``; None until it does.
         self.program_started_at_us: int | None = None
@@ -169,9 +172,29 @@ class Context:
         return path.open("a", buffering=1)  # line-buffered: see module docstring
 
     def emit(self, event: dict[str, Any]) -> None:
+        """Record an event; safe from a signal handler, even in the middle of another ``emit``.
+
+        A handler runs between two bytecodes of whatever it interrupts, and a text file
+        refuses a write begun inside another write (``RuntimeError: reentrant call``).  Two
+        signals close together did that at a run's time limit: the first handler's ``emit``
+        was interrupted by the second's, the wrapper died with exit 1 and left no
+        ``outcome.json``.  So a nested ``emit`` only queues its line, and the ``emit`` it
+        interrupted writes it when its own write is done: nothing is lost, and the lines
+        keep the order they were written in.
+        """
         event = dict(event)
         event["_ts_us"] = now_us()
-        self.events_path.write(json.dumps(event) + "\n")
+        self._unwritten.append(json.dumps(event) + "\n")
+        # The outer loop looks again after `_writing` is cleared: a handler that queued its line
+        # after the inner loop saw the queue empty, but before the flag went down, was told
+        # that someone else would write it.
+        while not self._writing and self._unwritten:
+            self._writing = True
+            try:
+                while self._unwritten:
+                    self.events_path.write(self._unwritten.pop(0))
+            finally:
+                self._writing = False
 
     def close(self) -> None:
         self.events_path.close()
