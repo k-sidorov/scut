@@ -108,7 +108,7 @@ from typing import Any
 
 from loguru import logger
 
-from scut import abort, alerts, clock, halt, postprocess
+from scut import abort, alerts, clock, halt, postprocess, slurm_steps
 from scut import limits as limits_mod
 from scut.config import Refusal, ScutError
 from scut.model import (
@@ -858,10 +858,20 @@ def run_postprocess(argv: list[str], run_dir: str, tasks_path: str, generation: 
         left = 0
     else:
         left = _wait_until_settled(data, outcomes)
+    # Before the command, so that what it finds is on disk (and ``scut status``
+    # shows it) however long the command runs or however it ends.  Not for a
+    # halted campaign: that is not an end to take stock at.
+    steps = None if halted else _check_steps(tasks, data, generation)
     _write_summary(tasks, data, outcomes, generation)
     if not argv:
         write_summary_only_outcome(directory)
         postprocess.repoint_latest(tasks, generation)
+        # A hook with no command has nothing to say of its own: it speaks only
+        # if it noticed something in the campaign.
+        if steps is not None and steps.oom and not _was_cancelled(tasks, generation):
+            _report_postprocess(
+                tasks, generation, directory, 0, read_outcome(directory), steps=steps
+            )
         return 0
     if halted:
         write_skipped_outcome(directory, "the campaign is halted")
@@ -877,23 +887,55 @@ def run_postprocess(argv: list[str], run_dir: str, tasks_path: str, generation: 
     if code == HALT_EXIT and halt.halted_outcome(outcome):
         return code
     if not _was_cancelled(tasks, generation):
-        _report_postprocess(tasks, generation, directory, code, outcome)
+        _report_postprocess(tasks, generation, directory, code, outcome, steps=steps)
     if code != 0:
         raise RunFailedError(code)
     return code
 
 
+def _check_steps(tasks: Path, data: TasksFile, generation: int) -> slurm_steps.StepsReport | None:
+    """What Slurm says of the steps of the tasks that exited 0 (`scut.slurm_steps`),
+    written to the generation's directory.  None if it could not be done: it never
+    raises, as the summary and the command are what the hook was asked for."""
+    try:
+        report = slurm_steps.check(data, tasks, generation)
+        slurm_steps.write(tasks, report)
+    except Exception as e:
+        logger.warning(f"could not check the job steps of generation {generation}: {e!r}")
+        return None
+    if not report.ok:
+        logger.warning(
+            f"the job steps of {report.checked} done tasks were not read: {report.sacct}"
+        )
+    for t in report.oom:
+        logger.warning(
+            f"task {t.position} exited 0, but Slurm ended its job's step(s) {t.slurm_step_states}"
+        )
+    return report
+
+
 def _report_postprocess(
-    tasks: Path, generation: int, directory: Path, code: int, outcome: dict[str, Any] | None
+    tasks: Path,
+    generation: int,
+    directory: Path,
+    code: int,
+    outcome: dict[str, Any] | None,
+    *,
+    steps: slurm_steps.StepsReport | None,
 ) -> None:
-    """The result of a hook that ran: ``latest`` if it succeeded, and its alert.
-    Never raises: the hook's result is safe, only the report of it would be lost."""
+    """The result of a hook that ran: ``latest`` if it succeeded, and its alert, with
+    what `steps` found.  Never raises: the hook's result is safe, only the report
+    of it would be lost."""
     try:
         # A wrapper that was killed outright leaves no outcome: the exit code stands in.
         ended = outcome or {"exit_code": code, "signal": None}
         if code == 0:
             postprocess.repoint_latest(tasks, generation)
-        alerts.postprocess_ended(tasks, generation, ended, directory)
+        oom = [
+            alerts.OomRun(t.position, t.slurm_job_id, t.oom_kill_events)
+            for t in (steps.oom if steps is not None else [])
+        ]
+        alerts.postprocess_ended(tasks, generation, ended, directory, oom)
     except Exception as e:
         logger.warning(f"could not report the end of postprocess generation {generation}: {e!r}")
 

@@ -95,6 +95,11 @@ login node is exactly the kind of process that gets noticed.
 that is ``submitted`` there is ``queued`` (with Slurm's reason), ``running`` (with its node), or
 ``missing``, killed by Slurm before its wrapper could write an outcome. ``sacct`` says why:
 ``timeout``, ``oom``, ``node_fail``, ``cancelled``, or ``unknown`` once accounting has forgotten it.
+A task that exited 0 but had a step of its job ended ``OUT_OF_MEMORY`` by Slurm (the OOM killer took
+a child of its program) stays ``done``, and is shown as ``done 16 (2 oom)``; ``status --json`` has
+the count as ``oom``, and ``scut view`` says ``oom`` in the task's detail. Whether such a result is
+usable is for you to decide. The end-of-campaign job records it (:doc:`postprocess`); for a campaign
+without that record, ``status`` asks ``sacct`` itself, once per job and in as few calls as it can.
 A task that ``scut abort`` gave up on is ``aborted``, and is not counted as left to do.
 Under the counts, each arm's progress: arms that drift apart (more than 10 points of
 completion) are the confound the task order exists to prevent, so they are flagged. And the
@@ -103,7 +108,7 @@ next ``scut submit``.
 
 ``scut status --watch`` redraws that every minute (``--interval``, at least 30 s), until Ctrl-C.
 It asks ``squeue`` once per refresh and ``sacct`` only about tasks that have newly gone
-missing; ``--no-slurm`` asks neither. Each task's ``outcome.json`` is read once it has
+missing or newly finished (never one task at a time, and never a job twice); ``--no-slurm`` asks neither. Each task's ``outcome.json`` is read once it has
 settled, which on a large campaign is thousands of small reads on ``/scratch``; a campaign
 that has ended is read from its :doc:`summary <postprocess>` instead, two reads whatever
 the size. What the summary does not hold (a task added since, one that ran again) is read

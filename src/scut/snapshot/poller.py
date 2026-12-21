@@ -16,7 +16,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Protocol
 
-from scut import clock, postprocess
+from scut import clock, postprocess, slurm_steps
+from scut.halt import halted_outcome
 from scut.model import TasksFile
 from scut.products import READERS
 from scut.tui import MIN_INTERVAL
@@ -136,6 +137,15 @@ class Poller:
         #: How many outcomes the campaign's summary supplied (see `_seed_from_summary`).
         self.summarised = 0
         self._acct: dict[str, AcctRow] = {}
+        #: Jobs with a step Slurm ended OUT_OF_MEMORY (`scut.slurm_steps`): from the
+        #: hook's record, or from our own ``sacct`` for jobs it does not cover.
+        self._oom_jobs: set[str] = set()
+        #: Arrays the hook's record answers for, so that their jobs are not asked again.
+        self._steps_covered: set[str] = set()
+        #: Jobs already asked about this session, whatever the answer: a job whose
+        #: steps ``sacct`` has no rows for yet is not asked every refresh.
+        self._steps_asked: set[str] = set()
+        self._steps_record_read = False
         self._queue: dict[str, QueueRow] | None = None
         self._queue_at: float | None = None
         self._slurm_state = "off"
@@ -196,6 +206,48 @@ class Poller:
             if row.state not in ("PENDING", "RUNNING", "REQUEUED", "SUSPENDED"):
                 self._acct[jid] = row
 
+    def _read_steps_record(self) -> None:
+        """Once per session, take what the newest hook generation found of OOM'd
+        steps (`slurm_steps.read_newest`).  A record whose ``sacct`` failed says
+        nothing, so its arrays are asked about here."""
+        if self._steps_record_read:
+            return
+        self._steps_record_read = True
+        record = slurm_steps.read_newest(self.tasks_path)
+        if record is not None and record.ok:
+            self._steps_covered = set(record.arrays)
+            self._oom_jobs |= {t.slurm_job_id for t in record.oom}
+
+    def _ask_steps(self, data: TasksFile, outcomes: dict[str, Any]) -> None:
+        """Ask ``sacct`` about the steps of finished tasks that no record covers.
+
+        Only jobs that have left the queue, only once each per session, and in
+        as few calls as `slurm_steps.query` can make of them: a campaign the
+        hook has already looked at costs none.  A task that is done and whose
+        job is still in ``squeue`` (its step is still ending) is asked about on
+        a later refresh, when it is not.
+        """
+        assert self._queue is not None  # noqa: S101 -- narrowing: the caller checked
+        todo = [
+            jid
+            for jid in _done_jobs(data, outcomes)
+            if jid not in self._steps_asked
+            and jid not in self._queue
+            and slurm_steps.array_of(jid) not in self._steps_covered
+        ]
+        if not todo:
+            return
+        self._steps_asked.update(todo)
+
+        def counted(argv: list[str]) -> subprocess.CompletedProcess[str]:
+            self.calls["sacct"] += 1
+            return self.runner(argv)
+
+        answer = slurm_steps.query(counted, todo)
+        for jid, steps in answer.states.items():
+            if any(slurm_steps.is_oom(state) for state in steps.values()):
+                self._oom_jobs.add(jid)
+
     def _read_quota(self) -> int | None:
         """``MaxSubmitPU``, once per session: it changes when the admins say so."""
         if not self._quota_read:
@@ -246,6 +298,7 @@ class Poller:
         now = clock.now()
 
         self._seed_from_summary(data)
+        self._read_steps_record()
         reader = OutcomeReader(data["tasks"], self._outcomes, self.monotonic, self.readers)
         for loading in reader:
             if progress is not None:
@@ -272,6 +325,7 @@ class Poller:
                     and str(t["slurm_job_id"]) not in self._acct
                 ]
             )
+            self._ask_steps(data, reader.outcomes)
         return self._snapshot(
             data, reader, None, local_running=local_running, schedules=schedules, now=now
         )
@@ -302,6 +356,7 @@ class Poller:
                 local_running=local_running,
                 now=now,
                 read=t["id"] not in reader.unread,
+                oom_jobs=self._oom_jobs,
             )
             for i, t in enumerate(data["tasks"])
         ]
@@ -337,10 +392,31 @@ class Poller:
             backlog=backlog,
             slurm=self._slurm_state,
             produced=produced,
+            oom=sum(1 for v in task_views if v.oom),
             started=any(v.state != "pending" for v in task_views),
             schedules=schedules,
             loading=loading,
         )
+
+
+def _done_jobs(data: TasksFile, outcomes: dict[str, Any]) -> list[str]:
+    """The Slurm jobs of the tasks that exited 0: ``done`` in ``tasks.json``, or
+    submitted with an outcome that says so (as `views._settled` decides it)."""
+    jobs = []
+    for t in data["tasks"]:
+        jid = t.get("slurm_job_id")
+        if not jid:
+            continue
+        out = outcomes.get(t["id"])
+        if t["status"] == "done" or (
+            t["status"] == "submitted"
+            and out is not None
+            and not halted_outcome(out)
+            and out.get("exit_code") == 0
+            and out.get("signal") is None
+        ):
+            jobs.append(str(jid))
+    return jobs
 
 
 def _schedules(tasks_path: Path) -> list[dict[str, Any]]:

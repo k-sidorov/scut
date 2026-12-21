@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import socket
+from collections.abc import Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -21,6 +22,7 @@ from .details import (
     CampaignStarted,
     Detail,
     FailedRun,
+    OomRun,
     PostprocessEnded,
     ScheduleEnded,
 )
@@ -34,6 +36,8 @@ if TYPE_CHECKING:
 
 #: How many failed runs an ``array.finished`` names; the rest are counted.
 ARRAY_FAILED_DIRS = 20
+#: How many tasks with OOM'd steps a postprocess alert lists; it counts the rest.
+OOM_LISTED = 20
 
 
 def campaign_ref(tasks_path: Path, data: TasksFile | None = None) -> CampaignRef:
@@ -254,10 +258,18 @@ def _failed_runs(data: TasksFile | None, failed: list[FinishedRun]) -> list[Fail
 
 
 def postprocess_ended(
-    tasks_path: Path, generation: int, outcome: dict[str, Any], directory: Path
+    tasks_path: Path,
+    generation: int,
+    outcome: dict[str, Any],
+    directory: Path,
+    oom: Sequence[OomRun] = (),
 ) -> Alert | None:
     """``postprocess.finished`` or ``postprocess.failed``, from a generation's
-    ``outcome.json``.
+    ``outcome.json``, and what the hook saw of the campaign as a whole: `oom` are
+    the tasks that exited 0 with a step Slurm ended OUT_OF_MEMORY (#100).
+
+    Any of those makes it a warning, even for a hook that succeeded: the alert is
+    the one place the user is told what scut noticed only after the work was done.
 
     Keyed by the generation: it ends once, and the hook's job and a local run
     never both report one.  Emitted on the node, so that the mail comes when the
@@ -277,6 +289,9 @@ def postprocess_ended(
             exit_code=outcome.get("exit_code"),
             signal=outcome.get("signal"),
             directory=str(directory),
+            oom=list(oom[:OOM_LISTED]),
+            oom_total=len(oom),
         ),
         campaign=campaign,
+        severity=Severity.WARNING if oom and ok else None,
     )

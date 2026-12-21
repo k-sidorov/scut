@@ -22,6 +22,10 @@ flight`, `landed`, `failed` or `skipped`. Nothing needs starting by hand.
 - Its command does not run for a halted campaign, nor one with tasks lacking an outcome
   (what `scancel` leaves): it is `skipped`, and `outcome.json` says why. Report that; do not
   work around it.
+- Before the command it asks `sacct` about the steps of the done tasks and writes
+  `postprocess/<N>/slurm_steps.json` (`oom`: tasks that exited 0 with an `OUT_OF_MEMORY` step;
+  `sacct` not `ok` means it could not read Slurm, which is no all-clear). Its alert then
+  lists them. Report them; the tasks stay `done`.
 - If it failed, read the generation's `stderr`; once the script is fixed,
   `scut submit [--local] --postprocess` runs it again. It runs only when nothing is pending.
 - The hook is queued behind the user's other pending work, so on a busy queue it can start

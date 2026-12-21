@@ -57,5 +57,5 @@ scut records what happened while nobody was watching as alerts, in a per-user st
 | `schedule.halted`      | `error`   | a timed local run was stopped by a dependency change |
 | `schedule.missed`      | `warning` | a timed local run started too late and was skipped, or its timer never fired |
 | `schedule.lost`        | `error`   | a timed local run started and never recorded an end (reboot, OOM) |
-| `postprocess.finished` | `info`    | the postprocess hook succeeded; its output is in `detail.directory` |
-| `postprocess.failed`   | `error`   | the postprocess hook exited nonzero or was killed (the time limit, `scancel`); see `detail.directory` |
+| `postprocess.finished` | `info`, or `warning` if `detail.oom` is not empty | the postprocess hook succeeded; its output is in `detail.directory`; `detail.oom` lists tasks that exited 0 although Slurm ended a step of their job `OUT_OF_MEMORY` (then it is a warning, and a hook with no command sends it only for that) |
+| `postprocess.failed`   | `error`   | the postprocess hook exited nonzero or was killed (the time limit, `scancel`); see `detail.directory`; `detail.oom` is as for `postprocess.finished` |
