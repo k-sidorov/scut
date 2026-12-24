@@ -47,32 +47,135 @@ class PathSuggester(Suggester):
         return found[0] if found else None
 
 
+#: Past this many candidates, only their number is shown: a list that long is
+#: not read, and would push the rows around it out of view.
+MAX_LISTED = 24
+
+
+class Candidates(Static):
+    """The completions under a path input, the one Tab has put in it marked."""
+
+    def list_paths(self, found: list[str], at: int | None = None) -> None:
+        if len(found) > MAX_LISTED:
+            self.update(Text(f"{len(found)} candidates: type more to narrow them down"))
+        else:
+            out = Text()
+            for i, path in enumerate(found):
+                # The last component only, as a shell lists them.
+                name = path.rstrip("/").rsplit("/", 1)[-1] + ("/" if path.endswith("/") else "")
+                out.append("  " if i else "")
+                out.append(name, style="reverse" if i == at else "")
+            self.update(out)
+        self.display = True
+        # The row grew: keep the list on screen.
+        self.call_after_refresh(self.scroll_visible)
+
+
 class PathInput(Input):
     """An input whose Tab completes a path, as a shell's does.
 
-    Tab extends the value to what every candidate shares; with nothing left to
-    extend, it lists the candidates.  Empty, or no candidate: Tab moves on.
+    Tab extends the value to what every candidate shares.  If several remain,
+    they are listed below, and further Tabs (Shift+Tab: backwards) put each in
+    the input in turn.  Typing narrows the list; Enter keeps the value and
+    closes it (another Tab then completes inside a chosen directory); Esc puts
+    back what was typed.  Empty, or nothing left to complete: Tab moves on.
     """
 
     BINDINGS: ClassVar[list[BindingType]] = [
-        Binding("tab", "complete", "complete", show=False),
+        Binding("tab", "complete(1)", "complete", show=False),
+        Binding("shift+tab", "complete(-1)", "previous completion", show=False),
+        Binding("escape", "dismiss", "close the completions", show=False),
     ]
 
-    def action_complete(self) -> None:
+    def __init__(
+        self,
+        candidates: Candidates,
+        *,
+        value: str,
+        id: str,  # noqa: A002 -- Textual's own name for it
+        disabled: bool,
+    ) -> None:
+        super().__init__(
+            value=value,
+            placeholder="(required)",
+            suggester=PathSuggester(),
+            id=id,
+            disabled=disabled,
+        )
+        self.candidates = candidates
+        #: The completions listed now; empty while there is no list.
+        self._found: list[str] = []
+        #: Which of them is in the input, once Tab has started cycling.
+        self._at: int | None = None
+        #: The value as typed, which Esc puts back.
+        self._typed = ""
+        #: The value as this widget last set or listed it: any other is an edit.
+        self._listed_for = ""
+
+    def check_action(self, action: str, parameters: tuple[object, ...]) -> bool:
+        """With no list, Esc and Shift+Tab are the form's: abort, and the field above."""
+        backwards = action == "complete" and parameters == (-1,)
+        return bool(self._found) or not (action == "dismiss" or backwards)
+
+    def _put(self, value: str) -> None:
+        self._listed_for = value
+        self.value = value
+        self.cursor_position = len(value)
+
+    def _list(self, found: list[str]) -> None:
+        self._found, self._at = found, None
+        self._typed = self._listed_for = self.value
+        self.candidates.list_paths(found)
+
+    def close(self) -> None:
+        self._found, self._at = [], None
+        self.candidates.display = False
+
+    def action_complete(self, step: int) -> None:
+        if self._found:
+            # Too many to list is too many to cycle through: typing narrows them.
+            if len(self._found) <= MAX_LISTED:
+                if self._at is None:
+                    self._at = 0 if step > 0 else len(self._found) - 1
+                else:
+                    self._at = (self._at + step) % len(self._found)
+                self._put(self._found[self._at])
+                self.candidates.list_paths(self._found, self._at)
+            return
         # Any word, not only one that looks like a path: `da` completes to
         # `data/` in the config's directory, as it would in a shell.
         found = complete_path(self.value) if self.value else []
-        if not found:
+        if not found or found == [self.value]:
             self.screen.focus_next()
             return
         prefix = os.path.commonprefix(found)
         if len(prefix) > len(self.value):
-            self.value = prefix
-            self.cursor_position = len(prefix)
+            self._put(prefix)
+        if len(found) > 1:
+            self._list(found)
+
+    def action_dismiss(self) -> None:
+        if self._at is not None:
+            self._put(self._typed)
+        self.close()
+
+    def on_input_changed(self) -> None:
+        if not self._found or self.value == self._listed_for:
             return
-        names = [f.rstrip("/").rsplit("/", 1)[-1] + ("/" if f.endswith("/") else "") for f in found]
-        shown = "  ".join(names[:12]) + ("  …" if len(names) > 12 else "")
-        self.app.notify(shown, title=f"{len(found)} candidates", timeout=4)
+        if found := complete_path(self.value) if self.value else []:
+            self._list(found)
+        else:
+            self.close()
+
+    async def action_submit(self) -> None:
+        """Enter on a completion picked from the list takes it, and stays here."""
+        picked = self._at is not None
+        self.close()
+        if not picked:
+            await super().action_submit()
+
+    def on_blur(self) -> None:
+        self.close()
 
 
 class Uses(Static):

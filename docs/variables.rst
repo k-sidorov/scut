@@ -79,7 +79,10 @@ The build form
 With the ``tui`` extra installed (:doc:`install`), the prompt is a **form** instead: every
 variable on one screen, in file order, under your shell prompt. ``-D`` values are shown
 locked, remembered ones filled in (a path that has gone is flagged), missing ones empty.
-Tab completes paths; under each variable is the first line that uses it; ^T (or a click)
+Tab completes paths as a shell does: it extends what is typed as far as it can, lists what
+remains under the field, and then goes through that list (Shift+Tab: backwards). Typing
+narrows the list, Enter keeps the path shown, Esc puts back what you typed.
+Under each variable is the first line that uses it; ^T (or a click)
 shows every one, ^O does so for all variables at once. A form taller than the terminal
 scrolls its variables, keeping the counts below in view.
 

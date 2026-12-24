@@ -257,6 +257,70 @@ def test_tab_completes_a_path(project, monkeypatch):
     drive(plan, "d", "a", "tab", check=check)
 
 
+def test_tab_lists_the_candidates_and_cycles_through_them(project, monkeypatch):
+    tmp, cfg = project
+    for name in ("run-a", "run-b"):
+        (tmp / name).mkdir()
+    monkeypatch.chdir(tmp)
+    plan = plan_of(cfg, f"root={tmp}")
+
+    async def main():
+        app = form.BuildForm(plan, "test")
+        async with app.run_test(size=(100, 30)) as pilot:
+            box = app.query_one("#v-data", form_widgets.PathInput)
+            listing = box.candidates
+            box.focus()
+
+            async def press(*keys):
+                await pilot.press(*keys)
+                await pilot.pause()
+                return box.value
+
+            def listed() -> str | None:
+                return str(listing.render()) if listing.display else None
+
+            # The shared part first, with what remains listed under the field.
+            assert await press("r", "tab") == "run-"
+            assert listed() == "run-a/  run-b/"
+            assert await press("tab") == "run-a/"
+            assert await press("tab") == "run-b/"
+            assert await press("tab") == "run-a/", "round again"
+            assert await press("shift+tab") == "run-b/"
+            # Esc puts back what was there, and leaves the form open.
+            assert await press("escape") == "run-"
+            assert listed() is None
+            assert app.is_running
+            # Typing narrows the list.
+            await press("tab", "b")
+            assert listed() == "run-b/"
+            # Enter takes a completion without moving to the next field.
+            assert await press("tab") == "run-b/"
+            await press("enter")
+            assert listed() is None
+            assert app.focused is box
+            # With no list, Esc is the form's again.
+            await press("escape")
+            assert app.return_code == 0
+
+    asyncio.run(main())
+
+
+def test_too_many_candidates_are_counted_not_listed(project, monkeypatch):
+    tmp, cfg = project
+    for i in range(form_widgets.MAX_LISTED + 1):
+        (tmp / f"run-{i:02d}").mkdir()
+    monkeypatch.chdir(tmp)
+    plan = plan_of(cfg, f"root={tmp}")
+
+    def check(app):
+        box = app.query_one("#v-data", form_widgets.PathInput)
+        assert box.value == "run-", "a second Tab has nothing to cycle through"
+        assert str(box.candidates.render()).startswith("25 candidates")
+        assert app.focused is box
+
+    drive(plan, "r", "tab", "tab", check=check)
+
+
 def test_build_uses_the_form_and_stores_only_after_success(project, monkeypatch, capsys):
     tmp, cfg = project
     monkeypatch.setattr(form, "available", lambda: True)

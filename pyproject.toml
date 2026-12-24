@@ -155,6 +155,8 @@ ignore_names = [
     "compose", "on_*", "action_*", "key_*", "BINDINGS", "CSS_PATH", "TITLE",
     # Textual's Suggester calls this on the build form's PathSuggester.
     "get_suggestion",
+    # Textual asks a widget this before running one of its bindings.
+    "check_action",
     # Textual widget properties (and styles) that scut only assigns to.
     "display", "disabled", "border_title", "cursor_position", "padding", "max_height",
     # Fields of the tasks.json / manifest TypedDicts in model.py: written for the

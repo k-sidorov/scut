@@ -37,7 +37,7 @@ from scut.config import Plan, Variable
 from scut.variables import normalise
 
 from .form_text import SECTIONS, check_lines, summary
-from .form_widgets import Footer, PathInput, PathSuggester, Uses, stale
+from .form_widgets import Candidates, Footer, PathInput, Uses, stale
 from .preview import Arms, Cancelled, Preview, preview
 
 #: Wait this long after the last key press before recomputing the preview.
@@ -119,15 +119,18 @@ class BuildForm(App[dict[str, str] | None]):
                 name = Label(f"${{{v.name}}}", classes="name")
                 name.styles.width = self.name_width
                 yield name
-                box = PathInput(
+                # Under the row's head, filled by the input as Tab is pressed.
+                listing = Candidates(classes="candidates")
+                listing.display = False
+                listing.styles.padding = (0, 0, 0, self.name_width)
+                yield PathInput(
+                    listing,
                     value=v.value or v.default or "",
-                    placeholder="(required)",
-                    suggester=PathSuggester(),
                     id=f"v-{v.name}",
                     disabled=v.source == "define",
                 )
-                yield box
                 yield Label(source, classes=classes, id=f"s-{v.name}")
+            yield listing
             under = Uses(self.plan, v, classes="used", id=f"u-{v.name}")
             under.styles.padding = (0, 0, 0, self.name_width)
             yield under

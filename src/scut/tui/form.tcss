@@ -10,6 +10,7 @@ Screen { height: auto; }
 .source.stale { color: $error; text-style: bold; }
 .head Input { width: 1fr; height: 1; border: none; padding: 0 1; }
 .head Input:disabled { color: $text-muted; }
+.candidates { height: auto; }
 .used { color: $text-muted; height: auto; }
 /* One line per input however narrow the terminal: the tasks line repeats what is missing. */
 #summary { height: auto; text-wrap: nowrap; text-overflow: ellipsis; }
