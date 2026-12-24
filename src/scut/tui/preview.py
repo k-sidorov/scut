@@ -58,6 +58,30 @@ def waiting_for(names: tuple[str, ...]) -> str:
     return "waiting for " + ", ".join(f"${{{n}}}" for n in names)
 
 
+def _files(n: int, shown: str) -> str:
+    return f"{shown} file{'s' if n != 1 else ''}"
+
+
+@dataclass(frozen=True, slots=True)
+class Exact:
+    """Exactly `n` files match."""
+
+    n: int
+
+    def describe(self) -> str:
+        return _files(self.n, f"{self.n:,}".replace(",", " "))
+
+
+@dataclass(frozen=True, slots=True)
+class Censored:
+    """At least `n` files match: counting stopped there (`CAP`)."""
+
+    n: int
+
+    def describe(self) -> str:
+        return _files(self.n, f"≥ {self.n:,}".replace(",", " "))
+
+
 @dataclass(frozen=True, slots=True)
 class InputCount:
     """One ``path|<glob>`` of an ``[input.*]`` table, and how many files it matches."""
@@ -66,14 +90,10 @@ class InputCount:
     pattern: str
     #: The variables it needs that have no value yet; while any, it is not counted.
     waiting: tuple[str, ...]
-    count: int | None
-    capped: bool = False
+    count: Exact | Censored | None
 
     def describe(self) -> str:
-        if self.count is None:
-            return waiting_for(self.waiting)
-        n = f"≥ {CAP:,}" if self.capped else f"{self.count:,}"
-        return f"{n} file{'s' if self.count != 1 else ''}".replace(",", " ")
+        return waiting_for(self.waiting) if self.count is None else self.count.describe()
 
 
 @dataclass(frozen=True, slots=True)
@@ -108,7 +128,7 @@ class Preview:
     tasks: int | None = None
     #: Variables with no value yet, in file order.
     unfilled: tuple[str, ...] = ()
-    #: Every value is in and `config.apply` accepted them: it would build.
+    #: Every value is in and `config.Plan.apply` accepted them: it would build.
     complete: bool = False
     #: Why it would not build, in the words the build would use.
     error: str | None = None
@@ -120,52 +140,39 @@ class Preview:
         return tuple(dict.fromkeys(names))
 
 
-def count_matches(pattern: str, cancelled: Callable[[], bool]) -> tuple[int, bool]:
-    """-> (matches, whether it stopped at `CAP`).  Raises `Cancelled`."""
+def count_matches(pattern: str, cancelled: Callable[[], bool]) -> Exact | Censored:
+    """How many files `pattern` matches, counted up to `CAP`.  Raises `Cancelled`."""
     n = 0
     for _ in glob.iglob(pattern, recursive=True):  # noqa: PTH207 -- lazy; Path.glob is not
         n += 1
         if cancelled():
             raise Cancelled
         if n >= CAP:
-            return n, True
-    return n, False
+            return Censored(n)
+    return Exact(n)
 
 
-def _scan(line: str, stop: int) -> tuple[str | None, int]:
-    """Walk `line` up to column `stop` -> (the open quote there or None, where a
-    comment starts, or `stop` if none does first).
+def in_string(line: str, col: int) -> bool:
+    """Whether column `col` of `line`, a line without its comment (`Plan.text`),
+    is inside a string: a value substituted there is text, and cannot change the
+    shape of the TOML.
 
     Basic (``"``, with ``\\`` escapes) and literal (``'``) strings on one line;
     multi-line strings are not followed, which at worst makes a placeholder
     inside one look like code (so a count waits for it).
     """
     quote = None
-    i = 0
-    while i < stop:
-        c = line[i]
-        if quote is None and c == "#":
-            return None, i
-        if quote is None and c in "\"'":
-            quote = c
+    escaped = False
+    for c in line[:col]:
+        if escaped:
+            escaped = False
+        elif quote is None:
+            quote = c if c in "\"'" else None
         elif c == quote:
             quote = None
-        elif quote == '"' and c == "\\":
-            i += 1
-        i += 1
-    return quote, stop
-
-
-def code_of(line: str) -> str:
-    """`line` without its trailing TOML comment."""
-    return line[: _scan(line, len(line))[1]].rstrip()
-
-
-def in_string(line: str, col: int) -> bool:
-    """Whether column `col` of `line` is inside a string or a comment: a value
-    substituted there is text, and cannot change the shape of the TOML."""
-    quote, end = _scan(line, col)
-    return quote is not None or end < col
+        else:
+            escaped = quote == '"' and c == "\\"
+    return quote is not None
 
 
 def _parse(raw: str, values: dict[str, str]) -> dict[str, object] | None:
@@ -212,7 +219,7 @@ def names_in(text: str) -> tuple[str, ...]:
 
 
 def _outside_strings(raw: str, names: set[str]) -> tuple[str, ...]:
-    """Those of `names` used somewhere outside a string and a comment."""
+    """Those of `names` used somewhere outside a string."""
     found: list[str] = []
     lines = raw.splitlines()
     for m in PLACEHOLDER.finditer(raw):
@@ -389,13 +396,10 @@ def preview(
             continue
         # Exactly as `tasks.expand_input_args` will glob it: no ~ expansion either.
         pattern = fill(raw_pattern, values)
-        n, capped = count_matches(pattern, cancelled)
-        counts.append(InputCount(name, raw_pattern, (), n, capped))
+        counts.append(InputCount(name, raw_pattern, (), count_matches(pattern, cancelled)))
     arms = count_arms(plan, values)
-    capped = any(c.capped for c in counts)
-    files = None
-    if not capped and all(c.count is not None for c in counts):
-        files = sum(c.count or 0 for c in counts)
+    exact = [c.count.n for c in counts if isinstance(c.count, Exact)]
+    files = sum(exact) if len(exact) == len(counts) else None
     result = Preview(
         tuple(counts),
         arms,
@@ -405,9 +409,9 @@ def preview(
         checks=checks,
     )
     # What the build would refuse on, said as soon as it is known.
-    if empty := [c for c in counts if c.count == 0]:
+    if empty := [c for c in counts if c.count == Exact(0)]:
         return dataclasses.replace(result, error=f"[input.{empty[0].input}] matches no files")
-    if capped:
+    if any(isinstance(c.count, Censored) for c in counts):
         error = f"over {CAP:,} matches: not expanded here".replace(",", " ")
         return dataclasses.replace(result, error=error)
     if result.unfilled:

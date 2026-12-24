@@ -6,7 +6,7 @@ from __future__ import annotations
 from rich.table import Table
 from rich.text import Text
 
-from .preview import TIMES, Check, Preview, waiting_for
+from .preview import TIMES, Check, Exact, Preview, waiting_for
 
 
 def summary(p: Preview, width: int) -> Text:
@@ -28,7 +28,7 @@ def summary(p: Preview, width: int) -> Text:
         label("inputs" if i == 0 else "")
         out.append(f"[{c.input}]".ljust(input_width + 1))
         out.append(c.pattern.ljust(pattern_width + 2), style="dim")
-        style = "dim" if c.count is None else "red" if c.count == 0 else "green"
+        style = "dim" if c.count is None else "red" if c.count == Exact(0) else "green"
         out.append(c.describe() + "\n", style=style)
 
     label("arms")

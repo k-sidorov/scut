@@ -17,7 +17,6 @@ from scut.cli.prompt import complete_path, emphasise
 from scut.config import Plan, Variable
 
 from .form_text import escape
-from .preview import code_of, names_in
 
 
 def looks_like_path(value: str) -> bool:
@@ -80,8 +79,7 @@ class Uses(Static):
     """Where a variable is used: the first line of code, ``(+N more)``; or,
     toggled by ^T (the focused row), ^O (every row) or a click, every line that uses it.
 
-    The first use shown is in code, not a comment (a header comment's usage
-    example would otherwise come first), without the line's own comment.
+    Lines are shown without their comments: a use is always in code.
     """
 
     def __init__(self, plan: Plan, v: Variable, *, id: str, classes: str) -> None:  # noqa: A002 -- Textual's own name for it
@@ -106,19 +104,16 @@ class Uses(Static):
 
     def _line(self, n: int) -> Text:
         name = self.variable.name
-        code = code_of(self.plan.line(n))
-        # A use in a comment is shown with its comment, or nothing would be left.
-        shown = code if name in names_in(code) else self.plan.line(n)
+        shown = escape(self.plan.code_line(n))
         out = Text(f"{self.plan.config_path.name}:{n}  ")
-        out.append_text(Text.from_markup(emphasise(escape(shown), name, "[b]", "[/b]")))
+        out.append_text(Text.from_markup(emphasise(shown, name, "[b]", "[/b]")))
         return out
 
     def text(self) -> Text:
-        name, lines = self.variable.name, self.variable.lines
+        lines = self.variable.lines
         if self.expanded:
             return Text("\n").join(self._line(n) for n in lines)
-        in_code = [n for n in lines if name in names_in(code_of(self.plan.line(n)))]
-        out = self._line(in_code[0] if in_code else lines[0])
+        out = self._line(lines[0])
         if len(lines) > 1:
             out.append(f"  (+{len(lines) - 1} more)", style="dim")
         return out

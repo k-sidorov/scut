@@ -121,13 +121,14 @@ def test_arms_wait_only_for_values_that_could_change_them(tmp_path):
     assert (got.files, got.tasks, got.complete) == (2, 36, False)
 
 
-def test_a_comment_is_not_code(tmp_path):
-    line = 'x = "a#b" + ${v}  # see ${w}'
-    assert preview.code_of(line) == 'x = "a#b" + ${v}'
+def test_a_placeholder_in_a_string_is_told_from_one_in_code():
+    line = config.uncommented('x = "a#b" + ${v}  # see ${w}').rstrip()
+    assert line == 'x = "a#b" + ${v}'
     assert not preview.in_string(line, line.index("${v}"))
-    assert preview.in_string(line, line.index("${w}"))
     assert preview.in_string('k = "${v}"', 5)
-    assert preview.in_string("k = '\\${v}'", 7), "no escapes in a literal string"
+    assert preview.in_string('k = "\\" ${v}"', 8), "an escaped quote does not close"
+    assert preview.in_string("k = '\\${v}'", 7)
+    assert not preview.in_string("k = '\\' ${v}", 8), "no escapes in a literal string"
 
 
 def test_the_preview_reads_placeholders_as_the_build_does(tmp_path):
@@ -164,7 +165,7 @@ def test_preview_stops_at_the_cap_and_when_cancelled(project, monkeypatch):
     values = {"root": str(tmp), "data": str(tmp / "data"), "greeting": "x"}
     monkeypatch.setattr(preview, "CAP", 2)
     capped = preview.preview(plan, values)
-    assert capped.inputs[0].capped
+    assert capped.inputs[0].count == preview.Censored(2)
     assert capped.inputs[0].describe() == "≥ 2 files"
     assert capped.tasks is None
     monkeypatch.setattr(preview, "CAP", 100)

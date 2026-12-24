@@ -363,6 +363,10 @@ class Plan:
     def line(self, n: int) -> str:
         return self.raw.splitlines()[n - 1].strip()
 
+    def code_line(self, n: int) -> str:
+        """Line `n` without its comment."""
+        return self.text.splitlines()[n - 1].strip()
+
     def missing(self) -> list[str]:
         return [v.name for v in self.variables if v.value is None]
 
