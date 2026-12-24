@@ -133,7 +133,7 @@ def _from_form(args: argparse.Namespace) -> config.Loaded | None:
     """
     if args.no_input:
         return None
-    plan = config.resolve(
+    plan = config.Plan.resolve(
         args.config, args.defines, forget=tuple(args.forget), reprompt=args.reprompt
     )
     if not (plan.missing() or args.interactive):
@@ -157,8 +157,8 @@ def _from_form(args: argparse.Namespace) -> config.Loaded | None:
         return None
     if typed is None:
         raise ScutError("aborted in the form; nothing was stored")
-    config.announce(plan)
-    loaded = config.apply(plan, typed)
+    plan.log_caveats()
+    loaded = plan.apply(typed)
     # In the scrollback, whatever the terminal does with the form: what was used,
     # and the command that does the same without asking.
     for name, value in loaded.variables.items():

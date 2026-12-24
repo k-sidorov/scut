@@ -34,7 +34,7 @@ def project(tmp_path):
 
 
 def plan_of(cfg: Path, *defines: str, **kw) -> config.Plan:
-    return config.resolve(cfg, list(defines), **kw)
+    return config.Plan.resolve(cfg, list(defines), **kw)
 
 
 def test_resolve_lists_every_variable_in_file_order_with_its_source(project):

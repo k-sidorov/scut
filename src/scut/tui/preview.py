@@ -12,7 +12,7 @@ variables in the ``[input.*]`` globs.  Arms need only the ``[program.*]`` and
 ``[factors]`` tables, which a missing value can change only from outside a
 string (``arm = [${arms}]``); so arms are counted from the config with every
 other missing value read as ``0``, as `config.declared_factor_names` reads it.
-Until every value is in and `config.apply` accepts them, the count is
+Until every value is in and `config.Plan.apply` accepts them, the count is
 labelled "if it builds".
 
 Each ``[dependency.*]``, each program's first token and the first token of
@@ -39,7 +39,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from scut.config import PLACEHOLDER, Plan, Refusal, ScutError, apply, fill
+from scut.config import PLACEHOLDER, Plan, Refusal, ScutError, fill
 from scut.dependencies import Note, inspect
 from scut.model import DependencySpec
 
@@ -414,7 +414,7 @@ def preview(
         return result
     try:
         typed = {v.name: values[v.name] for v in plan.variables if v.source != "define"}
-        apply(plan, typed)
+        plan.apply(typed)
     except (ScutError, Refusal, tomllib.TOMLDecodeError) as e:
         return dataclasses.replace(result, error=str(e).splitlines()[0])
     if cancelled():

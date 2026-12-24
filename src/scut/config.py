@@ -17,8 +17,8 @@ So substitution is textual, and there is deliberately no grammar for
 left to `tomllib`. What scut reads of the text is lexical, and each kind of
 thing it reads is one named group of a regex. `TOML_LEXEME` holds TOML's
 strings and comments, and `PLACEHOLDER` holds ``${name}``, the ``$$`` escape
-and an invalid ``${``. `resolve` and `apply` (which `load` calls in turn,
-and the build form separately) run these stages:
+and an invalid ``${``. `Plan.resolve` and `Plan.apply` (which `load` calls in
+turn, and the build form separately) run these stages:
 
 1. `uncommented` drops every comment, keeping every line, so a header that
    mentions ``$EXPERIMENT_RUN_DIR`` or a ``${name}`` asks for nothing. The
@@ -58,7 +58,7 @@ import tomllib
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Self
 
 from loguru import logger
 
@@ -281,6 +281,20 @@ class Variable:
 
 
 @dataclass(frozen=True, slots=True)
+class Loaded:
+    """A config file read, with the variables substituted into it."""
+
+    config: Config
+    #: Each variable's value, as substituted.
+    variables: dict[str, str]
+    #: Where each value came from: ``define``, ``stored`` or ``prompt``.
+    sources: dict[str, str]
+    #: The values asked for this time (at the prompt or in the form), for the
+    #: caller to store unless the build fails with an error; see `scut.variables`.
+    prompted: dict[str, str]
+
+
+@dataclass(frozen=True, slots=True)
 class Plan:
     """What a build of `config_path` would use, before anything is asked.
 
@@ -305,11 +319,115 @@ class Plan:
     unreferenced_stored: tuple[str, ...]
     store_file: Path
 
+    @classmethod
+    def resolve(
+        cls,
+        config_path: Path,
+        defines: list[str],
+        *,
+        forget: tuple[str, ...] = (),
+        reprompt: bool = False,
+    ) -> Self:
+        """-D -> stored, for every variable the config needs; nothing is asked or logged."""
+        from . import variables as vars_mod
+
+        defined = parse_defines(defines)
+        raw = config_path.read_text()
+        # The stages of the module docstring, in order.
+        text = uncommented(raw)
+        referenced = referenced_names(text, config_path)
+        stored = {k: v for k, v in vars_mod.load_stored(config_path).items() if k not in forget}
+        deferred = deferred_names(declared_factor_names(text, config_path))
+        names = [n for n in referenced if n not in deferred]
+        uses = _uses(text, set(names))
+        out = []
+        for n in names:
+            if n in defined:
+                out.append(Variable(n, defined[n], "define", uses[n]))
+            elif n in stored and not reprompt:
+                out.append(Variable(n, stored[n], "stored", uses[n]))
+            else:
+                out.append(Variable(n, None, "missing", uses[n], default=stored.get(n)))
+        return cls(
+            config_path=config_path,
+            raw=raw,
+            text=text,
+            variables=tuple(out),
+            defines=defined,
+            deferred=tuple(deferred),
+            unused_defines=tuple(sorted(set(defined) - set(referenced))),
+            unreferenced_stored=tuple(sorted(set(stored) - set(referenced))),
+            store_file=vars_mod.store_path(config_path),
+        )
+
     def line(self, n: int) -> str:
         return self.raw.splitlines()[n - 1].strip()
 
     def missing(self) -> list[str]:
         return [v.name for v in self.variables if v.value is None]
+
+    def apply(self, values: dict[str, str]) -> Loaded:
+        """This plan with `values` for its missing variables -> the config, and its variables.
+
+        A value in `values` for a variable that already has one overrides it, with
+        source ``prompt``: that is a form's edit of a stored value.  Raises
+        `ScutError` for anything still missing, or a variable shadowing a factor.
+        """
+        # In the order `tasks.json` has always recorded them: every -D, then stored
+        # values in file order, then what was typed.
+        variables = dict(self.defines)
+        sources = dict.fromkeys(self.defines, "define")
+        for v in self.variables:
+            if v.source == "stored" and v.name not in values:
+                assert v.value is not None  # noqa: S101 -- narrowing
+                variables[v.name], sources[v.name] = v.value, "stored"
+        for name, value in values.items():
+            if name not in self.defines:
+                variables[name], sources[name] = value, "prompt"
+        missing = [v for v in self.variables if v.name not in variables]
+        if missing:
+            raise ScutError(
+                f"{self.config_path} references variable(s) with no value: "
+                + ", ".join(f"${{{v.name}}} (line {v.lines[0]})" for v in missing)
+                + "\nsupply "
+                + " ".join(f"-D{v.name}=..." for v in missing)
+            )
+        raw_cfg = tomllib.loads(
+            substitute(self.text, variables, list(self.deferred), self.config_path)
+        )
+        cfg = validate(raw_cfg, self.config_path)
+
+        # A -D value for a factor would replace every level: `substitute` lets
+        # `variables` win over the deferred names.  Refuse rather than run that.
+        shadowed = sorted(set(variables) & set(cfg.factors))
+        if shadowed:
+            raise ScutError(
+                f"{shadowed} are [factors] in {self.config_path} but were also given a value "
+                f"({', '.join(sources[n] for n in shadowed)}) — that would replace every "
+                f"level; drop the -D, or rename the factor"
+            )
+        return Loaded(config=cfg, variables=variables, sources=sources, prompted=values)
+
+    def log_caveats(self) -> None:
+        """Log what may not be as the caller meant it: a ``-D`` nothing uses, each value
+        reused from an earlier build (a warning if it is a path that is gone), and
+        stored values no longer used.  Before anything is built."""
+        from . import variables as vars_mod
+
+        if self.unused_defines:
+            logger.warning(
+                f"-D value(s) {sorted(self.unused_defines)} were supplied but never "
+                f"referenced in {self.config_path} — check for a typo'd placeholder name"
+            )
+        for v in self.variables:
+            if v.source == "stored":
+                assert v.value is not None  # noqa: S101 -- narrowing
+                vars_mod.check_recollected(v.name, v.value, self.store_file)
+        if self.unreferenced_stored:
+            logger.debug(
+                f"stored value(s) {list(self.unreferenced_stored)} in {self.store_file} are not "
+                f"referenced by {self.config_path}; left in place"
+            )
 
 
 def _uses(text: str, names: set[str]) -> dict[str, tuple[int, ...]]:
@@ -321,122 +439,6 @@ def _uses(text: str, names: set[str]) -> dict[str, tuple[int, ...]]:
             if line not in found.setdefault(name, []):
                 found[name].append(line)
     return {n: tuple(v) for n, v in found.items()}
-
-
-def resolve(
-    config_path: Path,
-    defines: list[str],
-    *,
-    forget: tuple[str, ...] = (),
-    reprompt: bool = False,
-) -> Plan:
-    """-D -> stored, for every variable the config needs; nothing is asked or logged."""
-    from . import variables as vars_mod
-
-    defined = parse_defines(defines)
-    raw = config_path.read_text()
-    # The stages of the module docstring, in order.
-    text = uncommented(raw)
-    referenced = referenced_names(text, config_path)
-    stored = {k: v for k, v in vars_mod.load_stored(config_path).items() if k not in forget}
-    deferred = deferred_names(declared_factor_names(text, config_path))
-    names = [n for n in referenced if n not in deferred]
-    uses = _uses(text, set(names))
-    out = []
-    for n in names:
-        if n in defined:
-            out.append(Variable(n, defined[n], "define", uses[n]))
-        elif n in stored and not reprompt:
-            out.append(Variable(n, stored[n], "stored", uses[n]))
-        else:
-            out.append(Variable(n, None, "missing", uses[n], default=stored.get(n)))
-    return Plan(
-        config_path=config_path,
-        raw=raw,
-        text=text,
-        variables=tuple(out),
-        defines=defined,
-        deferred=tuple(deferred),
-        unused_defines=tuple(sorted(set(defined) - set(referenced))),
-        unreferenced_stored=tuple(sorted(set(stored) - set(referenced))),
-        store_file=vars_mod.store_path(config_path),
-    )
-
-
-@dataclass(frozen=True, slots=True)
-class Loaded:
-    """A config file read, with the variables substituted into it."""
-
-    config: Config
-    #: Each variable's value, as substituted.
-    variables: dict[str, str]
-    #: Where each value came from: ``define``, ``stored`` or ``prompt``.
-    sources: dict[str, str]
-    #: The values asked for this time (at the prompt or in the form), for the
-    #: caller to store unless the build fails with an error; see `scut.variables`.
-    prompted: dict[str, str]
-
-
-def apply(plan: Plan, values: dict[str, str]) -> Loaded:
-    """`plan` with `values` for its missing variables -> the config, and its variables.
-
-    A value in `values` for a variable that already has one overrides it, with
-    source ``prompt``: that is a form's edit of a stored value.  Raises
-    `ScutError` for anything still missing, or a variable shadowing a factor.
-    """
-    # In the order `tasks.json` has always recorded them: every -D, then stored
-    # values in file order, then what was typed.
-    variables = dict(plan.defines)
-    sources = dict.fromkeys(plan.defines, "define")
-    for v in plan.variables:
-        if v.source == "stored" and v.name not in values:
-            assert v.value is not None  # noqa: S101 -- narrowing
-            variables[v.name], sources[v.name] = v.value, "stored"
-    for name, value in values.items():
-        if name not in plan.defines:
-            variables[name], sources[name] = value, "prompt"
-    missing = [v for v in plan.variables if v.name not in variables]
-    if missing:
-        raise ScutError(
-            f"{plan.config_path} references variable(s) with no value: "
-            + ", ".join(f"${{{v.name}}} (line {v.lines[0]})" for v in missing)
-            + "\nsupply "
-            + " ".join(f"-D{v.name}=..." for v in missing)
-        )
-    raw_cfg = tomllib.loads(substitute(plan.text, variables, list(plan.deferred), plan.config_path))
-    cfg = validate(raw_cfg, plan.config_path)
-
-    # A -D value for a factor would replace every level: `substitute` lets
-    # `variables` win over the deferred names.  Refuse rather than run that.
-    shadowed = sorted(set(variables) & set(cfg.factors))
-    if shadowed:
-        raise ScutError(
-            f"{shadowed} are [factors] in {plan.config_path} but were also given a value "
-            f"({', '.join(sources[n] for n in shadowed)}) — that would replace every "
-            f"level; drop the -D, or rename the factor"
-        )
-    return Loaded(config=cfg, variables=variables, sources=sources, prompted=values)
-
-
-def announce(plan: Plan) -> None:
-    """Log what the build is about to rely on: unused ``-D``s, and every stored value
-    (an absolute path that is gone is a warning).  Before any prompt or form."""
-    from . import variables as vars_mod
-
-    if plan.unused_defines:
-        logger.warning(
-            f"-D value(s) {sorted(plan.unused_defines)} were supplied but never "
-            f"referenced in {plan.config_path} — check for a typo'd placeholder name"
-        )
-    for v in plan.variables:
-        if v.source == "stored":
-            assert v.value is not None  # noqa: S101 -- narrowing
-            vars_mod.check_recollected(v.name, v.value, plan.store_file)
-    if plan.unreferenced_stored:
-        logger.debug(
-            f"stored value(s) {list(plan.unreferenced_stored)} in {plan.store_file} are not "
-            f"referenced by {plan.config_path}; left in place"
-        )
 
 
 def load(
@@ -454,10 +456,10 @@ def load(
     file order and, per name, (``file:line``, that line) where it is first used;
     it returns a value for every name, or raises `CannotAsk`.  `forget` names
     stored values to ignore.  With `reprompt`, every stored value is asked again,
-    offered as the default.  This is `resolve`, the line prompts, then `apply`.
+    offered as the default.  This is `Plan.resolve`, the line prompts, then `Plan.apply`.
     """
-    plan = resolve(config_path, defines, forget=forget, reprompt=reprompt)
-    announce(plan)
+    plan = Plan.resolve(config_path, defines, forget=forget, reprompt=reprompt)
+    plan.log_caveats()
 
     prompted: dict[str, str] = {}
     missing = plan.missing()
@@ -484,7 +486,7 @@ def load(
             + " ".join(f"-D{n}=..." for n in missing)
             + (f" ({why_not})" if why_not else "")
         )
-    return apply(plan, prompted)
+    return plan.apply(prompted)
 
 
 # `[slurm]` and `[resource_limits]` are not here: a campaign that only runs
