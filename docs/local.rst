@@ -59,6 +59,22 @@ output and outcome are under ``experiments/latest/experiments/``; see
 :doc:`on-disk` for the layout. A new ``build`` creates a new numbered campaign.
 For a real experiment, replace the input and command and read :doc:`config`.
 
+Checking local capacity
+=======================
+
+Before choosing ``--jobs``, run ``scut doctor --json``. It reports physical cores
+within this process's CPU affinity alongside logical CPUs and current host memory,
+swap, load, and CPU pressure. Load and pressure are snapshots, not predictions of
+how busy the host will be when a scheduled run starts. CPU pressure measures time
+tasks have to wait for CPU :footcite:p:`kernel-psi`.
+
+For unattended runs, look for a reachable systemd user manager and enabled
+lingering. With lingering off, ``--todo`` explains how to keep timers running
+after logout; the doctor changes no settings. On cgroup v2 it also reports the
+user manager's available controllers and the user slice's local CPU and memory
+ceilings. A parent cgroup may impose a tighter limit :footcite:p:`kernel-cgroup-v2`.
+Facilities the machine does not expose are reported as unknown.
+
 Now
 ===
 
@@ -127,3 +143,5 @@ Why systemd rather than cron:
 - **Each schedule is its own pair of files**, not a line in a shared crontab.
 - **systemd can be asked what happened.** That is what lets ``schedule list``, or an
   agent, tell ``scheduled``, ``running``, ``done``, ``failed`` and ``missed`` apart.
+
+.. footbibliography::

@@ -10,13 +10,14 @@ turn a user's report into a test of their cluster.
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 from datetime import timedelta
 
 import pytest
 
 from scut import cli, doctor, host, limits, tasks
-from scut.doctor import Finding, Partition, Verdict
+from scut.doctor import Finding, Partition, Verdict, local
 from scut.doctor.machine import Failure, Machine, Timeout
 from scut.doctor.machine import run as run_command
 from scut.doctor.queries import WrapperQuery, config_seconds, parse_nodes, shortest_time_limit
@@ -235,18 +236,124 @@ def test_a_command_that_does_not_answer_is_unknown_not_a_crash(monkeypatch, caps
     assert _finding(report, "sacct")["verdict"] == "warn"
 
 
-def test_without_slurm_only_local_facts_are_gathered(monkeypatch, capsys):
-    calls = _fake(monkeypatch)
+def test_without_slurm_only_local_facts_are_gathered(monkeypatch, capsys, tmp_path):
+    uid = os.getuid()
+    paths = {
+        "proc/cpuinfo": "processor: 1\nmodel name: excluded\n\nprocessor: 2\nmodel name: allowed",
+        "proc/meminfo": "MemTotal: 32 kB\nMemAvailable: 16 kB\nSwapTotal: 8 kB\nSwapFree: 0 kB",
+        "proc/loadavg": "1.02 0.92 0.80 1/100 99",
+        "proc/pressure/cpu": "some avg10=2.00 avg60=1.00 avg300=0.25 total=2450",
+        "sys/devices/system/cpu/cpu2/topology/thread_siblings_list": "2,6",
+        "sys/devices/system/cpu/cpu6/topology/thread_siblings_list": "2,6",
+        "sys/fs/cgroup/test.slice/user.service/cgroup.controllers": "cpu memory pids",
+        "sys/fs/cgroup/test.slice/cpu.max": "50000 100000",
+        "sys/fs/cgroup/test.slice/memory.max": "max",
+    }
+    for name, value in paths.items():
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(value)
+    monkeypatch.setattr(local, "PROC", tmp_path / "proc")
+    monkeypatch.setattr(local, "SYS", tmp_path / "sys")
+    monkeypatch.setattr(os, "sched_getaffinity", lambda pid: {2, 6})
+    calls = _fake(
+        monkeypatch,
+        {
+            ("systemctl", "--user", "show", "--property=Version", "--value"): "260",
+            ("loginctl", "show-user", str(uid), "--property=Linger", "--value"): "no",
+            (
+                "systemctl",
+                "show",
+                f"user-{uid}.slice",
+                "--property=ControlGroup",
+                "--value",
+            ): "/test.slice",
+            (
+                "systemctl",
+                "show",
+                f"user@{uid}.service",
+                "--property=ControlGroup",
+                "--value",
+            ): "/test.slice/user.service",
+        },
+    )
     monkeypatch.setattr(host, "has_slurm", lambda: False)
     report = _report(capsys)
-    assert all(c[1:2] == ["-c"] for c in calls), calls
-    assert {f["topic"] for f in report["findings"]} == {
-        "host",
-        "wrapper python3",
-        "wrap.py",
-        "temporary dirs",
-    }
+    assert all(c[1:2] == ["-c"] or c[0] in {"systemctl", "loginctl"} for c in calls)
+    assert _finding(report, "local CPU")["value"] == "allowed; logical CPUs: 2; physical cores: 1"
+    assert _finding(report, "host memory")["value"] == (
+        "total: 32 kB; available: 16 kB; swap total: 8 kB; swap free: 0 kB"
+    )
+    assert _finding(report, "host load snapshot")["value"] == "1.02 / 0.92 / 0.80"
+    assert "avg10=2.00" in _finding(report, "host CPU pressure snapshot")["value"]
+    assert _finding(report, "systemd user manager")["value"] == "reachable"
+    assert _finding(report, "user lingering")["verdict"] == "warn"
+    assert _finding(report, "user manager controllers")["value"] == "cpu memory pids"
+    assert _finding(report, "user slice cpu.max")["value"] == "50000 100000"
+    assert _finding(report, "user slice memory.max")["value"] == "max"
     assert report["partitions"] == report["qos"] == report["associations"] == []
+    assert cli.main(["doctor", "--json", "--todo"]) == 0
+    todo = json.loads(capsys.readouterr().out)["todo"]
+    assert f"`sudo loginctl enable-linger {Machine().user}`" in next(
+        f["remedy"] for f in todo if f["topic"] == "user lingering"
+    )
+    assert all(f["verdict"] in {"warn", "unknown"} for f in todo)
+
+
+def test_local_doctor_unavailable_sources_are_unknown(monkeypatch, capsys, tmp_path):
+    _fake(monkeypatch, missing=("systemctl", "loginctl"))
+    monkeypatch.setattr(host, "has_slurm", lambda: False)
+    monkeypatch.setattr(local, "PROC", tmp_path)
+    monkeypatch.setattr(local, "SYS", tmp_path)
+
+    def no_affinity(pid):
+        raise OSError("not available")
+
+    monkeypatch.setattr(os, "sched_getaffinity", no_affinity)
+    report = _report(capsys)
+    for topic in (
+        "local CPU",
+        "host memory",
+        "host load snapshot",
+        "host CPU pressure snapshot",
+        "systemd user manager",
+        "user lingering",
+        "user manager controllers",
+        "user slice memory.max",
+        "user slice cpu.max",
+    ):
+        assert _finding(report, topic)["verdict"] == "unknown"
+    for topic, command in (
+        ("systemd user manager", "systemctl"),
+        ("user lingering", "loginctl"),
+        ("user manager controllers", "systemctl"),
+        ("user slice memory.max", "systemctl"),
+        ("user slice cpu.max", "systemctl"),
+    ):
+        assert _finding(report, topic)["note"].startswith(f"`{command}` could not be run")
+
+
+def test_a_unit_without_a_cgroup_is_unknown(monkeypatch):
+    # systemctl answers, with nothing, for a unit that is not running.
+    monkeypatch.setattr(os, "getuid", lambda: 1000)
+    _fake(
+        monkeypatch,
+        {
+            ("systemctl", "show", unit, "--property=ControlGroup", "--value"): ""
+            for unit in ("user-1000.slice", "user@1000.service")
+        },
+    )
+    monkeypatch.setattr(host, "has_slurm", lambda: False)
+    found = local.CgroupQuery()(Machine())
+    assert [f.verdict for f in found] == [Verdict.UNKNOWN] * 3
+
+
+def test_the_local_queries_say_nothing_on_a_slurm_host(monkeypatch):
+    calls = _fake(monkeypatch)  # a Slurm host
+    local_queries = [q for q in doctor.queries() if isinstance(q, local.LocalQuery)]
+    assert len(local_queries) == 5
+    assert [f for q in local_queries for f in q(Machine())] == []
+    assert calls == []
 
 
 def test_a_python_below_the_floor_is_reported_not_refused(monkeypatch, capsys):
