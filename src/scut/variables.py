@@ -123,7 +123,10 @@ def check_recollected(name: str, value: str, source: Path) -> None:
 def normalise(value: str) -> str:
     """``~`` expanded; an existing relative path made absolute, so the stored
     value survives a build from a different working directory."""
-    expanded = Path(value).expanduser()
+    try:
+        expanded = Path(value).expanduser()
+    except RuntimeError:  # `~name` for no such user: not a path, keep it as typed
+        return value
     if value and expanded.exists():  # Path("") is ".", which always exists
         return str(expanded.resolve())
     return value
