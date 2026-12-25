@@ -14,8 +14,9 @@ What it shows
 -------------
 
 - Before anything has run it shows the plan: every task, and the full command line of the
-  one under the cursor. ``/`` filters (``arm=run/seed=1``, ``set=hard``, ``state=failed``,
-  or words of the task id), so checking one task per arm takes a few keys.
+  one under the cursor. ``/`` filters (``arm=run/seed=1``, ``seed=1``, ``set=hard``,
+  ``state=failed|killed``, or words of the task id), so checking one task per arm takes a
+  few keys. See :ref:`view-filter`.
 - A task is named by one column per part of its id: ``program``, one column for each
   factor of the config (its name in the header, its level in the cell), ``set`` (the
   input set) and ``run`` (the run name). These come first, the same before and during a
@@ -36,6 +37,25 @@ What it shows
   you quit), and ``c`` runs ``scut collect``, each after showing you the command.
 - ``A`` (capital) runs ``scut abort``, on a Slurm machine, and is the one key that cannot be
   taken back; see below.
+
+.. _view-filter:
+
+Filtering
+---------
+
+A filter is a list of words and ``key=pattern`` terms, and a task is shown if it matches all
+of them, and the state tab. A word must be part of the task id. A pattern is a shell glob
+(``*``, ``?``, ``[...]``) for the whole value.
+
+The keys follow the columns: ``program``, each factor by its name, ``set``, ``run``,
+``state`` and ``node``. ``arm`` is the program and levels together
+(``arm=solve/seed=1``), and ``input`` the set and run name (``input=hard/i00*``). If a
+factor is called like one of the other keys (say ``node``), the key keeps its meaning and
+``factor.node=`` names the factor.
+
+``state=`` compares exactly, so ``state=failed`` leaves out killed tasks, which the
+"failed" tab includes. ``state=failed|killed`` takes both, and the viewer says so when you
+filter on one of them alone. Only ``state`` takes alternatives with ``|``.
 
 Aborting
 --------
@@ -88,7 +108,8 @@ Archiving
 ~~~~~~~~~
 
 An archive is a gzipped tar, the file ``tar czf dump.tgz <rundir>`` would make, for handing
-a run to someone else (see :doc:`handoff`). The screen asks where to write it and then shows
+a run to someone else (see :doc:`handoff`),
+looking into one job elsewhere, or analysing a subsample on your own machine. The screen asks where to write it and then shows
 a progress bar, the share done, the time left and how many entries of how many are written.
 The default is a file in ``/scratch/$USER`` if that directory exists and you can write to it,
 else in your home directory, always shown as an absolute path. It is never the directory

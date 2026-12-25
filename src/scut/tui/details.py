@@ -19,6 +19,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from scut.model import Task, TasksFile
+from scut.selection import factor_names
 from scut.snapshot.model import FINISHED, Snapshot, TaskView
 from scut.tasks import task_argv
 from scut.wrap import OUTCOME_FILE
@@ -40,16 +41,8 @@ class IdentityColumns:
 
     @classmethod
     def of(cls, views: Iterable[TaskView]) -> IdentityColumns:
-        """Read the factors off the arms rather than a config.
-
-        The viewer has only ``tasks.json``, and a campaign extended with new
-        arms may have gained a factor, which then shows blank for the older
-        tasks.  Distinct arms are few, tasks may be 10^5.
-        """
-        names: dict[str, None] = {}
-        for arm in {v.arm for v in views}:
-            names.update(dict.fromkeys(k for k, _ in arm.levels))
-        return cls(tuple(names))
+        """The columns for `views`: their factors are what a filter may name too."""
+        return cls(factor_names(views))
 
     @property
     def headers(self) -> tuple[str, ...]:

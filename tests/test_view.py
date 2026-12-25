@@ -412,6 +412,20 @@ def test_the_aborted_filter_shows_what_was_given_up_on(tmp_path):
     run_app(tasks_path, ["F"], check)  # backwards from `all`: the last filter
 
 
+def test_a_factor_filters_by_name_and_a_lone_state_gets_a_hint(tmp_path):
+    tasks_path = build_sleeper(tmp_path)
+
+    def check(app: ViewApp) -> None:
+        assert rows(app) == []  # nothing has been killed, or run at all
+        said = [n.message for n in app._notifications]
+        assert said == ["state=killed leaves out failed tasks; state=failed|killed takes both"]
+
+    typed = [
+        "equals_sign" if c == "=" else "space" if c == " " else c for c in "arm=y state=killed"
+    ]
+    run_app(tasks_path, ["slash", *typed, "enter"], check)
+
+
 def test_a_summary_is_said_to_be_where_the_outcomes_came_from(tmp_path):
     tasks_path = build_sleeper(tmp_path, seconds=0.1)
     local.run_local(tasks_path, jobs=2)  # ends with postprocess/1/summary.json

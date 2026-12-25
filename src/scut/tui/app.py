@@ -58,7 +58,7 @@ from textual.widgets import (
 from scut import __version__, archive, clock, host
 from scut import abort as scut_abort
 from scut.model import Task
-from scut.selection import FILTER_KEYS, STATE_FILTERS, TaskSelection
+from scut.selection import FILTER_KEYS, STATE_FILTERS, TaskSelection, factor_names
 from scut.snapshot.model import Arm, Snapshot, TaskView
 from scut.snapshot.poller import Poller
 from scut.tasks import task_argv
@@ -144,7 +144,10 @@ class ViewApp(App[int]):
             with TabPane("Tasks", id="tasks-tab"):
                 with Horizontal(id="filterbar"):
                     yield Static(id="states")
-                    yield Input(placeholder="filter: words, or arm=… state=… set=…", id="filter")
+                    yield Input(
+                        placeholder="filter: words, or column=… (state=, set=, a factor)",
+                        id="filter",
+                    )
                 yield DataTable(id="tasks", cursor_type="row", zebra_stripes=True)
                 yield Static(id="preview")
             with TabPane("Nodes", id="nodes-tab"):
@@ -284,7 +287,7 @@ class ViewApp(App[int]):
         if plan != self.plan_mode:
             self.plan_mode = plan
             self.query_one("#preview", Static).display = plan
-        selection = self._selection()
+        selection = self._selection(identity.factors)
         shown = [v for v in snap.tasks if selection(v)]
         rows: list[tuple[Any, ...]] = [
             (*identity.cells(v), str(v.index))
@@ -319,9 +322,9 @@ class ViewApp(App[int]):
                 table.move_cursor(row=0)
         self._update_preview()
 
-    def _selection(self) -> TaskSelection:
+    def _selection(self, factors: tuple[str, ...]) -> TaskSelection:
         """What the table shows now: the state tab and the typed filter."""
-        return TaskSelection.parse(self.query_text, STATE_FILTERS[self.state_filter])
+        return TaskSelection.parse(self.query_text, STATE_FILTERS[self.state_filter], factors)
 
     def _update_cells(self, table: DataTable[Any], rows: list[tuple[Any, ...]]) -> None:
         """The same tasks in the same order: change only the cells that differ.
@@ -442,13 +445,20 @@ class ViewApp(App[int]):
             self.query_text = event.value
             self._draw_states()
             self._draw_tasks()
-            q = TaskSelection.parse(event.value)
+            if self.snapshot is None:
+                return  # the factors are not known yet, and there is nothing to filter
+            factors = factor_names(self.snapshot.tasks)
+            q = self._selection(factors)
             if q.unknown:
-                keys = ", ".join(FILTER_KEYS)
+                keys = ", ".join(dict.fromkeys((*FILTER_KEYS, *factors)))
                 self.notify(f"unknown filter key(s) {', '.join(q.unknown)}; try {keys}")
 
     def on_input_submitted(self, event: Input.Submitted) -> None:
         if event.input.id == "filter":
+            # On Enter, not per keystroke: "state=failed|killed" passes through "state=failed".
+            tasks = () if self.snapshot is None else self.snapshot.tasks
+            if hint := self._selection(factor_names(tasks)).hint:
+                self.notify(hint)
             self._close_filter()
 
     def _close_filter(self) -> None:
