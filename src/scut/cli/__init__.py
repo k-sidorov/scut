@@ -100,13 +100,17 @@ def _source_commit() -> str | None:
 
 
 def cmd_build(args: argparse.Namespace) -> int:
-    loaded = config.load(
-        args.config,
-        args.defines,
-        ask=None if args.no_input else prompt.ask,
-        forget=tuple(args.forget),
-        reprompt=args.reprompt,
-    )
+    if args.interactive and args.no_input:
+        raise Refusal("-i shows a form and --no-input forbids asking; give one or the other")
+    loaded = _from_form(args)
+    if loaded is None:
+        loaded = config.load(
+            args.config,
+            args.defines,
+            ask=None if args.no_input else prompt.ask,
+            forget=tuple(args.forget),
+            reprompt=args.reprompt,
+        )
     # What was typed is stored unless the build failed with an error.  A typo
     # that globbed 0 files is a ScutError and is not kept; a refusal (a dirty
     # dependency, an extension that would change a task) declines values that
@@ -119,6 +123,61 @@ def cmd_build(args: argparse.Namespace) -> int:
         raise
     variables_mod.save_stored(args.config, loaded.prompted)
     return 0
+
+
+def _from_form(args: argparse.Namespace) -> config.Loaded | None:
+    """The build form (`scut.tui.form`), when it applies; None means: use the prompts.
+
+    It applies in a terminal, with the tui extra, when values are missing or
+    ``-i`` asks for it.  If it cannot start, the line prompts take over.
+    """
+    if args.no_input:
+        return None
+    plan = config.Plan.resolve(
+        args.config, args.defines, forget=tuple(args.forget), reprompt=args.reprompt
+    )
+    if not (plan.missing() or args.interactive):
+        return None
+    try:
+        from scut.tui import form
+    except ImportError:
+        if args.interactive:
+            logger.warning("-i needs the tui extra (Textual); asking at the prompt instead")
+        return None
+    if not form.available():
+        return None
+    try:
+        typed = form.ask(
+            plan,
+            title=f"scut build {args.config.name}: values for its ${{variables}}",
+            allow_dirty=args.allow_dirty,
+        )
+    except Exception as e:  # the form is a convenience: never let it block a build
+        logger.warning(f"the build form failed ({e!r}); asking at the prompt instead")
+        return None
+    if typed is None:
+        raise ScutError("aborted in the form; nothing was stored")
+    plan.log_caveats()
+    loaded = plan.apply(typed)
+    # In the scrollback, whatever the terminal does with the form: what was used,
+    # and the command that does the same without asking.
+    for name, value in loaded.variables.items():
+        print(f"  {name:<14s} {loaded.sources[name]:<7s} {value}", file=sys.stderr)
+    print(f"  equivalent: {_equivalent(args, loaded.variables)}", file=sys.stderr)
+    return loaded
+
+
+def _equivalent(args: argparse.Namespace, variables: dict[str, str]) -> str:
+    """``scut build ...`` with every value as a ``-D``: rerunning it asks nothing."""
+    import shlex
+
+    argv = ["scut", "build", str(args.config), *(f"-D{k}={v}" for k, v in variables.items())]
+    if args.extend:
+        argv += ["--extend", str(args.extend)]
+    argv += [
+        f for f in ("--allow-new-arms", "--allow-dirty") if getattr(args, f[2:].replace("-", "_"))
+    ]
+    return shlex.join(argv)
 
 
 def _build(
@@ -791,6 +850,13 @@ def _add_build_parser(sub: Subcommands) -> None:
     )
     b.add_argument(
         "--no-input", action="store_true", help="never prompt for a missing ${KEY}; fail instead"
+    )
+    b.add_argument(
+        "-i",
+        "--interactive",
+        action="store_true",
+        help="show the form for every ${KEY}, stored ones included, even if none is missing "
+        "(tui extra; SCUT_NO_TUI=1 for the line prompts)",
     )
     b.add_argument(
         "--forget",

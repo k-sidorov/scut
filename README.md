@@ -9,7 +9,7 @@ experiment; it deals with the cluster.
 
 ```bash
 uv tool install scut-cli             # or: pip install scut-cli; the command is `scut`
-uv tool install "scut-cli[tui]"      # instead, to also get `scut view` (needs Textual)
+uv tool install "scut-cli[tui]"      # instead, to also get `scut view` and the build form (Textual)
 
 scut build sweep.toml -Dhere=$PWD    # -> experiments/1/tasks.json, and latest -> 1
 scut plan                            # 12 tasks; here is exactly what task 1 will run
@@ -24,8 +24,9 @@ The package is called `scut-cli` and the command `scut`. Install `scut-cli`, not
 name on PyPI belongs to an unrelated project. scut needs Python 3.11 or newer, and installs
 into your own account, with no root and no system packages; [installing](https://scut.readthedocs.io/en/stable/install.html)
 has the details per cluster (DelftBlue, Monash M3, and what to do if yours is not there).
-The full-screen viewer (`scut view`) is an optional extra, `scut-cli[tui]`, so that the plain
-install stays small and fast; without it, `scut status --watch` does the same in plain text.
+The full-screen viewer (`scut view`) and the build form are an optional extra, `scut-cli[tui]`,
+so that the plain install stays small and fast; without it, `scut status --watch` does the same
+in plain text, and `scut build` asks for missing values line by line.
 
 scut runs on Linux: a cluster's login node, or your own Linux machine for local runs. On
 Windows, use it over ssh on the cluster, and for local runs inside WSL2; why it does not run

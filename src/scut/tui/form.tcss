@@ -1,0 +1,21 @@
+/* The layout of `scut build`'s form; see `BuildForm.CSS_PATH`. */
+Screen { height: auto; }
+#rows { height: auto; }
+#footer { height: auto; }
+.row { height: auto; margin-bottom: 1; }
+.head { height: 1; }
+.name { content-align: left middle; text-style: bold; }
+.source { width: 16; padding-left: 1; }
+.source.missing { color: $warning; }
+.source.stale { color: $error; text-style: bold; }
+.head Input { width: 1fr; height: 1; border: none; padding: 0 1; }
+.head Input:disabled { color: $text-muted; }
+.candidates { height: auto; }
+.used { color: $text-muted; height: auto; }
+/* One line per input however narrow the terminal: the tasks line repeats what is missing. */
+#summary { height: auto; text-wrap: nowrap; text-overflow: ellipsis; }
+#error { color: $error; text-style: bold; }
+.checks { height: auto; }
+.checks Static { width: 1fr; height: auto; }
+#actions { height: 1; margin-top: 1; }
+#actions Button { height: 1; min-width: 9; border: none; margin-right: 2; }

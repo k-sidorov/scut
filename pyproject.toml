@@ -153,8 +153,12 @@ min_confidence = 60
 ignore_names = [
     # Textual calls these by naming convention, and reads these class attributes.
     "compose", "on_*", "action_*", "key_*", "BINDINGS", "CSS_PATH", "TITLE",
-    # Textual widget properties that scut only assigns to.
-    "display", "disabled", "border_title",
+    # Textual's Suggester calls this on the build form's PathSuggester.
+    "get_suggestion",
+    # Textual asks a widget this before running one of its bindings.
+    "check_action",
+    # Textual widget properties (and styles) that scut only assigns to.
+    "display", "disabled", "border_title", "cursor_position", "padding", "max_height",
     # Fields of the tasks.json / manifest TypedDicts in model.py: written for the
     # wrapper, other scut versions and users' scripts to read (see model.py).
     "last_exit_code", "dependency_changed", "wrapper_python", "wrapper_path",
@@ -193,7 +197,7 @@ enable_error_code = [
 # tests/ is not a package (pytest puts it on sys.path), so its modules are
 # top-level; mypy patterns only glob after a dot, hence the list.
 module = [
-    "test_abort", "test_agent_help", "test_archive", "test_alerts", "test_rehearse", "test_briefing", "test_campaigns", "test_dependencies", "test_doctor", "test_entry", "test_factors", "test_golden",
+    "test_abort", "test_agent_help", "test_archive", "test_alerts", "test_rehearse", "test_briefing", "test_campaigns", "test_dependencies", "test_doctor", "test_entry", "test_factors", "test_form", "test_golden",
     "test_halt", "test_invariants", "test_limits", "test_nodes", "test_notify", "test_parsers",
     "test_placeholders", "test_postprocess", "test_products", "test_schedule", "test_schedule_systemd", "test_snapshot",
     "test_submit", "test_tally", "test_toolchain", "test_variables", "test_view", "test_wrap_floor", "test_writers",

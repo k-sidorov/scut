@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import ast
 import json
+import os
 import re
 import subprocess
 import sys
@@ -46,6 +47,24 @@ mem_per_cpu = 100
 #: Appended to a config whose test is about something else than the end of a
 #: campaign: no summary job, so no extra ``squeue``, sbatch or quota slot.
 NO_SUMMARY = "\n[postprocess]\nsummary = false\n"
+
+
+@pytest.fixture(scope="module")
+def module_state_home() -> str:
+    """The alert store's root as a fixture wider than one test sees it."""
+    return os.environ.get("XDG_STATE_HOME", "")
+
+
+def test_the_suite_stays_out_of_the_users_own_state(
+    module_state_home, tmp_path_factory, monkeypatch
+):
+    """A `monkeypatch.undo()` once sent a test's alerts to the developer's
+    store and webhook, and a module fixture registered its campaigns there."""
+    scratch = tmp_path_factory.getbasetemp()
+    assert Path(module_state_home).is_relative_to(scratch)
+    monkeypatch.undo()
+    for name in ("XDG_STATE_HOME", "XDG_CONFIG_HOME"):
+        assert Path(os.environ.get(name, "")).is_relative_to(scratch), name
 
 
 def test_version_is_dynamic():

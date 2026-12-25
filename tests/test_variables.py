@@ -377,3 +377,10 @@ def test_a_refused_extension_keeps_what_was_typed(project, monkeypatch):
     argv = ["build", str(cfg), f"-Droot={tmp}", "--forget", "greeting", "--extend", str(tasks)]
     assert cli.main(argv) == 1
     assert stored(cfg)["greeting"] == "bonjour"
+
+
+def test_a_tilde_that_names_no_user_is_kept_as_typed():
+    # Path("~?").expanduser() raises when there is no user "?"; the form
+    # normalises every key press, and crashed on it.
+    assert variables.normalise("~?") == "~?"
+    assert variables.normalise("~no-such-user-here/x") == "~no-such-user-here/x"

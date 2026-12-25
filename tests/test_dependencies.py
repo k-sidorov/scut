@@ -559,3 +559,71 @@ def test_extend_reports_every_difference_at_once(tmp_path, capsys):
     assert code == 1
     assert "[dependency.registry] differs" in out["error"]
     assert "solver.bin had sha256" in out["error"]
+
+
+# --- inspect: what the build form says before the build ---------------------
+
+
+def levels(notes: list[dependencies.Note]) -> list[str]:
+    return [n.level for n in notes]
+
+
+def test_inspect_says_where_the_tree_is_last(tmp_path):
+    repo = make_repo(tmp_path)
+    (repo / "solver.bin").chmod(0o755)
+    notes = dependencies.inspect(
+        "s", spec(git=str(repo), expect="v1", file=str(repo / "solver.bin")), allow_dirty=False
+    )
+    assert levels(notes) == ["ok"] * 4
+    assert [n.text for n in notes[:3]] == ["at its expect", "clean", "solver.bin is executable"]
+    commit = git(repo, "rev-parse", "HEAD")
+    assert notes[3].text.endswith(f"@ {commit[:12]} (v1) “one”")
+
+
+@pytest.mark.parametrize("allow_dirty", [False, True])
+def test_inspect_agrees_with_record_on_dirt(tmp_path, allow_dirty):
+    repo = make_repo(tmp_path)
+    (repo / "src.txt").write_text("edited\n")
+    notes = dependencies.inspect("s", spec(git=str(repo)), allow_dirty=allow_dirty)
+    dirt = notes[0]
+    assert dirt.text.startswith("dirty (in src.txt)")
+    if allow_dirty:
+        assert dirt.level == "warning"
+        dependencies.record({"s": spec(git=str(repo))}, allow_dirty=True)
+    else:
+        assert dirt.level == "error"
+        assert "the build will refuse" in dirt.text
+        with pytest.raises(Refusal):
+            dependencies.record({"s": spec(git=str(repo))})
+
+
+def test_inspect_agrees_with_record_on_expect(tmp_path):
+    repo = make_repo(tmp_path)
+    commit_two(repo)
+    for expect, says in (("v1", "but expect = 'v1' is"), ("nope", "names no commit")):
+        notes = dependencies.inspect("s", spec(git=str(repo), expect=expect), allow_dirty=False)
+        assert notes[0].level == "error"
+        assert says in notes[0].text
+        assert not notes[0].text.startswith("[dependency"), "shown under its name already"
+        with pytest.raises(Refusal):
+            dependencies.record({"s": spec(git=str(repo), expect=expect)})
+
+
+def test_inspect_flags_what_cannot_be_found_or_run(tmp_path):
+    (tmp_path / "data.bin").write_bytes(b"x")
+    notes = dependencies.inspect(
+        "s",
+        spec(
+            git=str(tmp_path / "nowhere"),
+            file=str(tmp_path / "data.bin"),
+            command=["no-such-program-here", "--version"],
+        ),
+        allow_dirty=False,
+    )
+    assert [(n.level, n.text.split(":")[0]) for n in notes] == [
+        ("error", "git"),
+        ("warning", "file"),
+        ("error", "command"),
+    ]
+    assert "not a directory" in notes[0].text
+    assert "not executable" in notes[1].text
