@@ -1,4 +1,4 @@
-"""Archiving run directories, with a progress bar (`scut.tui.archive` does the work)."""
+"""Archiving run directories, with a progress bar (`scut.archive` does the work)."""
 
 from __future__ import annotations
 
@@ -15,9 +15,15 @@ from textual.containers import Horizontal, Vertical
 from textual.screen import ModalScreen
 from textual.widgets import Button, Input, Label, Static
 
+from scut import archive
+from scut.archive import ArchiveJob, ArchiveResult, Cancelled, human_size, write
 from scut.config import ScutError
-from scut.tui import archive
-from scut.tui.archive import ArchiveJob, ArchiveResult, Cancelled, human_size, write
+
+
+def progress_bar(done: int, total: int, width: int = 40) -> str:
+    """``████████░░░░`` for done of total: drawn in text, so it reads in any theme."""
+    filled = width if total <= 0 else min(width, done * width // total)
+    return "█" * filled + "░" * (width - filled)
 
 
 class ArchiveScreen(ModalScreen[None]):
@@ -156,9 +162,7 @@ class ArchiveScreen(ModalScreen[None]):
         if 0 < done < total:
             seconds = (time.monotonic() - self._began) * (total - done) / done
             left = f"   about {int(seconds) // 60}:{int(seconds) % 60:02d} left"
-        self.query_one("#bar", Static).update(
-            Text(archive.progress_bar(done, total), style="green")
-        )
+        self.query_one("#bar", Static).update(Text(progress_bar(done, total), style="green"))
         self.query_one("#status", Static).update(f"{share}%   {done:,} of {total:,} entries{left}")
 
     def _failed(self, message: str) -> None:

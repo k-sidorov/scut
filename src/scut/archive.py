@@ -1,8 +1,9 @@
 """Archiving run directories for a hand-over, with progress.
 
 The hand-over of a suspicious run (or an arm, or a hard instance) is
-``tar czf dump.tgz <rundir>``; this is that, for the tasks `scut view` shows,
-so that filtering first and archiving after composes (`ArchiveJob.for_tasks`).
+``tar czf dump.tgz <rundir>``; this is that, for a selection of
+tasks (`scut.selection`), so that filtering first and archiving after composes
+(`ArchiveJob.for_tasks`).
 
 Why `tarfile` in a thread and not the ``tar`` command: progress.  `tarfile.add`
 calls its ``filter`` once per member, so a count of members is exact and free,
@@ -11,8 +12,8 @@ have to be parsed.  It is also an argv-less, shell-less way of writing the
 file, like the rest of scut.
 
 What it costs, because HPC staff look at login nodes: the compression runs in
-the viewer's own process, on the machine the viewer runs on, for as long as
-the archive takes, at one core and zlib level 6 (the default, 9, is several
+the caller's process (today the viewer's), on the machine it runs on, for as
+long as the archive takes, at one core and zlib level 6 (the default, 9, is several
 times slower for a few percent).  The counting pass before it only lists
 directories (``os.walk`` reads file types from the directory entries, no
 ``stat`` per file), which on Lustre or GPFS is the cheap half of the metadata
@@ -124,12 +125,6 @@ def git_root(path: Path) -> Path | None:
         if (parent / ".git").exists():
             return parent
     return None
-
-
-def progress_bar(done: int, total: int, width: int = 40) -> str:
-    """``████████░░░░`` for done of total: drawn in text, so it reads in any theme."""
-    filled = width if total <= 0 else min(width, done * width // total)
-    return "█" * filled + "░" * (width - filled)
 
 
 def is_pickle(name: str) -> bool:

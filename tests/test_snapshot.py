@@ -22,6 +22,7 @@ from test_schedule import build_sleeper, tasks_of
 
 from scut import cli
 from scut import clock as scut_clock
+from scut.selection import TaskSelection
 from scut.snapshot import poller as poller_module
 from scut.snapshot import views
 from scut.snapshot.model import (
@@ -743,12 +744,12 @@ def test_filters(tmp_path, monkeypatch, query, state, ids):
             task("p/arm=x/t/b", status="failed", exit_code=1, killed_by=9),
         ],
     )
-    q = details.Query.parse(query, state)
+    q = TaskSelection.parse(query, state)
     assert [v.id for v in snap.tasks if q(v)] == ids
 
 
 def test_unknown_filter_keys_are_reported():
-    assert details.Query.parse("color=red x").unknown == ("color",)
+    assert TaskSelection.parse("color=red x").unknown == ("color",)
 
 
 def _details_of(tasks_path: Path, index: int, **changes: Any) -> details.TaskDetails:

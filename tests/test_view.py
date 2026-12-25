@@ -17,14 +17,15 @@ from test_schedule import build_sleeper
 from textual.binding import Binding
 from textual.widgets import Button, Collapsible, DataTable, Input, Static
 
-from scut import abort, host
+from scut import abort, archive, host
+from scut.selection import STATE_FILTERS
 from scut.snapshot.model import Snapshot
 from scut.snapshot.poller import Poller
 from scut.submit import local
-from scut.tui import archive, details
+from scut.tui import details
 from scut.tui.app import ViewApp
 from scut.tui.modals.abort import AbortScreen
-from scut.tui.modals.archive import ArchiveScreen
+from scut.tui.modals.archive import ArchiveScreen, progress_bar
 from scut.tui.modals.command import CommandScreen
 from scut.tui.modals.task import DetailsScreen
 
@@ -405,7 +406,7 @@ def test_the_aborted_filter_shows_what_was_given_up_on(tmp_path):
     tasks_path = aborted_campaign(tmp_path)
 
     def check(app: ViewApp) -> None:
-        assert details.STATE_FILTERS[app.state_filter] == "aborted"
+        assert STATE_FILTERS[app.state_filter] == "aborted"
         assert rows(app) == ["sleep/arm=x/cases/b", "sleep/arm=y/cases/b"]
 
     run_app(tasks_path, ["F"], check)  # backwards from `all`: the last filter
@@ -560,3 +561,11 @@ def test_the_archive_screen_warns_about_a_git_repository_and_asks_twice(tmp_path
             await pilot.press("q")
 
     asyncio.run(main())
+
+
+@pytest.mark.parametrize(
+    ("done", "total", "bar"),
+    [(0, 10, "░" * 10), (5, 10, "█" * 5 + "░" * 5), (10, 10, "█" * 10), (0, 0, "█" * 10)],
+)
+def test_the_progress_bar_is_drawn_in_blocks(done, total, bar):
+    assert progress_bar(done, total, width=10) == bar
