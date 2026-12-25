@@ -145,7 +145,7 @@ src/scut/
   systemd.py         `submit --local --at` and `scut schedule`: user timers
   host.py            Slurm machine or not, and what that allows
   selection.py       which tasks someone means: the state tab and the filter
-  archive.py         a selection's run directories as a .tgz, for a hand-over
+  archive.py         a selection's run directories as a .tgz: to hand over, debug or analyse
   products.py        declared products: `produced`, `scut collect`
   postprocess.py     what runs at the end: summary.json, the [postprocess] command, generations, `latest` (run by submit/slurm.py and submit/local.py)
   nodes.py           which node ran what, from sacct

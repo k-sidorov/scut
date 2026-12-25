@@ -1,7 +1,7 @@
-"""Archiving run directories for a hand-over, with progress.
+"""Archiving run directories, with progress.
 
-The hand-over of a suspicious run (or an arm, or a hard instance) is
-``tar czf dump.tgz <rundir>``; this is that, for a selection of
+To hand a campaign over, to troubleshoot one job, or to analyse a subsample
+elsewhere, one wants ``tar czf dump.tgz <rundir>``; this is that, for a selection of
 tasks (`scut.selection`), so that filtering first and archiving after composes
 (`ArchiveJob.for_tasks`).
 
