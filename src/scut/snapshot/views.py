@@ -7,7 +7,7 @@ Pure: no file or process is touched.  The table of states is in
 from __future__ import annotations
 
 import socket
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import replace
 from datetime import datetime
 from typing import Any
@@ -67,8 +67,16 @@ def format_seconds(seconds: float) -> str:
     return f"{days}-{text}" if days else text
 
 
-def _settled(task: Task, out: Mapping[str, Any] | None) -> TaskView | None:
-    """A finished task's view, from its record or its outcome; None if it isn't."""
+def _settled(
+    task: Task, out: Mapping[str, Any] | None, oom_jobs: Collection[str]
+) -> TaskView | None:
+    """A finished task's view, from its record or its outcome; None if it isn't.
+
+    `oom_jobs` are the Slurm jobs known to have a step ended ``OUT_OF_MEMORY``.
+    One of them makes a ``done`` task ``done (oom)``: it stays done, since the
+    program exited 0 and may have written all it should, and whether that is
+    good enough is the user's call (#100).
+    """
     if task["status"] in ("done", "failed"):
         code, signal = task.get("exit_code"), task.get("killed_by")
     elif task["status"] == "submitted" and out is not None and not halted_outcome(out):
@@ -78,10 +86,12 @@ def _settled(task: Task, out: Mapping[str, Any] | None) -> TaskView | None:
         code, signal = out.get("exit_code"), out.get("signal")
     else:
         return None
+    oom = False
     if signal is not None:
         state, detail = "killed", f"signal {signal}"
     elif code == 0:
-        state, detail = "done", ""
+        oom = str(task.get("slurm_job_id") or "") in oom_jobs
+        state, detail = "done", "oom" if oom else ""
     else:
         state, detail = "failed", f"exit {code}"
     node, elapsed = "", ""
@@ -103,6 +113,7 @@ def _settled(task: Task, out: Mapping[str, Any] | None) -> TaskView | None:
         node=node,
         elapsed=elapsed,
         job_id=task.get("slurm_job_id"),
+        oom=oom,
     )
 
 
@@ -116,6 +127,7 @@ def task_view(  # noqa: PLR0911 -- one return per row of the docstring's table
     local_running: dict[str, str],
     now: datetime,
     read: bool = True,
+    oom_jobs: Collection[str] = frozenset(),
 ) -> TaskView:
     """One task's effective state; see the table in the module docstring.
 
@@ -131,7 +143,7 @@ def task_view(  # noqa: PLR0911 -- one return per row of the docstring's table
         state="pending",
         job_id=task.get("slurm_job_id"),
     )
-    settled = _settled(task, outcome)
+    settled = _settled(task, outcome, oom_jobs)
     if settled is not None:
         return replace(settled, index=i)
     if task["status"] == "aborted":

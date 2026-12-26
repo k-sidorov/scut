@@ -1,0 +1,30 @@
+# A child of the program is OOM-killed while the program survives and exits 0
+# (#100).  No [postprocess]: the end-of-campaign job still runs, and it is what
+# looks at the job's steps.
+#
+#   python3 check.py experiments/latest [sacct.txt]
+experiment_root = "${here}/experiments"
+
+# scut needs an input; this file is it, and the program ignores it ($0 of bash -c).
+[input.self]
+arguments = ["config", "path|${here}/sweep.toml"]
+
+# The child fills about 500 MB, which the job's 200 MB cannot hold (a zero-filled
+# bytearray would not do: untouched pages are not charged), so the OOM killer
+# takes it.  bash goes on, says so, and exits 0, as the solver of the issue did.
+[program.survivor]
+command = [
+  "bash", "-c",
+  "python3 -c 'b = bytearray(b\"x\") * (500 << 20); import time; time.sleep(2)'; echo \"child exited $?\"; exit 0",
+  "${input}",
+]
+
+[slurm]
+experiment_name = "rehearsal-oom-child"
+partition = "${partition}"
+account = "${account}"
+
+[resource_limits]
+time_limit_minutes = 3
+cpus = 1
+mem_per_cpu = 200

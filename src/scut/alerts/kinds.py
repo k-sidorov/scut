@@ -120,12 +120,14 @@ CATALOGUE: dict[str, Kind] = {
     "postprocess.finished": Kind(
         severity=Severity.INFO,
         parse=_postprocess("finished"),
-        means="the postprocess hook succeeded; its output is in `detail.directory`",
+        means="the postprocess hook succeeded; its output is in `detail.directory`; "
+        "`detail.oom` lists tasks that exited 0 although Slurm ended a step of their job "
+        "`OUT_OF_MEMORY` (then it is a warning, and a hook with no command sends it only for that)",
     ),
     "postprocess.failed": Kind(
         severity=Severity.ERROR,
         parse=_postprocess("failed"),
         means="the postprocess hook exited nonzero or was killed (the time limit, `scancel`); "
-        "see `detail.directory`",
+        "see `detail.directory`; `detail.oom` is as for `postprocess.finished`",
     ),
 }

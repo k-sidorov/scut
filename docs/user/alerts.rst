@@ -54,7 +54,10 @@ is standard-library only, and writes files that scut reads.
 **The postprocess hook.** Its job, on the node, records ``postprocess.finished`` when the
 hook succeeded and ``postprocess.failed`` when it did not (:doc:`../postprocess`), after
 its result is in place. A hook that did not run (a halted or cancelled campaign) records
-nothing.
+nothing. It is also where scut tells you what it noticed only once the work was done: tasks
+that exited 0 although Slurm ended a step of their job ``OUT_OF_MEMORY`` are listed in the
+alert's ``detail.oom``, and make a ``postprocess.finished`` a warning. A campaign with no
+hook command gets an alert only for that.
 
 **The local runner.** ``scut submit --local``, run by you or by a systemd timer, records
 ``campaign.finished`` when its last task ends, ``campaign.halted`` when a run halts, and

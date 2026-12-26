@@ -11,7 +11,10 @@ Versions before 0.8.0 were not published: their history is in git.
 ### Added
 
 - On a local host, `scut doctor` reports capacity, scheduling prerequisites and user slice limits.
-
+- On Slurm, scut reports tasks that exited 0 although Slurm ended a step of their job
+  `OUT_OF_MEMORY`, as when a child of the program is OOM-killed and the program survives.
+  They stay `done` and keep their products. `scut status` counts them, the end-of-campaign
+  job records them in `slurm_steps.json`, and its alert lists them.
 - `scut status` says what is happening now, and `scut status --watch` keeps saying it,
   refreshing in place with a bounded load on Slurm and on the filesystem.
 - `scut view` shows one campaign full-screen and live, with every task in a table and

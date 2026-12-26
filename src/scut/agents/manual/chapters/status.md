@@ -14,6 +14,11 @@ their meaning): `effective` counts tasks as `pending`, `interrupted`, `queued`, 
 - **`missing`** is submitted, gone from the queue, with no outcome: Slurm killed it
   (`missing` counts the kinds: `timeout`, `oom`, `node_fail`, `cancelled`, `unknown`).
   Report missing tasks to the user; scut cannot requeue them yet.
+- **`done` with `oom`**: `effective.done` still counts it. `oom` (a count, beside `effective`)
+  is the tasks that exited 0 although Slurm ended a step of their job `OUT_OF_MEMORY`: the OOM
+  killer took a child of the program. Their products exist and may be incomplete; tell the
+  user which (`postprocess/<N>/slurm_steps.json` lists them) and let them decide. Do not
+  rerun them on your own.
 - **`aborted`** is a task `scut abort` gave up on (`scut agent-help run`). The campaign is
   not resumed: the fix is a new `scut build`.
 - `arms` gives each arm's counts, and `arm_imbalance` is true when their completion
