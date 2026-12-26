@@ -27,7 +27,8 @@ asked at most every {floor}s whatever you press).
   q               quit
 
 Filters: words match the task id; key=glob matches a field:
-  arm=solve/seed=1   state=failed   set=hard   input=hard/i00*   node=gpu-*
+  arm=solve/seed=1   seed=1   set=hard   run=i00*   node=gpu-*
+  state=failed|killed   program=solve   input=hard/i00*
 
 Nothing here is saved: quit and reopen whenever.
 """

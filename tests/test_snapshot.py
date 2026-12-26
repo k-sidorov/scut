@@ -22,6 +22,7 @@ from test_schedule import build_sleeper, tasks_of
 
 from scut import cli
 from scut import clock as scut_clock
+from scut.selection import TaskSelection
 from scut.snapshot import poller as poller_module
 from scut.snapshot import views
 from scut.snapshot.model import (
@@ -743,12 +744,47 @@ def test_filters(tmp_path, monkeypatch, query, state, ids):
             task("p/arm=x/t/b", status="failed", exit_code=1, killed_by=9),
         ],
     )
-    q = details.Query.parse(query, state)
+    q = TaskSelection.parse(query, state)
     assert [v.id for v in snap.tasks if q(v)] == ids
 
 
+def test_every_column_that_names_a_task_is_a_filter_key():
+    view = TaskView(0, "solve/seed=1+set=a/hard/i1", Arm("solve", (("seed", "1"), ("set", "a"))),
+                    "hard/i1", "done")  # fmt: skip
+    columns = details.IdentityColumns.of([view])
+    factors = columns.factors
+    # By position, not by name: a factor "set" gives the table two "set" columns.
+    keys = ["program", *(f"factor.{f}" for f in factors), "set", "run"]
+    assert len(keys) == len(columns.headers)
+    for key, cell in zip(keys, columns.cells(view), strict=True):
+        selection = TaskSelection.parse(f"{key}={cell}", factors=factors)
+        assert not selection.unknown
+        assert selection(view), key
+    # A factor called like a built-in key: the key keeps its meaning.
+    assert TaskSelection.parse("set=hard", factors=factors)(view)
+    assert not TaskSelection.parse("set=a", factors=factors)(view)
+    assert TaskSelection.parse("seed=1", factors=factors)(view)
+    assert not TaskSelection.parse("seed=2", factors=factors)(view)
+
+
+@pytest.mark.parametrize(
+    ("text", "states", "hinted"),
+    [
+        ("state=failed", {"failed"}, True),
+        ("state=killed", {"killed"}, True),
+        ("state=failed|killed", {"failed", "killed"}, False),
+        ("state=done", {"done"}, False),
+    ],
+)
+def test_state_filters_are_exact_and_say_what_they_leave_out(text, states, hinted):
+    selection = TaskSelection.parse(text)
+    views = [TaskView(0, "p/s/i", Arm("p"), "s/i", s) for s in ("failed", "killed", "done")]
+    assert {v.state for v in views if selection(v)} == states
+    assert (selection.hint is not None) == hinted
+
+
 def test_unknown_filter_keys_are_reported():
-    assert details.Query.parse("color=red x").unknown == ("color",)
+    assert TaskSelection.parse("color=red x").unknown == ("color",)
 
 
 def _details_of(tasks_path: Path, index: int, **changes: Any) -> details.TaskDetails:

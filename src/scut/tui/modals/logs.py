@@ -12,7 +12,7 @@ from textual.screen import ModalScreen
 from textual.widgets import Label, OptionList
 from textual.widgets.option_list import Option
 
-from scut.tui.archive import human_size
+from scut.archive import human_size
 
 
 class LogPicker(ModalScreen[list[Path] | None]):

@@ -1,4 +1,4 @@
-"""What the viewer shows that is not a widget: filtering tasks, and one task in full.
+"""What the viewer shows that is not a widget: a task's columns, and one task in full.
 
 One task in full is a `TaskDetails`: its facts, factors, outcome, the
 dependencies its run checked, and its events, already parsed and formatted as
@@ -11,30 +11,18 @@ without a terminal; `scut.tui.app` only lays out what they return.
 
 from __future__ import annotations
 
-import fnmatch
 import json
 import signal
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
 
 from scut.model import Task, TasksFile
+from scut.selection import factor_names
 from scut.snapshot.model import FINISHED, Snapshot, TaskView
 from scut.tasks import task_argv
 from scut.wrap import OUTCOME_FILE
-
-#: The state tabs above the task table, in order; ``all`` shows every task.
-STATE_FILTERS = ("all", "failed", "missing", "running", "queued", "pending", "done", "aborted")
-
-#: ``key=pattern`` in a filter: which field of a `TaskView` it matches.
-FILTER_KEYS: dict[str, Callable[[TaskView], str]] = {
-    "arm": lambda v: str(v.arm),
-    "state": lambda v: v.state,
-    "input": lambda v: v.input,
-    "set": lambda v: v.input_set,
-    "node": lambda v: v.node,
-}
 
 
 @dataclass(frozen=True, slots=True)
@@ -53,16 +41,8 @@ class IdentityColumns:
 
     @classmethod
     def of(cls, views: Iterable[TaskView]) -> IdentityColumns:
-        """Read the factors off the arms rather than a config.
-
-        The viewer has only ``tasks.json``, and a campaign extended with new
-        arms may have gained a factor, which then shows blank for the older
-        tasks.  Distinct arms are few, tasks may be 10^5.
-        """
-        names: dict[str, None] = {}
-        for arm in {v.arm for v in views}:
-            names.update(dict.fromkeys(k for k, _ in arm.levels))
-        return cls(tuple(names))
+        """The columns for `views`: their factors are what a filter may name too."""
+        return cls(factor_names(views))
 
     @property
     def headers(self) -> tuple[str, ...]:
@@ -77,46 +57,6 @@ class IdentityColumns:
             view.input_set,
             view.run_name,
         )
-
-
-@dataclass(frozen=True, slots=True)
-class Query:
-    """Which tasks the table shows: the state tab and what was typed after ``/``.
-
-    A predicate on tasks: ``[v for v in tasks if query(v)]``.
-    """
-
-    #: The state tab (`STATE_FILTERS`); ``all`` keeps every state.
-    state: str = "all"
-    #: ``(key, glob)`` of every ``key=glob`` typed; each must match its field.
-    fields: tuple[tuple[str, str], ...] = ()
-    #: Every other word typed; each must be in the task id.
-    words: tuple[str, ...] = ()
-    #: Typed keys that are not in `FILTER_KEYS`, to say so rather than match nothing.
-    unknown: tuple[str, ...] = ()
-
-    @classmethod
-    def parse(cls, text: str, state: str = "all") -> Query:
-        """``arm=alpha/* state=failed i0017`` -> a `Query`.  Patterns are shell globs."""
-        fields, words, unknown = [], [], []
-        for token in text.split():
-            key, eq, pattern = token.partition("=")
-            if not eq:
-                words.append(token)
-            elif key in FILTER_KEYS:
-                fields.append((key, pattern))
-            else:
-                unknown.append(key)
-        return cls(state, tuple(fields), tuple(words), tuple(unknown))
-
-    def __call__(self, v: TaskView) -> bool:
-        # "failed" also means "killed": both ended badly, and both want a look.
-        wanted = {self.state, "killed"} if self.state == "failed" else {self.state}
-        if self.state != "all" and v.state not in wanted:
-            return False
-        return all(
-            fnmatch.fnmatchcase(FILTER_KEYS[key](v), pattern) for key, pattern in self.fields
-        ) and all(w in v.id for w in self.words)
 
 
 @dataclass(frozen=True, slots=True)

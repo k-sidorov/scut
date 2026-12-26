@@ -1,4 +1,4 @@
-"""Archiving run directories (`scut.tui.archive`): what goes in, and what it refuses."""
+"""Archiving run directories (`scut.archive`): what goes in, and what it refuses."""
 
 from __future__ import annotations
 
@@ -10,9 +10,9 @@ from pathlib import Path
 import pytest
 from test_schedule import build_sleeper
 
+from scut import archive
 from scut.config import ScutError
 from scut.submit import local
-from scut.tui import archive
 
 
 def job_for(tasks_path: Path, only: str = "") -> archive.ArchiveJob:
@@ -134,11 +134,3 @@ def test_a_path_in_a_git_repository_is_found(tmp_path):
     (tmp_path / "repo" / "deep" / "er").mkdir(parents=True)
     assert archive.git_root(tmp_path / "repo" / "deep" / "er") == (tmp_path / "repo").resolve()
     assert archive.git_root(tmp_path / "elsewhere") is None
-
-
-@pytest.mark.parametrize(
-    ("done", "total", "bar"),
-    [(0, 10, "░" * 10), (5, 10, "█" * 5 + "░" * 5), (10, 10, "█" * 10), (0, 0, "█" * 10)],
-)
-def test_the_progress_bar_is_drawn_in_blocks(done, total, bar):
-    assert archive.progress_bar(done, total, width=10) == bar
