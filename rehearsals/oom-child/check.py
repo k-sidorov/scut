@@ -5,7 +5,10 @@ the queue.  The campaign is sweep.toml's: one task whose program starts a child
 that outgrows the job's 200 MB, and survives the child's death (#100).  It
 passes when:
 
-- the task is ``done`` (it exited 0), and
+- the task exited 0, which is what scut calls ``done``.  Read from its
+  ``outcome.json``: under Slurm ``tasks.json`` still says ``submitted`` when the
+  job has left the queue, since only ``scut submit`` and a local run write
+  ``done`` into it.  And
 - ``postprocess/1/slurm_steps.json`` was written from a ``sacct`` that answered
   (``"sacct": "ok"``), and
 - it lists the task, with a step whose state is ``OUT_OF_MEMORY``.
@@ -16,8 +19,8 @@ task's log, which is a convenience: it is not required).
 Three ways not to pass, told apart in the line it prints:
 
 - ``NOT REPRODUCED``: the premise is missing on this cluster.  Either the task
-  did not end ``done`` (Slurm killed the whole step, so no outcome and no
-  claim to make), or the record says no step was ``OUT_OF_MEMORY``.  Nothing is
+  did not exit 0 (for instance, Slurm killed the whole step, so there is no
+  outcome and no claim to make), or the record says no step was ``OUT_OF_MEMORY``.  Nothing is
   wrong with scut; run the rehearsal where the bug was seen (Monash M3).
 - ``NO RECORD``: there is no ``slurm_steps.json``.  This is what master prints:
   it does not look at job steps.  A local run prints it too (``scut submit
@@ -48,8 +51,10 @@ def main(argv: list[str]) -> int:
         rows = [r.split("|") for r in Path(argv[2]).read_text().splitlines()[1:] if r]
         extra = ", sacct job state " + ", ".join(r[1] for r in rows if len(r) > 1)
 
-    if task["status"] != "done":
-        print(f"NOT REPRODUCED: the task ended {task['status']}, not done{extra}")
+    outcome_file = Path(task["run_dir"]) / "outcome.json"
+    outcome = json.loads(outcome_file.read_text()) if outcome_file.is_file() else {}
+    if outcome.get("exit_code") != 0:
+        print(f"NOT REPRODUCED: the task did not exit 0 (outcome: {outcome or 'none'}){extra}")
         return 1
     record_file = campaign / "postprocess" / "1" / "slurm_steps.json"
     if not record_file.is_file():

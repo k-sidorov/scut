@@ -28,7 +28,9 @@ What Slurm's documentation says, and what it does not
 * It does not say that a *step's* State is ``OUT_OF_MEMORY`` after the OOM
   killer took a child.  That is from the issue (Monash M3, scut 0.8.0rc1: the
   ``.0`` step was ``OUT_OF_ME+`` with ExitCode ``0:125``, and ``.batch`` and the
-  job ``FAILED`` ``1:0``).  `rehearsals/oom-child` measures it on a cluster.
+  job ``FAILED`` ``1:0``).  `rehearsals/oom-child` measures it on a cluster:
+  the same three states on DelftBlue, 2026-12-26, Slurm 26.05.2, with
+  ``TaskPluginParam`` unset (so no ``OOMKillStep``).
 """
 
 from __future__ import annotations
