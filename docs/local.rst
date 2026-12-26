@@ -89,6 +89,13 @@ Now
   core slow each other down, so each runs slower and its time is noisier. That is fine
   when runtimes do not matter (generating instances, say); when they are part of the
   result, stay at or below the number of cores the warning names.
+- For preprocessing or other work whose runtime you will not measure, use
+  ``--nice 10`` to let other work take the CPU first. Choose 1 to 19 (higher
+  means lower priority); if the runner is already below that priority, scut
+  keeps it there. Each task's wrapper and its children inherit the setting. It
+  works with ``--at`` as well: ``schedule list`` shows the request and the run's
+  JSON summary and ``tasks.json`` record the effective niceness. Omit the flag
+  for timing comparisons; schedule those for when the machine will be idle.
 - The order is the campaign's: an input's arms run next to each other, as on Slurm
   (:ref:`invariant 1 <invariants>`).
 - Ctrl-C stops the run the same way a deadline does (below): nothing is lost, and the

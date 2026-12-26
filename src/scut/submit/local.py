@@ -183,6 +183,7 @@ class RunSummary:
     finished_at: datetime | None = None
     #: The campaign's halt record, for outcome ``halted``.
     halt: HaltRecord | None = None
+    nice: int | None = None
 
     def to_json(self) -> dict[str, Any]:
         """The document ``scut schedule list`` and ``--json`` show; a field
@@ -191,6 +192,8 @@ class RunSummary:
             "tasks_path": str(self.tasks_path),
             "started_at": clock.iso(self.started_at),
         }
+        if self.nice is not None:
+            out["nice"] = self.nice
         if self.id:
             out["id"] = self.id
         out["outcome"] = str(self.outcome)
@@ -209,11 +212,17 @@ class RunSummary:
         return out
 
 
+def _effective_nice(requested: int | None) -> int | None:
+    """A local runner can only lower priority, including when already niced."""
+    return None if requested is None else max(requested, os.getpriority(os.PRIO_PROCESS, 0))
+
+
 def run_local(
     tasks_path: Path,
     *,
     limit: int | None = None,
     jobs: int = 1,
+    nice: int | None = None,
     until: datetime | None = None,
     not_after: datetime | None = None,
     schedule_id: str | None = None,
@@ -234,7 +243,8 @@ def run_local(
     # --- Phase 1: guards.  Nothing has been claimed yet, so a refusal here leaves
     # tasks.json untouched.  `summary` is the record of this run, replaced as we go.
     out_file = outcome.path(tasks_path, schedule_id) if schedule_id else None
-    summary = RunSummary(tasks_path, clock.now(), schedule_id, State.RUNNING)
+    nice = _effective_nice(nice)
+    summary = RunSummary(tasks_path, clock.now(), schedule_id, State.RUNNING, nice=nice)
 
     # The timer fired too late (machine was off or busy): skip rather than run
     # at a time the user did not choose.  Not a failure, hence exit 0.
@@ -302,6 +312,7 @@ def run_local(
             wrapper,
             halt.node_checks(data, tasks_path),
             jobs=jobs,
+            nice=nice,
             until=until,
             # fd 2: the programs' stdout must not corrupt the
             # JSON on ours.
@@ -309,7 +320,7 @@ def run_local(
         )
         # --- Phase 5: the hook, still under the lock; see _postprocess_locally.
         hook_code = _postprocess_locally(
-            data, tasks_path, result, child_stdout=2 if json_out else None
+            data, tasks_path, result, nice=nice, child_stdout=2 if json_out else None
         )
 
     # --- Phase 6: wrap-up, after the lock is released.
@@ -328,7 +339,12 @@ def run_local(
 
 
 def _postprocess_locally(
-    data: TasksFile, tasks_path: Path, result: LocalResult, *, child_stdout: int | None
+    data: TasksFile,
+    tasks_path: Path,
+    result: LocalResult,
+    *,
+    nice: int | None,
+    child_stdout: int | None,
 ) -> int:
     """Run the ``[postprocess]`` hook if it is due and the campaign has nothing
     left pending.  -> its exit code; 0 if it did not run.
@@ -360,7 +376,7 @@ def _postprocess_locally(
         return 0
     logger.info(f"running the postprocess hook, generation {generation}, in {directory}")
     code = _run_hook_process(
-        postprocess.wrapper_argv(data, tasks_path, generation, on_this_machine=True),
+        postprocess.wrapper_argv(data, tasks_path, generation, on_this_machine=True, nice=nice),
         str(directory),
         child_stdout,
     )
@@ -444,6 +460,7 @@ def _run_locally(  # noqa: PLR0912, PLR0915 -- one scheduling loop; splitting it
     checks: NodeChecks | None = None,
     *,
     jobs: int = 1,
+    nice: int | None = None,
     until: datetime | None = None,
     child_stdout: int | None = None,
 ) -> LocalResult:
@@ -512,7 +529,11 @@ def _run_locally(  # noqa: PLR0912, PLR0915 -- one scheduling loop; splitting it
             started_any = False
             while queue and len(running) < jobs:
                 t = queue.pop(0)
-                argv = task_argv(t, wrapper, checks)
+                if nice is None:
+                    t.pop("nice", None)  # a retry need not use its interrupted run's priority
+                else:
+                    t["nice"] = nice
+                argv = task_argv(t, wrapper, checks, nice=nice)
                 logger.debug(f"{t['id']}: {' '.join(argv)}")
                 t["started_at"] = clock.iso(clock.now())
                 running[start_one(argv, t["run_dir"], child_stdout, own_group=True)] = t

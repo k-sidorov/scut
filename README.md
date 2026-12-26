@@ -46,7 +46,7 @@ in this repository. What is where:
   [dependencies](https://scut.readthedocs.io/en/stable/dependencies.html), and the halts that keep a campaign on one version;
   [writing a parser](https://scut.readthedocs.io/en/stable/parsers.html).
 - **Running it**: [a campaign end to end](https://scut.readthedocs.io/en/stable/campaign.html); [running
-  locally](https://scut.readthedocs.io/en/stable/local.html), including a first small campaign, now or at a set time; [your
+  locally](https://scut.readthedocs.io/en/stable/local.html), now or at a set time (use `--nice 10` for background work when runtimes are not measured); [your
   settings and state](https://scut.readthedocs.io/en/stable/user/index.html): alerts (configuring mail, desktop, webhook or
   Slurm notifications in `alerts.toml`) and the registry of campaigns built on a machine;
   [chaining campaigns](https://scut.readthedocs.io/en/stable/chaining.html) (`collect`, `build --extend`); [timing on mixed
