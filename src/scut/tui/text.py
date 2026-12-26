@@ -20,7 +20,14 @@ def number(n: int) -> str:
 
 
 def counts_line(s: Snapshot) -> str:
-    parts = [f"{state} {number(s.effective[state])}" for state in STATES if s.effective.get(state)]
+    parts = []
+    for state in STATES:
+        if s.effective.get(state):
+            part = f"{state} {number(s.effective[state])}"
+            # Still done: Slurm ended a step of these OUT_OF_MEMORY (#100).
+            if state == "done" and s.oom:
+                part += f" ({number(s.oom)} oom)"
+            parts.append(part)
     line = "  ".join(parts)
     if s.missing:
         kinds = ", ".join(f"{k} {s.missing[k]}" for k in MISSING_KINDS if s.missing.get(k))

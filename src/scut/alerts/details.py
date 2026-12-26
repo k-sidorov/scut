@@ -588,6 +588,37 @@ class ScheduleEnded:
 
 
 @dataclass(frozen=True, slots=True)
+class OomRun:
+    """A task that exited 0 although Slurm ended a step of its job ``OUT_OF_MEMORY``
+    (`scut.slurm_steps`): what `PostprocessEnded` says of it."""
+
+    #: Its 1-based place in ``tasks.json``.
+    position: int
+    slurm_job_id: str
+    #: The ``oom_kill`` events its log reports; None if it has no such line.
+    oom_kill_events: int | None = None
+
+    def line(self) -> str:
+        events = "" if self.oom_kill_events is None else f", {self.oom_kill_events} oom_kill events"
+        return f"task {self.position} (job {self.slurm_job_id}{events})"
+
+    def to_json(self) -> dict[str, Any]:
+        return {
+            "position": self.position,
+            "slurm_job_id": self.slurm_job_id,
+            "oom_kill_events": self.oom_kill_events,
+        }
+
+    @classmethod
+    def from_json(cls, record: dict[str, Any]) -> OomRun | None:
+        """None for a record that is not one (another scut's, or damaged)."""
+        position, job = _int(record, "position"), _str(record, "slurm_job_id")
+        if position is None or job is None:
+            return None
+        return cls(position, job, _int(record, "oom_kill_events"))
+
+
+@dataclass(frozen=True, slots=True)
 class PostprocessEnded:
     """``postprocess.*``: how one generation of the postprocess hook ended
     (`scut.postprocess`).  A hook that did not run has no alert."""
@@ -601,6 +632,11 @@ class PostprocessEnded:
     signal: int | None = None
     #: The generation's directory: what the hook wrote, and its stdout and stderr.
     directory: str | None = None
+    #: What the hook saw of the campaign as a whole once it had ended: tasks that
+    #: exited 0 with a step Slurm ended OUT_OF_MEMORY (#100).  The first
+    #: `OOM_LISTED` of them; `oom_total` says how many there are.
+    oom: list[OomRun] = dataclasses.field(default_factory=list)
+    oom_total: int = 0
     unknown: dict[str, Any] = dataclasses.field(default_factory=dict)
 
     def _how(self) -> str:
@@ -610,11 +646,12 @@ class PostprocessEnded:
 
     def what(self) -> str:
         n = _or_unknown(self.generation)
+        oom = f"; {_oom_what(self.oom_total)}" if self.oom_total else ""
         if self.outcome == "finished":
-            return f"postprocess landed (generation {n})"
+            return f"postprocess landed (generation {n}){oom}"
         if self.outcome == "failed":
-            return f"postprocess failed (generation {n}, {self._how()})"
-        return f"postprocess ended ({self.outcome})"
+            return f"postprocess failed (generation {n}, {self._how()}){oom}"
+        return f"postprocess ended ({self.outcome}){oom}"
 
     def lines(self) -> list[str]:
         out = [f"generation: {_or_unknown(self.generation)}"]
@@ -622,6 +659,11 @@ class PostprocessEnded:
             out.append(f"failed: {self._how()}")
         if self.directory:
             out.append(f"directory: {self.directory}")
+        if self.oom_total:
+            out.append(_oom_what(self.oom_total))
+            out += [f"  {r.line()}" for r in self.oom]
+            if self.oom_total > len(self.oom):
+                out.append(f"  ... and {self.oom_total - len(self.oom)} more")
         return out
 
     def occasion(self) -> tuple[Span, ...]:
@@ -631,6 +673,25 @@ class PostprocessEnded:
 
     def report(self, campaign: CampaignRef | None) -> list[Block]:
         out: list[Block] = []
+        if self.oom_total:
+            listed = ", ".join(str(r.position) for r in self.oom)
+            more = (
+                ""
+                if self.oom_total <= len(self.oom)
+                else f" and {self.oom_total - len(self.oom)} more"
+            )
+            out.append(
+                Paragraph.of(
+                    Plain(f"{_oom_what(self.oom_total).capitalize()}: tasks {listed}{more}. "),
+                    Plain(
+                        "The OOM killer may have taken a child process of the program while "
+                        "the program itself survived, so their results may be incomplete; "
+                        "they are still "
+                    ),
+                    Code("done"),
+                    Plain(", and whether they are usable is for you to decide."),
+                )
+            )
         if self.directory:
             what = "Its output, " if self.outcome == "finished" else "Its output so far, "
             out.append(
@@ -651,19 +712,36 @@ class PostprocessEnded:
             "signal": self.signal,
             "directory": self.directory,
         }
-        return {**self.unknown, **{k: v for k, v in fields.items() if v is not None}}
+        out = {**self.unknown, **{k: v for k, v in fields.items() if v is not None}}
+        if self.oom_total:
+            out["oom"] = [r.to_json() for r in self.oom]
+            out["oom_total"] = self.oom_total
+        return out
 
     @classmethod
     def from_json(cls, record: dict[str, Any]) -> PostprocessEnded:
-        known = ["outcome", "generation", "exit_code", "signal", "directory"]
+        known = ["outcome", "generation", "exit_code", "signal", "directory", "oom", "oom_total"]
+        raw = record.get("oom")
+        runs = (
+            [OomRun.from_json(r) for r in raw if isinstance(r, dict)]
+            if isinstance(raw, list)
+            else []
+        )
+        oom = [r for r in runs if r is not None]
         return cls(
             outcome=_str(record, "outcome"),
             generation=_int(record, "generation"),
             exit_code=_int(record, "exit_code"),
             signal=_int(record, "signal"),
             directory=_str(record, "directory"),
+            oom=oom,
+            oom_total=max(_int(record, "oom_total") or 0, len(oom)),
             unknown=_unknown(record, known),
         )
+
+
+def _oom_what(total: int) -> str:
+    return f"{total} task{'s' if total != 1 else ''} had OOM kills although they exited 0"
 
 
 def _or_unknown(n: int | None) -> str:

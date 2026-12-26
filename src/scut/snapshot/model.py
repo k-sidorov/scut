@@ -99,6 +99,9 @@ class TaskView:
     node: str = ""
     elapsed: str = ""
     job_id: str | None = None
+    #: A ``done`` task with a step Slurm ended ``OUT_OF_MEMORY`` (`scut.slurm_steps`):
+    #: still done, and not a failure.
+    oom: bool = False
 
     @property
     def input_set(self) -> str:
@@ -203,6 +206,8 @@ class Snapshot:
     #: ``ok``, ``off`` (not asked), or why it is unavailable.
     slurm: str
     produced: int | None
+    #: How many ``done`` tasks have `TaskView.oom`.
+    oom: int
     #: Whether anything has run or been submitted: before that, ``view`` is a plan.
     started: bool
     #: This campaign's local schedules (`systemd.list_schedules`), if any were read.
@@ -232,4 +237,5 @@ class Snapshot:
             if self.backlog is None
             else {**asdict(self.backlog), "free": self.backlog.free},
             "slurm": self.slurm,
+            "oom": self.oom,
         }

@@ -228,7 +228,41 @@ It is read from the files, never from Slurm, so a hook cancelled by hand with ``
 reads as in flight until the next ``scut submit``. ``scut status --json`` has the same under
 ``postprocess``. A command that succeeded or failed raises ``postprocess.finished`` or
 ``postprocess.failed`` (:doc:`user/alerts`), from the node, as the result lands; a summary
-alone raises nothing.
+alone raises nothing, unless the job noticed something in the campaign (below).
+
+What it notices about the campaign
+==================================
+
+The job runs when every array has ended, so it is the first moment Slurm's accounting of the
+tasks is final, and it is where scut looks at what only shows once all the work is done. Today
+that is one thing: a task that exited 0 although Slurm ended a step of its job
+``OUT_OF_MEMORY``. When the OOM killer takes a child of the program and the program survives,
+the task writes its products, scut settles it as ``done``, and nothing in its own outcome
+says otherwise. Before the summary and the command, the job asks ``sacct`` about the steps of
+every task that is done (``sacct -j``, one call for many tasks, asked again if it fails) and
+writes ``postprocess/<n>/slurm_steps.json``:
+
+.. code-block:: json
+
+   {"format": 1, "generation": 1, "sacct": "ok", "arrays": ["64456331"], "checked": 18,
+    "oom": [{"task_id": "...", "position": 16, "slurm_job_id": "64456331_15",
+             "slurm_step_states": {"0": "OUT_OF_MEMORY", "batch": "FAILED"},
+             "oom_kill_events": 37}]}
+
+``oom_kill_events`` is read from the ``Detected N oom_kill events`` line in the task's log in
+``slurmlogs/``, and is ``null`` when there is none. A ``sacct`` that could not be read says so
+in ``"sacct"`` (``"unavailable: ..."``): an empty ``oom`` is then no answer, and not
+"nothing found". Your command can read the file, which exists before it starts. The tasks stay
+``done`` and keep their products: whether a result is still usable is for you to decide.
+
+If there is anything in ``oom``, the hook's alert says so: ``postprocess.finished`` becomes a
+warning and lists the tasks, and so does a summary-only hook, which raises nothing otherwise. A
+``postprocess.failed`` keeps its severity and carries the same list. The alert is raised by
+the job, after the command; if Slurm kills the job outright (the command ignores its SIGTERM
+past ``KillWait``, a node fails) there is no alert, as there is none of the hook's own, but the
+file is already written. ``scut status`` reads the file, and shows ``done 16 (2 oom)``
+(:doc:`campaign`). Which step states Slurm gives after an OOM kill is documented only in
+part :footcite:p:`slurm-sacct`; the rehearsal ``oom-child`` measures it on a cluster.
 
 If it failed
 ============

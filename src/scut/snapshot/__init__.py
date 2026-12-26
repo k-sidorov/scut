@@ -50,7 +50,10 @@ Effective states, per task:
 ``pending``     not started; ``interrupted`` if a local run cut it off
 ``running``     in ``squeue`` as running, or in flight in a local run
 ``queued``      in ``squeue`` as pending; `TaskView.detail` says why (Slurm's reason)
-``done``        exited 0 (from ``tasks.json``, or its ``outcome.json``)
+``done``        exited 0 (from ``tasks.json``, or its ``outcome.json``);
+                `TaskView.oom` if Slurm ended a step of its job
+                ``OUT_OF_MEMORY`` although the program survived (`scut.slurm_steps`):
+                still ``done``, counted as ``done (N oom)``
 ``failed``      exited nonzero
 ``killed``      ended by a signal (``killed_by``)
 ``missing``     submitted, not in ``squeue``, no ``outcome.json``: the wrapper
