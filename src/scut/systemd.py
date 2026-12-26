@@ -211,6 +211,11 @@ def _show(unit: str, *props: str) -> dict[str, str]:
     return out
 
 
+def enable_linger(user: str) -> str:
+    """The command that turns lingering on, as scut tells a human to run it."""
+    return f"sudo loginctl enable-linger {user}"
+
+
 def _preflight(check_linger: bool) -> None:
     if _systemctl("show-environment").returncode != 0:
         raise Refusal(
@@ -225,7 +230,7 @@ def _preflight(check_linger: bool) -> None:
         raise Refusal(
             f"lingering is off for {user}: user timers stop when {user} logs out, "
             f"so this schedule would silently never fire on an unattended machine",
-            f"a human should run `sudo loginctl enable-linger {user}` once; or pass "
+            f"a human should run `{enable_linger(user)}` once; or pass "
             f"--no-linger-check if this session will stay logged in until the run ends",
         )
 

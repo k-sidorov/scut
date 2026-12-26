@@ -22,10 +22,11 @@ Design rules:
   `scut.host`) only the local facts are reported.
 
 The package: `machine` runs the commands, `queries` asks one question each
-and says what it found (`Finding` s), and this module puts the answers
-together as a `Report`.  A report is written out as JSON (its data, for
-scripts and agents) or as a `scut.markup.Document` (for people), which any
-writer in `scut.writers` can show; the terminal gets `writers.Terminal`.
+and says what it found (`Finding` s), `local` asks the same way about runs
+without Slurm, and this module puts the answers together as a `Report`.  A
+report is written out as JSON (its data, for scripts and agents) or as a
+`scut.markup.Document` (for people), which any writer in `scut.writers` can
+show; the terminal gets `writers.Terminal`.
 
 The document is ordered for someone who will act on it, not for the queries:
 first a to-do list of every remedy, then the findings in one section per
@@ -47,6 +48,7 @@ from scut._version import __version__
 from scut.markup import Block, Bullets, Cell, Code, Document, Paragraph, Plain, Strong, Table
 from scut.writers import Terminal
 
+from .local import CgroupQuery, LoadQuery, MemoryQuery, ProcessorQuery, UserManagerQuery
 from .machine import Machine
 from .queries import (
     SINFO_QUERY,
@@ -94,6 +96,11 @@ def queries() -> tuple[Query, ...]:
         DefaultAccountQuery(),
         PartitionsQuery(),
         SacctQuery(),
+        ProcessorQuery(),
+        MemoryQuery(),
+        LoadQuery(),
+        UserManagerQuery(),
+        CgroupQuery(),
     )
 
 

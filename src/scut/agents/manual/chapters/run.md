@@ -51,7 +51,7 @@ scut submit --local [TASKS] --json --at WHEN [--until WHEN] [--jobs N]  # later
 - A scheduled run that cannot start within `--grace` (default 15m) of `--at` is
   **skipped**, not run late. That happens if the machine was off or asleep. Pass
   `--catch-up` only if the user explicitly wants it run late.
-- Pick `--jobs` from the machine and the user's wishes, not the maximum. A scheduled
+- Use `scut doctor --json` and the user's wishes to pick `--jobs`, not the maximum. A scheduled
   run usually happens while nobody is watching.
 - scut warns (on stderr) when `--jobs` is above the physical cores the run may use.
   If runtimes are part of the result, lower `--jobs` to that number; if they are not
