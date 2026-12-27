@@ -34,7 +34,6 @@ Type 'cp -r solver solver-dev && echo "# luby" >> solver-dev/solve.py' Enter
 Type 'git -C solver-dev commit -qam "Try another restart policy" && echo "# debug" >> solver-dev/solve.py' Enter
 Type "clear" Enter
 Sleep 2s
-Show
 
 Type "ls" Enter
 Sleep 2s
@@ -63,7 +62,6 @@ Sleep 500ms
 Type ":wq" Enter
 Sleep 1s
 
-Hide
 Type "clear" Enter
 Sleep 500ms
 Show
