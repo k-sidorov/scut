@@ -59,6 +59,15 @@ output and outcome are under ``experiments/latest/experiments/``; see
 :doc:`on-disk` for the layout. A new ``build`` creates a new numbered campaign.
 For a real experiment, replace the input and command and read :doc:`config`.
 
+The same steps, recorded: writing ``sweep.toml``, then the five commands.
+
+.. raw:: html
+
+   <video controls muted playsinline preload="metadata" style="width: 100%"
+          aria-label="Writing sweep.toml, then building, planning and running two tasks locally">
+     <source src="_static/first-campaign.mp4" type="video/mp4">
+   </video>
+
 Checking local capacity
 =======================
 

@@ -93,8 +93,15 @@ include = [
     "/LICENSE",
     "/README.md",
 ]
-# Local working notes under docs/ (see docs/conf.py's exclude_patterns).
-exclude = ["/docs/specs", "/docs/evaluations", "/docs/_build"]
+# Local working notes under docs/ (see docs/conf.py's exclude_patterns), and the
+# terminal recordings: they were 12 MB of the archive, and their tapes still ship.
+exclude = [
+    "/docs/specs",
+    "/docs/evaluations",
+    "/docs/_build",
+    "/docs/_static/*.gif",
+    "/docs/_static/*.mp4",
+]
 
 [tool.uv]
 # Rebuild a local (non-editable) install when the commit or tags move, not just
