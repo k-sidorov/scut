@@ -7,6 +7,8 @@ Slurm job array, submits it within your quota, captures a structured event strea
 and tells you afterwards which node each task actually landed on. You describe the
 experiment; it deals with the cluster.
 
+![`scut view` on a campaign of 13,020 tasks: progress per arm, filtering the task table, inspecting one task, and archiving the failed and killed runs](https://raw.githubusercontent.com/k-sidorov/scut/master/docs/_static/view.gif)
+
 ```bash
 uv tool install scut-cli             # or: pip install scut-cli; the command is `scut`
 uv tool install "scut-cli[tui]"      # instead, to also get `scut view` and the build form (Textual)
@@ -31,6 +33,24 @@ in plain text, and `scut build` asks for missing values line by line.
 scut runs on Linux: a cluster's login node, or your own Linux machine for local runs. On
 Windows, use it over ssh on the cluster, and for local runs inside WSL2; why it does not run
 on Windows itself is in [Linux only](https://scut.readthedocs.io/en/stable/linux-only.html).
+
+## Mistakes surface at build, not in the queue
+
+`scut build` writes the whole task list before anything is submitted, and writes none of it if
+the experiment does not add up:
+
+- a `${variable}` has no value: every missing one is listed, with its line;
+- the input globs expand to no tasks, or two inputs would get the same run name;
+- a dependency is missing, or a work tree is not at the version you `expect`;
+- a work tree has uncommitted changes, so that no commit would reproduce the campaign
+  (`--allow-dirty` records them anyway).
+
+With the `tui` extra, a build with missing values opens a form that runs these dependency
+checks and counts the tasks as you type:
+
+![The `scut build` form: it reports a checkout that is past the expected tag and has uncommitted changes, then builds 240 tasks from a clean one](https://raw.githubusercontent.com/k-sidorov/scut/master/docs/_static/build-form.gif)
+
+[Dependencies](https://scut.readthedocs.io/en/stable/dependencies.html) says what is pinned and when it is checked again.
 
 ## Documentation
 
