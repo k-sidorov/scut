@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import subprocess
 import time
 import uuid
@@ -382,6 +383,8 @@ def test_dry_run_json_changes_nothing(tmp_path, capsys, fake_systemd):
     ("argv", "slurm_host", "named"),
     [
         (["submit", "--at", "+1h"], True, "--at"),  # --at without --local
+        (["submit", "--nice", "10"], True, "--nice"),
+        (["submit", "--nice", "0"], True, "--nice"),
         (["submit", "--jobs", "2"], True, "--jobs"),  # local-only flag for Slurm
         (["submit", "--local", "--wake"], False, "--wake"),  # --at-only flag without --at
     ],
@@ -440,11 +443,60 @@ def test_local_run_records_done_failed_and_timestamps(tmp_path, capsys):
     capsys.readouterr()
     assert cli.main(["submit", "--local", str(tasks), "--json"]) == 1  # one cell fails
     out = json.loads(capsys.readouterr().out)  # child stdout kept off stdout
+    assert "nice" not in out
+    assert all("nice" not in task for task in tasks_of(tasks))
     assert out["outcome"] == "failed"
     assert (out["done"], out["failed"]) == (3, 1)
     by_id = {t["id"]: t for t in tasks_of(tasks)}
     assert by_id["sleep/arm=y/cases/b"]["status"] == "failed"
     assert all(t["started_at"] and t["finished_at"] for t in by_id.values())
+
+
+@pytest.mark.parametrize("scheduled", [False, True])
+def test_local_task_and_wrapper_use_requested_niceness(tmp_path, capsys, fake_systemd, scheduled):
+    tasks = build_sleeper(tmp_path, summary=False)
+    data = json.loads(tasks.read_text())
+    data["tasks"] = data["tasks"][:1]
+    data["tasks"][0]["command"] = [
+        "python3",
+        "-c",
+        "import json, os; from pathlib import Path; "
+        "(Path(os.environ['EXPERIMENT_RUN_DIR']) / 'priorities.json').write_text(json.dumps(["
+        "os.getpriority(os.PRIO_PROCESS, pid) for pid in (os.getppid(), 0)]))",
+    ]
+    tasks.write_text(json.dumps(data))
+    capsys.readouterr()
+    argv = ["submit", "--local", str(tasks), "--nice", "10", "--json"]
+    inherited = os.getpriority(os.PRIO_PROCESS, 0)
+    expected = max(10, inherited)
+    if scheduled:
+        assert cli.main([*argv, "--at", "+1h"]) == 0
+        plan = json.loads(capsys.readouterr().out)
+        assert cli.main(["schedule", "list"]) == 0
+        assert "nice=10" in capsys.readouterr().out
+        service = (systemd.unit_dir() / (plan["id"] + ".service")).read_text()
+        command = next(
+            line.removeprefix("ExecStart=")
+            for line in service.splitlines()
+            if line.startswith("ExecStart=")
+        )
+        subprocess.run(shlex.split(command), check=True)
+        summary = json.loads(Path(plan["outcome_file"]).read_text())
+    else:
+        assert cli.main(argv) == 0
+        summary = json.loads(capsys.readouterr().out)
+    [task] = tasks_of(tasks)
+    assert json.loads((Path(task["run_dir"]) / "priorities.json").read_text()) == [expected] * 2
+    assert summary["nice"] == task["nice"] == expected
+    assert os.getpriority(os.PRIO_PROCESS, 0) == inherited
+
+
+@pytest.mark.parametrize("value", [-1, 0, 20])
+def test_nice_refuses_before_running(tmp_path, capsys, value):
+    assert cli.main(["submit", "--local", "--nice", str(value), "--json"]) == 1
+    refusal = json.loads(capsys.readouterr().out)
+    assert "1..19" in refusal["error"]
+    assert refusal["remedy"]
 
 
 def test_jobs_run_in_parallel(tmp_path):

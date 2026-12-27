@@ -353,7 +353,7 @@ def _print_arrays(data: TasksFile) -> None:
         )
 
 
-_LOCAL_ONLY = ("at", "until", "jobs", "json")
+_LOCAL_ONLY = ("at", "until", "jobs", "nice", "json")
 _AT_ONLY = ("catch_up", "wake", "grace", "no_linger_check", "dry_run")
 
 
@@ -362,7 +362,7 @@ def _flag(name: str) -> str:
 
 
 def _used(args: argparse.Namespace, names: Iterable[str]) -> list[str]:
-    return [n for n in names if getattr(args, n) not in (None, False)]
+    return [n for n in names if getattr(args, n) is not None and getattr(args, n) is not False]
 
 
 def _check_slurm_options(args: argparse.Namespace) -> None:
@@ -373,7 +373,10 @@ def _check_slurm_options(args: argparse.Namespace) -> None:
         )
     used = _used(args, _LOCAL_ONLY + _AT_ONLY)
     if used:
-        raise Refusal(f"{', '.join(map(_flag, used))} only apply with --local")
+        raise Refusal(
+            f"{', '.join(map(_flag, used))} only apply with --local",
+            "omit those flags when submitting to Slurm",
+        )
 
 
 def _check_local_options(args: argparse.Namespace) -> None:
@@ -383,6 +386,11 @@ def _check_local_options(args: argparse.Namespace) -> None:
             raise Refusal(f"{', '.join(map(_flag, used))} only apply with --at")
     if (args.jobs or 1) < 1:
         raise Refusal("--jobs must be at least 1")
+    if args.nice is not None and not 1 <= args.nice <= 19:
+        raise Refusal(
+            "--nice must be in 1..19",
+            "omit --nice to keep the current priority; raising priority needs privileges",
+        )
     _warn_if_jobs_exceed_cores(args.jobs or 1)
     if args.at and args.postprocess:
         raise Refusal(
@@ -443,6 +451,7 @@ def _run_local_now(args: argparse.Namespace, tasks_path: Path) -> int:
         tasks_path,
         limit=args.limit,
         jobs=args.jobs or 1,
+        nice=args.nice,
         until=until,
         not_after=not_after,
         schedule_id=args.schedule_id,
@@ -459,7 +468,9 @@ def _schedule_local(args: argparse.Namespace, tasks_path: Path) -> int:
     # A relative or HH:MM --until counts from the start, not from now.
     until = clock.parse_when(args.until, base=at) if args.until else None
     grace = None if args.catch_up else clock.parse_duration(args.grace or systemd.DEFAULT_GRACE)
-    info = systemd.plan(tasks_path, at=at, until=until, jobs=jobs, grace=grace, wake=args.wake)
+    info = systemd.plan(
+        tasks_path, at=at, until=until, jobs=jobs, nice=args.nice, grace=grace, wake=args.wake
+    )
     if args.dry_run:
         units = info.pop("_units")
         if args.json:
@@ -538,6 +549,8 @@ def cmd_schedule_list(args: argparse.Namespace) -> int:
         return 0
     for s in found:
         counts = "  ".join(f"{k}={v}" for k, v in sorted(s["counts"].items()))
+        if "nice" in s:
+            counts += f"  nice={s['nice']}"
         print(f"{s['state']:<12s} {s['scheduled_for'] or '?':<26s} {s['id']}")
         print(f"{'':12s} {counts}  {s['tasks_path']}")
     return 0
@@ -924,6 +937,12 @@ def _add_submit_parser(sub: Subcommands) -> None:
         "(it is run automatically after new work; this is for a hook that failed)",
     )
     loc = s.add_argument_group("local runs", host.refused_here(needs_slurm=False))
+    loc.add_argument(
+        "--nice",
+        type=int,
+        metavar="N",
+        help="run local tasks at niceness N (1..19), never raising their priority",
+    )
     loc.add_argument("--jobs", type=int, metavar="N", help="tasks at once (default 1)")
     loc.add_argument(
         "--until",

@@ -774,6 +774,7 @@ def build_argparser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="mode", required=True)
 
     run_p = sub.add_parser("run")
+    run_p.add_argument("--nice", type=int, choices=range(1, 20))
     run_p.add_argument("--parser")
     run_p.add_argument("--redir", action="store_true")
     run_p.add_argument("--output-envs", action="store_true")
@@ -896,6 +897,10 @@ def main(argv: list[str] | None = None) -> int:
     args = build_argparser().parse_args(argv)
 
     if args.mode == "run":
+        if args.nice is not None:
+            # The program and its children inherit our priority at birth. Never
+            # raise it, even if the wrapper already runs at a higher niceness.
+            os.nice(max(0, args.nice - os.getpriority(os.PRIO_PROCESS, 0)))
         return _run(args)
 
     parser_mod = load_parser(args.parser)

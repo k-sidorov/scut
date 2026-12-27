@@ -103,6 +103,7 @@ def exec_argv(
     jobs: int,
     until: datetime | None,
     not_after: datetime | None,
+    nice: int | None = None,
     python: str | None = None,
 ) -> list[str]:
     """What the service runs.  Exposed so a test can run it exactly as systemd
@@ -119,6 +120,8 @@ def exec_argv(
         "--schedule-id",
         schedule_id,
     ]
+    if nice is not None:
+        argv += ["--nice", str(nice)]
     if until:
         argv += ["--until", iso(until)]
     if not_after:
@@ -136,6 +139,7 @@ def render_units(
     wake: bool,
     cwd: str,
     path_env: str,
+    nice: int | None = None,
 ) -> tuple[str, str]:
     """-> (service, timer) unit file text.  Pure, so it can be golden-tested."""
     log = _sd_escape(str(log_path(tasks_path, schedule_id)))
@@ -143,12 +147,14 @@ def render_units(
     if until:
         seconds = int((until - at + STOP_BACKSTOP).total_seconds())
         runtime = f"RuntimeMaxSec={seconds}\n"
+    nice_line = f"X-ScutNice={nice}\n" if nice is not None else ""
     service = (
         f"{MARKER}\n"
         "[Unit]\n"
         f"Description=scut local run of {_sd_escape(str(tasks_path))}\n"
         f"X-ScutTasks={_sd_escape(str(tasks_path))}\n"
         f"X-ScutScheduledFor={iso(at)}\n"
+        f"{nice_line}"
         "\n"
         "[Service]\n"
         "Type=exec\n"
@@ -248,6 +254,7 @@ def plan(
     jobs: int,
     grace: timedelta | None,
     wake: bool,
+    nice: int | None = None,
     current: datetime | None = None,
 ) -> dict[str, Any]:
     """Resolve everything a schedule needs, without touching systemd."""
@@ -271,7 +278,9 @@ def plan(
 
     schedule_id = make_id(data["slurm"].get("experiment_name", "run"), tasks_path, at)
     not_after = at + grace if grace is not None else None
-    argv = exec_argv(tasks_path, schedule_id, jobs=jobs, until=until, not_after=not_after)
+    argv = exec_argv(
+        tasks_path, schedule_id, jobs=jobs, nice=nice, until=until, not_after=not_after
+    )
     service, timer = render_units(
         schedule_id,
         tasks_path,
@@ -281,6 +290,7 @@ def plan(
         wake=wake,
         cwd=str(Path.cwd()),
         path_env=os.environ.get("PATH", ""),
+        nice=nice,
     )
     return {
         "id": schedule_id,
@@ -290,6 +300,7 @@ def plan(
         "not_after": iso(not_after),
         "until": iso(until),
         "jobs": jobs,
+        **({"nice": nice} if nice is not None else {}),
         "pending_tasks": pending,
         "log": str(log_path(tasks_path, schedule_id)),
         "outcome_file": str(outcome.path(tasks_path, schedule_id)),
@@ -375,6 +386,7 @@ class ScutUnit:
     tasks_path: Path
     #: ``X-ScutScheduledFor``: when the timer is set to fire, as ISO 8601.
     scheduled_for: str | None
+    nice: int | None = None
 
 
 def _scut_units() -> Iterator[ScutUnit]:
@@ -383,10 +395,16 @@ def _scut_units() -> Iterator[ScutUnit]:
         if MARKER not in service_f.read_text():
             continue
         keys = _read_x_keys(service_f)
+        # A missing or edited display field must not hide the rest of the schedules.
+        try:
+            nice = int(keys["X-ScutNice"])
+        except (KeyError, ValueError):
+            nice = None
         yield ScutUnit(
             id=service_f.stem,
             tasks_path=Path(keys.get("X-ScutTasks", "")),
             scheduled_for=keys.get("X-ScutScheduledFor"),
+            nice=nice,
         )
 
 
@@ -407,6 +425,7 @@ def list_schedules(tasks_filter: Path | None = None) -> list[dict[str, Any]]:
                 "id": sid,
                 "state": outcome.derive_state(run_outcome, service, timer),
                 "scheduled_for": unit.scheduled_for,
+                **({"nice": unit.nice} if unit.nice is not None else {}),
                 "tasks_path": str(tasks_path),
                 "counts": counts,
                 "outcome": run_outcome,

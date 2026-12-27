@@ -53,11 +53,13 @@ scut submit --local [TASKS] --json --at WHEN [--until WHEN] [--jobs N]  # later
   `--catch-up` only if the user explicitly wants it run late.
 - Use `scut doctor --json` and the user's wishes to pick `--jobs`, not the maximum. A scheduled
   run usually happens while nobody is watching.
-- scut warns (on stderr) when `--jobs` is above the physical cores the run may use.
-  If runtimes are part of the result, lower `--jobs` to that number; if they are not
-  (instance generation, preprocessing), the warning can be ignored. Tell the user either way.
-- Never schedule the same tasks.json twice for overlapping times. The second run
-  will just record `locked`.
+- If `--jobs` exceeds the physical cores, tell the user; reduce it for timing runs.
+  Otherwise the warning is informational.
+- For non-timing work (preprocessing, smoke tests) on a busy machine, use
+  `--nice 10` or higher and tell the user. For timing runs, omit `--nice`, use
+  `--at` when idle, and warn that other work distorts results. If unsure, ask.
+  Never use negative niceness, sudo or renice.
+- Do not schedule overlapping runs of one tasks.json: the second records `locked`.
 
 ## Checking on it
 

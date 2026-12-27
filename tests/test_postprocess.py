@@ -216,6 +216,20 @@ def test_a_second_run_with_nothing_new_does_not_run_it_again(tmp_path):
     assert sorted(p.name for p in (tasks.parent / "postprocess").iterdir()) == ["1", "latest"]
 
 
+def test_local_hook_uses_requested_niceness(tmp_path):
+    script = (
+        "import os, pathlib, sys; "
+        "pathlib.Path(sys.argv[1], 'priority').write_text(str(os.getpriority(os.PRIO_PROCESS, 0)))"
+    )
+    tasks = build(tmp_path, hook_config(script))
+    assert run_local(tasks, "--nice", "14") == 0
+    assert run_local(tasks, "--postprocess", "--nice", "7") == 0
+    inherited = os.getpriority(os.PRIO_PROCESS, 0)
+    for generation, requested in [(1, 14), (2, 7)]:
+        priority = tasks.parent / "postprocess" / str(generation) / "priority"
+        assert int(priority.read_text()) == max(requested, inherited)
+
+
 def test_postprocess_runs_it_again_as_a_new_generation(tmp_path):
     tasks = build(tmp_path, hook_config())
     assert run_local(tasks) == 0

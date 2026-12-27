@@ -318,11 +318,17 @@ def _system_python3() -> str:
 
 
 def task_argv(
-    task: Task, wrapper: WrapperInvocation | TasksFile, checks: NodeChecks | None = None
+    task: Task,
+    wrapper: WrapperInvocation | TasksFile,
+    checks: NodeChecks | None = None,
+    *,
+    nice: int | None = None,
 ) -> list[str]:
     """The exact argv the array runs for `task`; with `checks`, the wrapper
     halts the campaign when an expected file changed (see `scut.halt`)."""
     argv = [wrapper["wrapper_python"], wrapper["wrapper_path"], "run"]
+    if nice is not None:
+        argv += ["--nice", str(nice)]
     parser = task.get("parser")
     if parser:
         argv += ["--parser", parser]
