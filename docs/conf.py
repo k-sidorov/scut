@@ -48,6 +48,8 @@ exclude_patterns = ["_build", "specs", "evaluations"]
 
 html_theme = "furo"
 html_title = "scut"
+# The recordings (and the tape that makes them); view.rst embeds view.mp4 by its path.
+html_static_path = ["_static"]
 
 # Double backticks are literals throughout, as in the docstrings.
 default_role = "literal"

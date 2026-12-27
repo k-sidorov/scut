@@ -10,6 +10,18 @@ fast without it:
    uv tool install "scut-cli[tui]"   # the viewer needs Textual
    scut view                    # experiments/latest/tasks.json
 
+The recording below is a campaign of 13,020 tasks on DelftBlue: progress per arm, two
+filters on the task table, one of the failed or killed tasks they leave shown, opened in
+full, then an archive of all of those. Loading is cut out, and the archive's progress bar
+is sped up.
+
+.. raw:: html
+
+   <video controls muted loop playsinline preload="metadata" style="width: 100%"
+          aria-label="scut view: progress per arm, filtering tasks, archiving them">
+     <source src="_static/view.mp4" type="video/mp4">
+   </video>
+
 What it shows
 -------------
 

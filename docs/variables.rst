@@ -99,6 +99,16 @@ task starts, and the first token of the ``[postprocess]`` command, if the config
 which the campaign runs when it has ended (:doc:`postprocess`); the row says so too when the
 summary is on. Nothing is hashed or run until you build.
 
+Below, the form is first given a checkout that is one commit past the expected tag and has an
+uncommitted edit. It says both, and is then given a clean checkout, which builds.
+
+.. raw:: html
+
+   <video controls muted playsinline preload="metadata" style="width: 100%"
+          aria-label="The build form refusing a dirty checkout, then building from a clean one">
+     <source src="_static/build-form.mp4" type="video/mp4">
+   </video>
+
 Esc aborts and remembers nothing. After the build it prints the equivalent
 ``scut build ... -D...`` command, which builds the same without asking. ``-i`` shows the form
 even when nothing is missing, to review the remembered values; ``SCUT_NO_TUI=1`` keeps the
