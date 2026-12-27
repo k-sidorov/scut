@@ -6,7 +6,7 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 Versions before 0.8.0 were not published: their history is in git.
 
-## [Unreleased]
+## [0.8.1] - 2026-12-27
 
 ### Added
 
@@ -61,5 +61,6 @@ the documentation on Read the Docs, and the citation metadata.
   directories where they now are, instead of finishing with an empty summary and repointing
   `latest` at it.
 
-[Unreleased]: https://github.com/k-sidorov/scut/compare/v0.8.0...HEAD
+[Unreleased]: https://github.com/k-sidorov/scut/compare/v0.8.1...HEAD
+[0.8.1]: https://github.com/k-sidorov/scut/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/k-sidorov/scut/compare/v0.7.1...v0.8.0
