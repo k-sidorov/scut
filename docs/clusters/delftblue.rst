@@ -38,6 +38,11 @@ GPUs
    A batch job's ``--gpus-per-task`` reaches its ``srun`` step (Konstantin, 2026-12-30,
    ``gpu-v100``).
 
+Which card a job got
+   Inside a job ``CUDA_VISIBLE_DEVICES`` is 0 whichever card Slurm gave it
+   (``SLURM_JOB_GPUS`` 3 on ``gpu012``), and ``nvidia-smi`` shows that card only
+   (Konstantin, 2026-12-30).
+
 GPU limits
    ``MaxTime`` 2 days on ``gpu-v100`` and ``gpu-a100`` (``scontrol show partition``;
    Konstantin, 2026-12-30). QOS ``normal`` has no per-user GPU limit; the research

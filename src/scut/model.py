@@ -402,11 +402,13 @@ class ExpectedFile:
 
 @dataclass(frozen=True, slots=True)
 class NodeChecks:
-    """What the wrapper is told to check in each run; see `tasks.task_argv`."""
+    """What the wrapper is told to check, and note, in each run; see `tasks.task_argv`."""
 
     #: The campaign's ``HALTED.json``, absolute: a node starts the wrapper elsewhere.
     halt_file: Path
     expected: list[ExpectedFile]
+    #: The tasks ask for a GPU, so each run notes which it got.
+    record_gpus: bool = False
 
 
 @dataclass(frozen=True, slots=True)

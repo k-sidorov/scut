@@ -47,6 +47,7 @@ time_limit_minutes = 40
 cpus = 1
 mem_per_cpu = 4000
 gpus = 1                                     # optional: GPUs per task; locally only --jobs 1
+# (each run's outcome.json then has `gpus`: name and uuid; `scut nodes` lists them)
 
 [postprocess]                                # optional: runs once the campaign has finished
 command = ["python3", "report.py", "${summary_json}", "--out", "${postprocess_dir}/results.csv"]

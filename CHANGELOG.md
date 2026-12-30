@@ -17,6 +17,8 @@ Versions before 0.8.0 were not published: their history is in git.
   must set `partition`.
 - A wrapper that never starts on a node now leaves the task `failed`, with a
   `wrapper.unstarted` alert, instead of `submitted`.
+- Each run of a GPU task records its GPU's name and UUID in `outcome.json`, and
+  `scut nodes` lists them.
 - A new example, `examples/nbody-gpu`.
 
 ### Changed

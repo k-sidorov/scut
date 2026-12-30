@@ -456,6 +456,47 @@ def dump_metadata(ctx: Context, output_envs: bool = False) -> None:
                 f.write(f"{k}={v}\n")
 
 
+#: How long one ``nvidia-smi`` may take: it can hang on a sick GPU, and the
+#: program waits for it.
+NVIDIA_SMI_TIMEOUT_S = 10
+GPU_QUERY = ["nvidia-smi", "--query-gpu=name,uuid", "--format=csv,noheader"]
+
+
+def visible_gpus() -> list[dict[str, str]] | None:
+    """The GPUs ``nvidia-smi`` shows this run, ``name`` and ``uuid``; None if it
+    could not say, which never stops the run.
+
+    By UUID, not index: inside a job the index starts at 0 whichever card it is
+    (DelftBlue, 2026-12-30: ``SLURM_JOB_GPUS=3``, ``CUDA_VISIBLE_DEVICES=0``).
+    Where Slurm confines a job to its devices these are the run's own; on a
+    machine that does not, they are every GPU there.
+    """
+    why = ""
+    for attempt in range(1, READ_ATTEMPTS + 1):
+        try:
+            r = subprocess.run(
+                GPU_QUERY,
+                capture_output=True,
+                text=True,
+                timeout=NVIDIA_SMI_TIMEOUT_S,
+                check=False,
+            )
+        except FileNotFoundError:
+            why = "nvidia-smi not found"
+            break
+        except (OSError, subprocess.TimeoutExpired) as e:
+            why = repr(e)
+        else:
+            if r.returncode == 0:
+                rows = [line.rsplit(",", 1) for line in r.stdout.splitlines() if "," in line]
+                return [{"name": name.strip(), "uuid": uuid.strip()} for name, uuid in rows]
+            why = f"exit {r.returncode}: {(r.stderr or r.stdout).strip()}"
+        if attempt < READ_ATTEMPTS:
+            time.sleep(READ_PAUSE_S)
+    print(f"scut-wrap: not recording the GPU: {why}", file=sys.stderr)
+    return None
+
+
 def clear_outcome(run_dir: Path, products: Iterable[str]) -> None:
     """Remove the previous run's sentinel and products before this one starts.
 
@@ -633,6 +674,7 @@ def write_outcome(
     started_at_us: int | None = None,
     program: Context | None = None,
     unreadable: Iterable[Unreadable] = (),
+    gpus: list[dict[str, str]] | None = None,
 ) -> dict[str, Any]:
     """Check the products and write ``outcome.json``, last and atomically.
 
@@ -689,6 +731,8 @@ def write_outcome(
     if program is not None:
         outcome["program_started_at_us"] = program.program_started_at_us
         outcome["program_exited_at_us"] = program.program_exited_at_us
+    if gpus is not None:
+        outcome["gpus"] = gpus
     dependencies = {e.name: {"path": e.path, "sha256": e.sha256} for e in checked}
     if dependencies:
         outcome["dependencies"] = dependencies
@@ -794,6 +838,9 @@ def build_argparser() -> argparse.ArgumentParser:
     run_p.add_argument("--parser")
     run_p.add_argument("--redir", action="store_true")
     run_p.add_argument("--output-envs", action="store_true")
+    run_p.add_argument(
+        "--record-gpus", action="store_true", help="note the run's GPUs in outcome.json"
+    )
     run_p.add_argument("--run-dir", default=None)
     run_p.add_argument(
         "--product",
@@ -880,6 +927,7 @@ def _run(args: argparse.Namespace) -> int:
     ctx = Context(run_dir, cmd)
     dump_metadata(ctx, output_envs=args.output_envs)
     parser_mod = load_parser(args.parser) if args.parser else None
+    gpus = visible_gpus() if args.record_gpus else None  # not in the program's time
     ctx.program_started_at_us = now_us()
     try:
         code = run_live(ctx, parser_mod, cmd, redir=args.redir)
@@ -903,6 +951,7 @@ def _run(args: argparse.Namespace) -> int:
         started_at_us=started_at_us,
         program=ctx,
         unreadable=checks.unreadable,
+        gpus=gpus,
     )
     if changed:
         return HALT_EXIT

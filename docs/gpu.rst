@@ -29,8 +29,11 @@ What differs from a CPU campaign
 - **The job at the end needs a partition** (:doc:`postprocess`), so that it does not sit
   on a GPU node without using the GPU.
 - **A local run takes one task at a time** (``--jobs 1``): scut assigns no devices.
-- **Which GPU a task got is not recorded** yet. ``scut nodes`` names the node; print the
-  device from your program if you need it.
+- **Each run records its GPU.** ``outcome.json`` has ``gpus``, a list of ``name`` and
+  ``uuid`` as ``nvidia-smi`` shows them to the run, and ``scut nodes`` adds the columns
+  ``gpu`` and ``gpu_uuid`` to ``nodes.tsv``. Where Slurm confines a job to its devices,
+  as DelftBlue does, these are the run's own; on a machine that does not, a local one
+  included, they are every GPU there. A MIG slice is listed as its whole card.
 - **Timings are comparable within one GPU model.** Keep a campaign on one partition that
   has one kind of card.
 

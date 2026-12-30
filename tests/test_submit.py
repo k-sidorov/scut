@@ -19,11 +19,12 @@ import pytest
 from loguru import logger
 from test_toolchain import MINIMAL_CONFIG, NO_SUMMARY
 
-from scut import alerts, cli, host, limits
+from scut import alerts, cli, halt, host, limits, wrap
 from scut.config import Refusal, ScutError
 from scut.model import ResourceLimits, SlurmSpec
 from scut.submit import slurm
 from scut.submit.slurm import _array_task_count, current_submitted_count
+from scut.tasks import task_argv
 
 
 @pytest.mark.parametrize(
@@ -908,3 +909,45 @@ def test_other_ends_are_not_taken_for_a_wrapper_that_never_started(tmp_path, scr
     with contextlib.suppress(slurm.RunFailedError):
         slurm.run_one(["/bin/sh", "-c", script], str(run_dir))
     assert not (run_dir / "outcome.json").exists()
+
+
+# --------------------------------------------------------------------------
+# which GPU a run got
+# --------------------------------------------------------------------------
+
+
+def _fake_nvidia_smi(tmp_path, monkeypatch, script: str) -> None:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "nvidia-smi").write_text(f"#!/bin/sh\n{script}\n")
+    (bin_dir / "nvidia-smi").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}:{os.environ['PATH']}")
+
+
+def test_a_gpu_run_records_its_card(tmp_path, monkeypatch):
+    _fake_nvidia_smi(tmp_path, monkeypatch, 'echo "NVIDIA A100 80GB PCIe, GPU-c63f"')
+    run_dir = tmp_path / "run"
+    args = ["run", "--record-gpus", "--run-dir", str(run_dir), "--", "true"]
+    assert wrap.main(args) == 0
+    outcome = json.loads((run_dir / "outcome.json").read_text())
+    assert outcome["gpus"] == [{"name": "NVIDIA A100 80GB PCIe", "uuid": "GPU-c63f"}]
+
+
+def test_a_gpu_that_cannot_be_named_does_not_stop_the_run(tmp_path, monkeypatch, capsys):
+    _fake_nvidia_smi(tmp_path, monkeypatch, "echo broken >&2; exit 9")
+    monkeypatch.setattr(wrap, "READ_PAUSE_S", 0)
+    run_dir = tmp_path / "run"
+    assert wrap.main(["run", "--record-gpus", "--run-dir", str(run_dir), "--", "true"]) == 0
+    assert "gpus" not in json.loads((run_dir / "outcome.json").read_text())
+    assert "not recording the GPU: exit 9: broken" in capsys.readouterr().err
+
+
+def test_only_gpu_campaigns_ask_the_wrapper_for_the_card(tmp_path):
+    tasks = _sleeper(tmp_path)
+    data = json.loads(tasks.read_text())
+    task = data["tasks"][0]
+    plain = task_argv(task, data, halt.node_checks(data, tasks))
+    data["resource_limits"]["gpus"] = 1
+    asked = task_argv(task, data, halt.node_checks(data, tasks))
+    assert "--record-gpus" not in plain
+    assert asked.index("--record-gpus") < asked.index("--")

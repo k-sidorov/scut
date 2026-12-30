@@ -4,7 +4,7 @@ Run as ``python3 check.py <campaign dir> [<sacct file>]`` once every job has lef
 the queue.  It passes when:
 
 - each of the three runs has an ``outcome.json``, and its ``stdout`` lists
-  exactly one GPU;
+  exactly one GPU, the one its ``outcome.json`` records;
 - tasks 1 and 2 exited 0, and task 3, which outlasts the time limit, records
   ``signal`` 15;
 - no two runs overlapped, although they are in two arrays: ``max_running = 1``
@@ -41,6 +41,9 @@ def run_problems(position: int, run_dir: Path) -> tuple[list[str], tuple[int, in
     ]
     if len(gpus) != 1:
         problems.append(f"task {position}: saw {len(gpus)} GPUs, wanted 1")
+    recorded = [g.get("uuid", "") for g in outcome.get("gpus") or []]
+    if len(recorded) != 1 or not any(recorded[0] in line for line in gpus):
+        problems.append(f"task {position}: outcome.json records {recorded}, not the GPU it saw")
     if position == 3:
         if outcome.get("signal") != 15:
             problems.append(f"task 3: signal {outcome.get('signal')}, wanted 15 at the limit")
