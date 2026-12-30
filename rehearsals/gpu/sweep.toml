@@ -3,7 +3,7 @@
 # on a CPU partition.
 #
 # Fill in a GPU partition and a CPU one, e.g. on DelftBlue:
-#   -Dpartition=gpu-v100 -Dcpu_partition=compute-p2 -Daccount=...
+#   -Dpartition=compute-p2 -Dgpu_partition=gpu-v100 -Daccount=...
 #
 #   python3 check.py experiments/latest [sacct.txt]
 experiment_root = "${here}/experiments"
@@ -32,11 +32,11 @@ command = [
   "${postprocess_dir}",
 ]
 time_limit_minutes = 3
-partition = "${cpu_partition}"
+partition = "${partition}"
 
 [slurm]
 experiment_name = "rehearsal-gpu"
-partition = "${partition}"
+partition = "${gpu_partition}"
 account = "${account}"
 # Two arrays (tasks 1-2, then 3), so that the cap has to hold across them.
 array_size = 2

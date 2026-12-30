@@ -101,7 +101,9 @@ Two files in the PR, under `rehearsals/<slug>/`:
 - **`sweep.toml`**, a scut config that shows the behaviour, with
   `experiment_name = "rehearsal-<slug>"`. Its `[slurm]` `partition` and
   `account` are `${partition}` and `${account}`, filled in by whoever runs it,
-  so it is not tied to one cluster.
+  so it is not tied to one cluster. One
+  `-D` goes to every rehearsal submitted together, so `${partition}` always
+  means a CPU partition; tasks that need a GPU take `${gpu_partition}`.
 - **`check.py`**, which decides whether the behaviour was there. It is run
   as `python3 check.py <campaign dir> [<sacct file>]` once the job has left
   the queue. The campaign dir holds `tasks.json`; the sacct file, when given,
