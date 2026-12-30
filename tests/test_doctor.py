@@ -764,3 +764,18 @@ def test_a_recorded_report_replays_to_the_same_findings(monkeypatch, capsys):
 def test_a_command_missing_from_a_recording_fails_without_running():
     machine = Machine.replaying({"user": "jdekker", "commands": []})
     assert machine.run(["sinfo", "-h"]) == Failure("sinfo", "not in the recorded output", None)
+
+
+@pytest.mark.parametrize(
+    ("tres", "gpus"),
+    [
+        ("cpu=480,mem=2500G,node=10,billing=13105,gres/gpu=40", 40),
+        ("cpu=5760,mem=22500G,node=90,billing=11385", None),
+        ("", None),
+    ],
+)
+def test_a_partitions_gpus_are_read_from_its_tres(tres, gpus):
+    # DelftBlue, 2026-12-30; TRESBillingWeights names GRES/gpu on CPU partitions too.
+    text = f"PartitionName=p TRES={tres}\n   TRESBillingWeights=CPU=1,GRES/gpu=300\n"
+    [partition] = limits.parse_partitions(text)
+    assert partition.gpus == gpus

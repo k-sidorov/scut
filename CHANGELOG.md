@@ -19,6 +19,7 @@ Versions before 0.8.0 were not published: their history is in git.
   `wrapper.unstarted` alert, instead of `submitted`.
 - Each run of a GPU task records its GPU's name and UUID in `outcome.json`, and
   `scut nodes` lists them.
+- `scut doctor` shows each partition's GPUs, where Slurm says.
 - A new example, `examples/nbody-gpu`.
 
 ### Changed

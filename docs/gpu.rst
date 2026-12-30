@@ -15,6 +15,9 @@ A campaign whose tasks each use one GPU is written like any other, with two more
    [postprocess]
    partition = "compute-p2"  # where the job at the end goes: not a GPU node
 
+``scut doctor`` shows how many GPUs each partition has, where Slurm says (its
+``Partitions`` table).
+
 Each task is still one job array element with its own allocation. scut does not run
 several tasks on one GPU.
 
