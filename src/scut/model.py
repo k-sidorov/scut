@@ -160,6 +160,11 @@ class PostprocessTable(TypedDict):
     cpus: NotRequired[int]
     #: Defaults to the campaign's ``[resource_limits]``; with a command only.
     mem_per_cpu: NotRequired[int]
+    #: The job's partition, if not the campaign's.  A GPU campaign must say,
+    #: so that its job does not sit on a GPU node by default.
+    partition: NotRequired[str]
+    #: GPUs for a command that computes on one; with a command only.
+    gpus: NotRequired[int]
 
 
 class PostprocessRun(TypedDict):

@@ -106,7 +106,7 @@ import subprocess
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from dataclasses import MISSING, dataclass, fields
+from dataclasses import MISSING, dataclass, fields, replace
 from pathlib import Path
 from typing import Any
 
@@ -778,6 +778,41 @@ def cancel_stale_postprocess(data: TasksFile, tasks_path: Path) -> None:
         raise ScutError("scancel not found; please check your Slurm configuration") from None
 
 
+def hook_spec(data: TasksFile, slurm_cfg: SlurmSpec, limits: ResourceLimits) -> SlurmSpec:
+    """Where the postprocess job goes: ``[postprocess] partition``, else the
+    campaign's.
+
+    A GPU campaign has to say: a job that asks for no GPU is accepted on a GPU
+    partition (DelftBlue, 2026-12-30) and gets none, so by default every such
+    campaign would end with a job idling a GPU node, which HPC staff notice.
+    Which partition has only CPUs is a site's matter, so scut does not guess.
+    The campaign's own GPU partition may be named again, for a command that
+    computes on a GPU, and then it must ask for one.
+    """
+    table = data["postprocess"]
+    partition = table.get("partition")
+    if limits.gpus and partition is None:
+        raise Refusal(
+            "this campaign requests GPUs, and [postprocess] names no partition for the "
+            "job that runs at the end",
+            'add [postprocess] partition with a CPU partition of your cluster (e.g. "compute-p2" '
+            "on DelftBlue). If your [postprocess] command itself computes on a GPU, you may "
+            f'name the GPU partition again ("{slurm_cfg.partition}"), and must then also set '
+            "[postprocess] gpus; then run `scut build` again",
+        )
+    if limits.gpus and partition == slurm_cfg.partition and not table.get("gpus"):
+        raise Refusal(
+            f"[postprocess] partition is the campaign's GPU partition, {partition}, and the job "
+            f"asks for no GPU: it would sit on a GPU node without using one",
+            "set [postprocess] gpus if the command computes on a GPU; otherwise name a CPU "
+            "partition; then run `scut build` again",
+        )
+    if partition is None or partition == slurm_cfg.partition:
+        return slurm_cfg
+    # The campaign's node features need not exist in another partition.
+    return replace(slurm_cfg, partition=partition, constraint=None)
+
+
 def attach_postprocess(
     data: TasksFile, tasks_path: Path, slurm_cfg: SlurmSpec, limits: ResourceLimits
 ) -> None:
@@ -795,7 +830,11 @@ def attach_postprocess(
     after = [a for a in postprocess.live_arrays(data) if a in queued]
     extra = {"dependency": "afterany:" + ":".join(after)} if after else None
     hook = postprocess.resources(data["postprocess"], limits, len(data["tasks"]))
-    executor = _executor(tasks_path, slurm_cfg, hook, extra)
+    spec = hook_spec(data, slurm_cfg, limits)
+    if spec.partition != slurm_cfg.partition:
+        # For its warnings: the other partition has limits of its own.
+        get_submit_quota(spec, hook.time_limit_minutes)
+    executor = _executor(tasks_path, spec, hook, extra)
     executor.update_parameters(
         name=f"{slurm_cfg.experiment_name}-v{tasks_path.parent.name}:postprocess"
     )
@@ -1153,6 +1192,7 @@ def _submit(  # noqa: PLR0915 -- one submission, top to bottom; the hook adds it
         # Work is about to be submitted, so a hook that has not ended would
         # report on an unfinished campaign: cancel it, and queue a new one
         # after this work.
+        hook_spec(data, slurm_cfg, limits)  # refused before any task is queued
         cancel_stale_postprocess(data, tasks_path)
         data["postprocess_due"] = True
 
@@ -1239,6 +1279,7 @@ def _attach_if_room(
 ) -> None:
     """Attach the hook if one more job fits in the quota; otherwise say that the
     next ``scut submit`` will."""
+    hook_spec(data, slurm_cfg, limits)  # refused before anything is cancelled
     if budget < 1:
         logger.warning(
             "no quota headroom to queue the postprocess hook: run `scut submit` again "

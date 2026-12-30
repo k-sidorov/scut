@@ -233,6 +233,8 @@ def resources(table: PostprocessTable, limits: ResourceLimits, tasks: int) -> Re
         time_limit_minutes=minutes + table.get("time_limit_minutes", 0),
         cpus=cpus,
         mem_per_cpu=table.get("mem_per_cpu", limits.mem_per_cpu),
+        # The command's own, never the tasks': the summary needs none.
+        gpus=table.get("gpus", 0),
     )
 
 

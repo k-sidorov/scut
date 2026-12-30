@@ -724,10 +724,18 @@ def dependency_spec(name: str, dcfg: Any) -> DependencySpec:
     )
 
 
-POSTPROCESS_KEYS = ("summary", "command", "time_limit_minutes", "cpus", "mem_per_cpu")
+POSTPROCESS_KEYS = (
+    "summary",
+    "command",
+    "time_limit_minutes",
+    "cpus",
+    "mem_per_cpu",
+    "partition",
+    "gpus",
+)
 #: Keys that only mean something with a ``command``.  ``cpus`` is the job's,
 #: and also says how many outcomes the summary reads at once.
-COMMAND_KEYS = ("time_limit_minutes", "mem_per_cpu")
+COMMAND_KEYS = ("time_limit_minutes", "mem_per_cpu", "gpus")
 
 
 def postprocess_table(raw: Any) -> PostprocessTable | None:
@@ -750,8 +758,7 @@ def postprocess_table(raw: Any) -> PostprocessTable | None:
     if not isinstance(summary, bool):
         raise ScutError(f"{where}.summary must be true or false")
     table: PostprocessTable = {"summary": summary}
-    if "cpus" in raw:
-        table["cpus"] = _positive_int(where, "cpus", raw["cpus"])
+    _job_keys(where, raw, table)
     if "command" not in raw:
         given = [k for k in COMMAND_KEYS if k in raw]
         if given:
@@ -775,7 +782,19 @@ def postprocess_table(raw: Any) -> PostprocessTable | None:
     )
     if "mem_per_cpu" in raw:
         table["mem_per_cpu"] = _positive_int(where, "mem_per_cpu", raw["mem_per_cpu"])
+    if "gpus" in raw:
+        table["gpus"] = _positive_int(where, "gpus", raw["gpus"])
     return table
+
+
+def _job_keys(where: str, raw: dict[str, Any], table: PostprocessTable) -> None:
+    """What the hook's job asks for with or without a command, into `table`."""
+    if "cpus" in raw:
+        table["cpus"] = _positive_int(where, "cpus", raw["cpus"])
+    if "partition" in raw:
+        if not (isinstance(raw["partition"], str) and raw["partition"]):
+            raise ScutError(f"{where}.partition must be a non-empty string")
+        table["partition"] = raw["partition"]
 
 
 def _positive_int(where: str, key: str, value: Any) -> int:
