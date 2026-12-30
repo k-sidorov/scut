@@ -1,0 +1,40 @@
+# How many stars does a collapsing cluster throw out?  32 GPU tasks: four
+# initial virial ratios (from nearly at rest to in balance), eight random
+# clusters each.  report.py, the [postprocess] command, averages over the seeds.
+#
+# At most 8 tasks run at once, scut's default for GPU campaigns ([slurm]
+# max_running).  README.md has the commands.
+experiment_root = "${here}/experiments"
+
+# scut needs an input; this file is it, and the program ignores it.
+[input.self]
+arguments = ["config", "path|${here}/*.toml"]
+
+[factors]
+q    = [0.05, 0.15, 0.3, 0.5]
+seed = [1, 2, 3, 4, 5, 6, 7, 8]
+
+# The environment is made once, on the login node (README.md): compute nodes
+# have no network.
+[program.nbody]
+command  = ["${here}/.venv/bin/python", "${here}/nbody.py", "${seed}", "${q}"]
+products = ["result.json"]
+
+[postprocess]
+command = ["python3", "${here}/report.py",
+           "${summary_json}", "${tasks_json}", "${postprocess_dir}/escapers.csv"]
+time_limit_minutes = 5
+mem_per_cpu = 500
+# Not on a GPU node: averaging 32 numbers needs no GPU.
+partition = "${cpu_partition}"
+
+[slurm]
+experiment_name = "nbody-gpu"
+partition = "${partition}"
+account = "${account}"
+
+[resource_limits]
+time_limit_minutes = 15
+cpus = 2
+mem_per_cpu = 4000
+gpus = 1

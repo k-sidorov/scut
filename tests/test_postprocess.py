@@ -1003,3 +1003,20 @@ def test_a_gpu_step_may_run_on_the_gpu_partition_when_it_asks(tmp_path, queue):
 def test_postprocess_gpus_need_a_command():
     with pytest.raises(ScutError, match="has no `command`"):
         config.postprocess_table({"gpus": 1})
+
+
+NBODY = Path(__file__).parents[1] / "examples" / "nbody-gpu"
+
+
+def test_the_nbody_example_asks_for_a_gpu_and_ends_on_a_cpu_partition(tmp_path, queue):
+    for name in ("sweep.toml", "nbody.py", "report.py"):
+        shutil.copy(NBODY / name, tmp_path / name)
+    defines = [f"here={tmp_path}", "partition=gpu-x", "cpu_partition=cpu-y", "account=acc"]
+    args = ["build", str(tmp_path / "sweep.toml"), "--no-input"]
+    assert cli.main(args + [a for d in defines for a in ("-D", d)]) == 0
+    assert slurm.submit(tmp_path / "experiments" / "latest" / "tasks.json") == 0
+    [array] = queue.arrays
+    [hook] = queue.hooks
+    assert (array["size"], array["slurm_gpus_per_task"]) == (32, 1)
+    assert array["slurm_array_parallelism"] == slurm.GPU_MAX_RUNNING
+    assert hook["slurm_partition"] == "cpu-y"

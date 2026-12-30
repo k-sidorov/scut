@@ -29,6 +29,25 @@ Selecting a CPU type
 Hyper-threading
    Not stated.
 
+GPUs
+   ``gpu-v100`` (10 nodes, 4 V100S 32 GB each), ``gpu-a100`` (9 nodes, 4 A100 80 GB
+   each) and ``gpu-a100-small`` (slices of 10 GB; 4 hours, one running job per user)
+   (`DB slurm`_, read 2026-12-30). Request with ``--gpus-per-task``: "on the GPU
+   partitions ``--gpus`` and ``--gres`` are rejected" (`DB slurm`_). A job that asks
+   for no GPU is accepted there, with a warning, and gets none (Konstantin, 2026-12-30).
+   A batch job's ``--gpus-per-task`` reaches its ``srun`` step (Konstantin, 2026-12-30,
+   ``gpu-v100``).
+
+GPU limits
+   ``MaxTime`` 2 days on ``gpu-v100`` and ``gpu-a100`` (``scontrol show partition``;
+   Konstantin, 2026-12-30). QOS ``normal`` has no per-user GPU limit; the research
+   association's ``gres/gpu=8`` is ``MaxTRES``, which is per job (``sacctmgr``;
+   Konstantin, 2026-12-30).
+
+CUDA
+   The driver is on the GPU nodes; a program that brings its CUDA libraries, as
+   ``cupy-cuda12x[ctk]`` does, needs no module (Konstantin, 2026-12-30, ``gpu-v100``).
+
 Accounts, QOS and limits
 ========================
 
@@ -128,6 +147,13 @@ Software
 System ``python3``
    3.6.8, too old for the wrapper. ``module load 2026 cpu python`` gives
    3.13 (`DB python`_); :doc:`../install` has the steps.
+
+Python on the V100 nodes
+   **The 2025 stack's** ``python/3.11.9`` **dies with** ``Illegal instruction`` on
+   ``gpu-v100`` nodes; 3.13.18 of ``2026 cpu`` runs (Konstantin, 2026-12-30). So build
+   GPU campaigns with the 2026 stack. A later ``module load`` of something that exists
+   only in 2025 swaps the stack back (Gurobi 12.0.0 did), so check ``python3 --version``
+   first.
 
 Storage
 =======

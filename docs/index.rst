@@ -48,6 +48,7 @@ finishes or fails without checking, set up :doc:`user/alerts`.
    campaign
    view
    local
+   gpu
    user/index
    postprocess
    chaining
