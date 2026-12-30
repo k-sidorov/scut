@@ -37,7 +37,10 @@ alert store, the campaign registry) is on :doc:`user/index`.
 when the run starts, and writes it last and atomically once the run has exited: exit code,
 forwarded signal, the host, each product's size and sha256, ``produced``, and the dependency hashes the
 run was checked against (or ``halted``, or ``dependency_changed``, or ``unreadable``: what a read kept failing on,
-with exit code 74). A file left behind by a
+with exit code 74). A GPU task's also has ``gpus``, the ``name`` and ``uuid`` of each
+(:doc:`gpu`). Where the wrapper never started (no ``argv.json`` and no outcome of its own),
+``scut`` writes the sentinel in its place, with ``wrapper_never_started`` and exit code 127
+(:doc:`user/alerts`). A file left behind by a
 killed run therefore never counts, so a program needs no write-to-temp-then-rename of its
 own. On Slurm, ``scut submit`` reads these back and moves finished tasks out of ``submitted``.
 It also has four times, as integer microseconds since the Unix epoch: ``started_at_us`` (the

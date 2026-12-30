@@ -5,7 +5,8 @@ scut
 A tool for researchers whose CV shouldn't read "expert in sbatch flags."
 
 scut turns one experiment config (``sweep.toml``: inputs, programs, factor
-levels) into a campaign of thousands of short, single-CPU tasks, submits them
+levels) into a campaign of thousands of short, single-node tasks (one CPU each unless you ask
+for more, or for a GPU: :doc:`gpu`), submits them
 to Slurm as job arrays within your quota, captures a structured event stream
 per run, and tells you afterwards which node, and which kind of CPU, each task
 landed on.
