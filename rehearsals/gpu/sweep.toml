@@ -1,0 +1,49 @@
+# A GPU campaign's tasks each get a GPU, run no more than max_running at once
+# across arrays, keep their record at the time limit, and are followed by a job
+# on a CPU partition.
+#
+# Fill in a GPU partition and a CPU one, e.g. on DelftBlue:
+#   -Dpartition=gpu-v100 -Dcpu_partition=compute-p2 -Daccount=...
+#
+#   python3 check.py experiments/latest [sacct.txt]
+experiment_root = "${here}/experiments"
+
+# scut needs an input; this file is it, and the programs ignore it.
+[input.self]
+arguments = ["config", "path|${here}/sweep.toml"]
+
+[factors]
+k = [1, 2, 3]
+
+# Says which GPU it has, then: tasks 1 and 2 sleep long enough to overlap if
+# nothing held them apart, task 3 past the time limit.  $0 is k.
+[program.sleeper]
+command = [
+  "bash", "-c",
+  'nvidia-smi -L; if [ "$0" = 3 ]; then exec sleep 600; fi; sleep 45',
+  "${k}", "${input}",
+]
+
+# Where this job runs, and whether it was given a GPU.
+[postprocess]
+command = [
+  "bash", "-c",
+  'echo "$${SLURM_JOB_PARTITION-unset}" > "$0/partition.txt"; echo "$${CUDA_VISIBLE_DEVICES-unset}" > "$0/gpus.txt"',
+  "${postprocess_dir}",
+]
+time_limit_minutes = 3
+partition = "${cpu_partition}"
+
+[slurm]
+experiment_name = "rehearsal-gpu"
+partition = "${partition}"
+account = "${account}"
+# Two arrays (tasks 1-2, then 3), so that the cap has to hold across them.
+array_size = 2
+max_running = 1
+
+[resource_limits]
+time_limit_minutes = 3
+cpus = 1
+mem_per_cpu = 200
+gpus = 1
