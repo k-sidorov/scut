@@ -523,6 +523,7 @@ def validate(cfg: dict[str, Any], config_path: Path | str) -> Config:
                 f"to the run dir (no absolute paths, no `..`)"
             )
 
+    _check_resource_limits(cfg.get("resource_limits", {}))
     factors = {name: factor_spec(name, raw) for name, raw in cfg.get("factors", {}).items()}
     _check_table_references(factors, cfg["program"])
     _check_hook_placeholders(cfg["program"])
@@ -539,6 +540,25 @@ def validate(cfg: dict[str, Any], config_path: Path | str) -> Config:
         },
         postprocess=postprocess_table(cfg.get("postprocess", {})),
     )
+
+
+RESOURCE_LIMIT_KEYS = ("time_limit_minutes", "cpus", "mem_per_cpu", "gpus")
+
+
+def _check_resource_limits(raw: dict[str, Any]) -> None:
+    """The optional ``gpus``, and a warning for keys scut does not read.
+
+    A warning, not a refusal: campaigns built with a stray key still submit.
+    But ``gpu = 1`` must not pass silently and leave the tasks without one.
+    """
+    if "gpus" in raw:
+        _positive_int("[resource_limits]", "gpus", raw["gpus"])
+    unknown = sorted(set(raw) - set(RESOURCE_LIMIT_KEYS))
+    if unknown:
+        logger.warning(
+            f"[resource_limits] has key(s) scut does not read, {', '.join(unknown)}: "
+            f"they ask Slurm for nothing (known: {', '.join(RESOURCE_LIMIT_KEYS)})"
+        )
 
 
 def factor_spec(fname: str, raw: object) -> Factor:

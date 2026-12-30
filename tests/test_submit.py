@@ -734,3 +734,73 @@ def test_plan_shows_how_the_pending_tasks_would_be_cut_into_arrays(tmp_path, cap
     out = capsys.readouterr().out
     assert "up to 3 tasks ([slurm] array_size)" in out
     assert "7 pending tasks make 3 array(s)" in out
+
+
+# --------------------------------------------------------------------------
+# GPUs: what reaches submitit
+# --------------------------------------------------------------------------
+
+
+def _with_limits(tasks: Path, **limits) -> Path:
+    data = json.loads(tasks.read_text())
+    data["resource_limits"].update(limits)
+    tasks.write_text(json.dumps(data))
+    return tasks
+
+
+def test_gpus_reach_sbatch_as_gpus_per_task(tmp_path, fake_submitit):
+    assert slurm.submit(_with_limits(_sleeper(tmp_path), gpus=1)) == 0
+    [array] = fake_submitit
+    assert array["slurm_gpus_per_task"] == 1
+    # DelftBlue rejects the other two spellings.
+    assert not {"slurm_gres", "gpus_per_node"} & set(array)
+
+
+def test_without_gpus_nothing_about_them_reaches_sbatch(tmp_path, fake_submitit):
+    assert slurm.submit(_sleeper(tmp_path)) == 0
+    [array] = fake_submitit
+    assert not [key for key in array if "gpu" in key or "gres" in key]
+
+
+def test_submitit_writes_the_gpu_directive():
+    """submitit must know the parameter by the name scut gives it."""
+    from submitit.slurm.slurm import _make_sbatch_string
+
+    script = _make_sbatch_string("true", folder="logs", gpus_per_task=1)
+    assert "#SBATCH --gpus-per-task=1" in script
+
+
+@pytest.mark.parametrize("bad", ["1", True, -1])
+def test_gpus_that_are_not_a_number_are_refused_at_submit(tmp_path, fake_submitit, bad):
+    with pytest.raises(Refusal, match=r"\[resource_limits\]\.gpus must be"):
+        slurm.submit(_with_limits(_sleeper(tmp_path), gpus=bad))
+    assert not fake_submitit
+
+
+def test_local_gpu_tasks_do_not_run_side_by_side(tmp_path):
+    from scut.submit.local import run_local
+
+    tasks = _with_limits(_sleeper(tmp_path), gpus=1)
+    with pytest.raises(Refusal, match="would run them on the same one"):
+        run_local(tasks, jobs=2)
+    assert run_local(tasks, jobs=1) == 1  # it ran; the fixture fails one arm
+
+
+def test_a_misspelt_limit_is_warned_about_at_build():
+    from scut.config import validate
+
+    cfg = {
+        "experiment_root": "x",
+        "input": {"a": {"arguments": ["config", "path|*.toml"]}},
+        "program": {"p": {"command": ["true"]}},
+        "resource_limits": {"gpu": 1},
+    }
+    said: list[str] = []
+    sink = logger.add(said.append, level="WARNING")
+    try:
+        validate(cfg, "sweep.toml")
+    finally:
+        logger.remove(sink)
+    assert "scut does not read, gpu" in "".join(said)
+    with pytest.raises(ScutError, match="gpus must be a positive"):
+        validate({**cfg, "resource_limits": {"gpus": 0}}, "sweep.toml")

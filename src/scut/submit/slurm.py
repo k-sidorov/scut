@@ -378,8 +378,9 @@ def missing_keys(slurm: SlurmTable, limits: ResourceLimitsTable) -> list[str]:
     ``[table].key``.  Shared by `slurm_spec` and ``scut build`` on a Slurm host,
     so that both say the same thing."""
     required = [f for f in fields(SlurmSpec) if f.default is MISSING]
+    per_task = [f for f in fields(ResourceLimits) if f.default is MISSING]
     return [f"[slurm].{f.name}" for f in required if f.name not in slurm] + [
-        f"[resource_limits].{f.name}" for f in fields(ResourceLimits) if f.name not in limits
+        f"[resource_limits].{f.name}" for f in per_task if f.name not in limits
     ]
 
 
@@ -428,6 +429,12 @@ def slurm_spec(data: TasksFile, tasks_path: Path) -> tuple[SlurmSpec, ResourceLi
                 "(no quotes), then run `scut build` again",
             )
         size = raw
+    gpus: object = limits.get("gpus", 0)
+    if isinstance(gpus, bool) or not isinstance(gpus, int) or gpus < 0:
+        raise Refusal(
+            f"{where}: [resource_limits].gpus must be a positive whole number of GPUs per task",
+            "e.g. gpus = 1, then run `scut build` again",
+        )
     optional = {key: slurm.get(key) for key in ("account", "constraint", "qos")}
     for key, value in optional.items():
         if value is not None and not isinstance(value, str):
@@ -449,6 +456,7 @@ def slurm_spec(data: TasksFile, tasks_path: Path) -> tuple[SlurmSpec, ResourceLi
             time_limit_minutes=limits["time_limit_minutes"],
             cpus=limits["cpus"],
             mem_per_cpu=limits["mem_per_cpu"],
+            gpus=gpus,
         ),
     )
 
@@ -1026,6 +1034,9 @@ def _executor(
         executor.update_parameters(slurm_qos=slurm_cfg.qos)
     if slurm_cfg.account is not None:
         executor.update_parameters(slurm_account=slurm_cfg.account)
+    # --gpus-per-task, not --gres or --gpus: DelftBlue rejects both.
+    if limits.gpus:
+        executor.update_parameters(slurm_gpus_per_task=limits.gpus)
     executor.update_parameters(
         slurm_partition=slurm_cfg.partition,
         timeout_min=limits.time_limit_minutes,

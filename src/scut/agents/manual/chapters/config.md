@@ -45,6 +45,7 @@ array_size = 1000                            # optional: tasks per array; leave 
 time_limit_minutes = 40
 cpus = 1
 mem_per_cpu = 4000
+gpus = 1                                     # optional: GPUs per task; locally only --jobs 1
 
 [postprocess]                                # optional: runs once the campaign has finished
 command = ["python3", "report.py", "${summary_json}", "--out", "${postprocess_dir}/results.csv"]

@@ -460,6 +460,8 @@ def _schedule_local(args: argparse.Namespace, tasks_path: Path) -> int:
     until = clock.parse_when(args.until, base=at) if args.until else None
     grace = None if args.catch_up else clock.parse_duration(args.grace or systemd.DEFAULT_GRACE)
     info = systemd.plan(tasks_path, at=at, until=until, jobs=jobs, grace=grace, wake=args.wake)
+    # Now, not when the timer fires and nobody is there to read the refusal.
+    local.check_local_gpus(json.loads(tasks_path.read_text()), jobs)
     if args.dry_run:
         units = info.pop("_units")
         if args.json:

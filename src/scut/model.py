@@ -135,6 +135,8 @@ class ResourceLimitsTable(TypedDict, total=False):
     time_limit_minutes: int
     cpus: int
     mem_per_cpu: int
+    #: GPUs per task (``sbatch --gpus-per-task``); absent for none.
+    gpus: NotRequired[int]
 
 
 class PostprocessTable(TypedDict):
@@ -511,3 +513,5 @@ class ResourceLimits:
     time_limit_minutes: int
     cpus: int
     mem_per_cpu: int
+    #: 0 asks for none, and nothing about GPUs reaches sbatch.
+    gpus: int = 0
