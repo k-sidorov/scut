@@ -40,6 +40,7 @@ account = "my-account"                       # optional; omitted, Slurm charges 
 constraint = "amd"                           # optional: sbatch --constraint (node features)
 qos = "normal"                               # optional: sbatch --qos
 array_size = 1000                            # optional: tasks per array; leave it unset
+max_running = 16                             # optional: tasks at once; GPU campaigns default to 8
 
 [resource_limits]                            # per task; same: optional locally, required for Slurm
 time_limit_minutes = 40

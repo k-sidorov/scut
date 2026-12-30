@@ -81,6 +81,10 @@ quietly corrupting a comparison:
   a check on ``scontrol`` was tried and dropped (see #71).  Untested under a
   real preemption: no cluster scut is used on is known to
   preempt its users' jobs.
+* **A cap on running tasks chains the arrays.**  ``--array=...%N`` limits one
+  array, and a large campaign has several, so under ``[slurm] max_running``
+  (by default for GPU campaigns) each waits for the one before it
+  (``--dependency=afterany``).  Slots idle while an array's last tasks finish.
 * **The quota is read, not assumed.**  Submitting past ``MaxSubmitPU`` fails the
   whole ``sbatch``, so ``scut submit`` is designed to be run repeatedly: each
   run drains as much of the backlog as the quota allows.  It is the limit of
@@ -278,6 +282,12 @@ FALLBACK_QUOTA = 500
 SETTLE_TRIES = 7
 SETTLE_PAUSE = 15  # seconds
 
+#: ``[slurm] max_running`` for a GPU campaign that sets none.  A research
+#: account on DelftBlue may run 64 jobs and has no cap on GPUs beyond that
+#: (``sacctmgr``, 2026-12-30), enough to hold a whole GPU partition.  A
+#: judgement, not a site's rule.
+GPU_MAX_RUNNING = 8
+
 
 def _query(argv: list[str]) -> str:
     """One query's output; ``""`` if it failed (the rest of the hierarchy, or
@@ -401,6 +411,20 @@ def queued_array_ids() -> set[str]:
     return set(out.split())
 
 
+def _task_count(where: str, key: str, raw: object, example: int) -> int | None:
+    """An optional ``[slurm]`` count of tasks, checked; `raw` is whatever TOML
+    or an older ``tasks.json`` has."""
+    if raw is None:
+        return None
+    if isinstance(raw, bool) or not isinstance(raw, int) or raw < 1:
+        raise Refusal(
+            f"{where}: [slurm].{key} must be a positive whole number of tasks",
+            f"e.g. {key} = {example}, or {key} = ${{slurm_{key}}} with -D "
+            f"(no quotes), then run `scut build` again",
+        )
+    return raw
+
+
 def slurm_spec(data: TasksFile, tasks_path: Path) -> tuple[SlurmSpec, ResourceLimits]:
     """``[slurm]`` and ``[resource_limits]`` as recorded in `data`, checked.
 
@@ -419,16 +443,8 @@ def slurm_spec(data: TasksFile, tasks_path: Path) -> tuple[SlurmSpec, ResourceLi
     # Optional, and newer than most campaigns.  A non-string would reach sbatch
     # as Python's repr of it, so it is refused rather than passed on.
     # From TOML: whatever was written there, typed or not.
-    raw: object = slurm.get("array_size")
-    size: int | None = None
-    if raw is not None:
-        if isinstance(raw, bool) or not isinstance(raw, int) or raw < 1:
-            raise Refusal(
-                f"{where}: [slurm].array_size must be a positive whole number of tasks",
-                "e.g. array_size = 2000, or array_size = ${slurm_array_size} with -D "
-                "(no quotes), then run `scut build` again",
-            )
-        size = raw
+    size = _task_count(where, "array_size", slurm.get("array_size"), 2000)
+    max_running = _task_count(where, "max_running", slurm.get("max_running"), 16)
     gpus: object = limits.get("gpus", 0)
     if isinstance(gpus, bool) or not isinstance(gpus, int) or gpus < 0:
         raise Refusal(
@@ -443,6 +459,8 @@ def slurm_spec(data: TasksFile, tasks_path: Path) -> tuple[SlurmSpec, ResourceLi
                 f'e.g. {key} = "{"amd" if key == "constraint" else "normal"}", '
                 f"then run `scut build` again",
             )
+    if max_running is None and gpus:
+        max_running = GPU_MAX_RUNNING
     return (
         SlurmSpec(
             experiment_name=slurm["experiment_name"],
@@ -451,6 +469,7 @@ def slurm_spec(data: TasksFile, tasks_path: Path) -> tuple[SlurmSpec, ResourceLi
             constraint=slurm.get("constraint"),
             qos=slurm.get("qos"),
             array_size=size,
+            max_running=max_running,
         ),
         ResourceLimits(
             time_limit_minutes=limits["time_limit_minutes"],
@@ -991,13 +1010,17 @@ def _submit_batch(
     chunk: list[Task],
     *,
     name: str,
+    after: list[str],
     run_one_args: Callable[[Task], tuple[Any, ...]],
-) -> None:
+) -> str:
     """One ``sbatch --array`` of `chunk`, then its record in ``tasks.json``.
+    -> the array's id.  It starts once the arrays in `after` have ended.
 
     From sbatch until the record is written, nothing may stop scut: the array
     is queued either way, and a lost record means submitting its tasks again
     (see the module docstring)."""
+    if after:
+        executor.update_parameters(slurm_dependency="afterany:" + ":".join(after))
     with signals_deferred():
         with executor.batch():
             jobs = [executor.submit(run_one, *run_one_args(t)) for t in chunk]
@@ -1012,6 +1035,7 @@ def _submit_batch(
             jobs=job_ids,
         )
         record_batch(data, tasks_path, batch)
+    return batch.array
 
 
 def _executor(
@@ -1037,6 +1061,9 @@ def _executor(
     # --gpus-per-task, not --gres or --gpus: DelftBlue rejects both.
     if limits.gpus:
         executor.update_parameters(slurm_gpus_per_task=limits.gpus)
+    # The `%N` of `--array`.
+    if slurm_cfg.max_running is not None:
+        executor.update_parameters(slurm_array_parallelism=slurm_cfg.max_running)
     executor.update_parameters(
         slurm_partition=slurm_cfg.partition,
         timeout_min=limits.time_limit_minutes,
@@ -1052,6 +1079,23 @@ def _executor(
     )
     # No name here: each array is named after its range of tasks (`array_name`).
     return executor
+
+
+def _arrays_to_wait_for(data: TasksFile, slurm_cfg: SlurmSpec) -> list[str]:
+    """What the first array of this submit waits for: under ``max_running``,
+    the campaign's arrays still in the queue, since ``%N`` holds within one
+    array only; without a cap, nothing."""
+    if slurm_cfg.max_running is None:
+        return []
+    logger.info(
+        f"at most {slurm_cfg.max_running} tasks run at once ([slurm] max_running; "
+        f"{GPU_MAX_RUNNING} for a GPU campaign that sets none)"
+    )
+    live = postprocess.live_arrays(data)
+    if not live:
+        return []
+    queued = queued_array_ids()
+    return [a for a in live if a in queued]
 
 
 def _quota_budget(slurm_cfg: SlurmSpec, limits: ResourceLimits) -> tuple[int, int]:
@@ -1136,6 +1180,7 @@ def _submit(  # noqa: PLR0915 -- one submission, top to bottom; the hook adds it
         checks = halt.node_checks(data, tasks_path)
         scut_sha256 = halt.scut_fingerprint()
         campaign = str(tasks_path.resolve())
+        after = _arrays_to_wait_for(data, slurm_cfg)
         while remaining and task_budget > 0:
             batch_size = min(cap.value, task_budget, len(remaining))
             if batch_size < len(remaining):
@@ -1154,12 +1199,13 @@ def _submit(  # noqa: PLR0915 -- one submission, top to bottom; the hook adds it
                 len(tasks),
             )
             executor.update_parameters(name=name)
-            _submit_batch(
+            array = _submit_batch(
                 executor,
                 data,
                 tasks_path,
                 chunk,
                 name=name,
+                after=after,
                 run_one_args=lambda t: (
                     task_argv(t, wrapper, checks),
                     t["run_dir"],
@@ -1172,6 +1218,7 @@ def _submit(  # noqa: PLR0915 -- one submission, top to bottom; the hook adds it
                     scut_sha256,
                 ),
             )
+            after = [array] if slurm_cfg.max_running is not None else []
             task_budget -= batch_size
             submitted += batch_size
             logger.info(

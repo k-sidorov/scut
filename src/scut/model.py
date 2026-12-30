@@ -127,6 +127,8 @@ class SlurmTable(TypedDict, total=False):
     qos: str
     #: Tasks per array, instead of scut's default (``submit.slurm.CHUNK``).
     array_size: int
+    #: Tasks of the campaign running at once, at most.
+    max_running: int
 
 
 class ResourceLimitsTable(TypedDict, total=False):
@@ -504,6 +506,9 @@ class SlurmSpec:
     #: Tasks per array; None for scut's default.  The cluster's limits and the
     #: quota can only lower it (`limits.array_size`).
     array_size: int | None = None
+    #: The most tasks running at once; None for no cap of scut's (submitit
+    #: still throttles each array to 256).
+    max_running: int | None = None
 
 
 @dataclass(frozen=True, slots=True)

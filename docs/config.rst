@@ -30,6 +30,7 @@ the wrapper, job arrays, or ``sbatch``:
    constraint = "amd"        # optional: sbatch --constraint, e.g. one CPU type on a mixed partition
    qos = "normal"            # optional: sbatch --qos, where the default QOS is not the one to use
    array_size = 1000         # optional: tasks per array (the default); see "scut and Slurm"
+   # max_running = 16        # optional: tasks running at once; 8 for GPU campaigns
 
    [resource_limits]
    time_limit_minutes = 40
@@ -43,6 +44,12 @@ the wrapper, job arrays, or ``sbatch``:
   a config that lacks them; a campaign built elsewhere is refused at ``scut submit`` instead,
   and the fix is to add them and build again.
 
+- ``[slurm] max_running`` caps how many of the campaign's tasks run at once. It becomes
+  the ``%N`` of ``--array``, which holds within one array only, so under a cap each array
+  also waits for the one before it: slots idle while an array's last tasks finish. A
+  campaign that sets ``gpus`` and no ``max_running`` runs at most 8 tasks at once, so that
+  it does not take a whole GPU partition; set a number to change it. CPU campaigns have no
+  cap unless they set one (each array still runs at most 256 tasks at once).
 - ``gpus`` asks Slurm for that many GPUs for each task (``--gpus-per-task``; DelftBlue
   rejects ``--gres`` and ``--gpus``, :doc:`clusters/delftblue`). Leave it out for CPU tasks.
   A key of ``[resource_limits]`` that scut does not read asks for nothing, and ``build``

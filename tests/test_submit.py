@@ -804,3 +804,61 @@ def test_a_misspelt_limit_is_warned_about_at_build():
     assert "scut does not read, gpu" in "".join(said)
     with pytest.raises(ScutError, match="gpus must be a positive"):
         validate({**cfg, "resource_limits": {"gpus": 0}}, "sweep.toml")
+
+
+def _with_slurm(tasks: Path, **slurm_keys) -> Path:
+    data = json.loads(tasks.read_text())
+    data["slurm"].update(slurm_keys)
+    tasks.write_text(json.dumps(data))
+    return tasks
+
+
+def _queued(monkeypatch, *ids: str) -> None:
+    monkeypatch.setattr(slurm, "queued_array_ids", lambda: set(ids))
+
+
+def test_a_cpu_campaign_has_no_cap_and_no_chain(tmp_path, monkeypatch, fake_submitit):
+    monkeypatch.setattr(slurm, "CHUNK", 2)
+    assert slurm.submit(_sleeper(tmp_path)) == 0
+    for array in fake_submitit:
+        assert "slurm_array_parallelism" not in array
+        assert "slurm_dependency" not in array
+
+
+@pytest.mark.parametrize(("keys", "cap"), [({}, 8), ({"max_running": 3}, 3)])
+def test_gpu_arrays_are_capped_and_each_waits_for_the_one_before(
+    tmp_path, monkeypatch, fake_submitit, keys, cap
+):
+    """`%N` is per array: without the chain, two arrays would run 2N tasks."""
+    monkeypatch.setattr(slurm, "CHUNK", 2)
+    tasks = _with_slurm(_with_limits(_sleeper(tmp_path), gpus=1), **keys)
+    assert slurm.submit(tasks) == 0
+    assert [a["slurm_array_parallelism"] for a in fake_submitit] == [cap, cap]
+    first, second = fake_submitit
+    assert "slurm_dependency" not in first
+    assert second["slurm_dependency"] == "afterany:100"
+
+
+def test_the_chain_reaches_across_submits(tmp_path, monkeypatch, fake_submitit):
+    monkeypatch.setattr(slurm, "CHUNK", 2)
+    tasks = _with_slurm(_sleeper(tmp_path), max_running=1)
+    assert slurm.submit(tasks, limit=2) == 0
+    _queued(monkeypatch, "100")
+    assert slurm.submit(tasks) == 0
+    assert fake_submitit[1]["slurm_dependency"] == "afterany:100"
+
+
+def test_a_cap_that_is_not_a_number_is_refused(tmp_path, fake_submitit):
+    with pytest.raises(Refusal, match=r"\[slurm\]\.max_running must be"):
+        slurm.submit(_with_slurm(_sleeper(tmp_path), max_running="4"))
+    assert not fake_submitit
+
+
+def test_submitit_writes_the_cap_and_the_dependency():
+    from submitit.slurm.slurm import _make_sbatch_string
+
+    script = _make_sbatch_string(
+        "true", folder="logs", map_count=20, array_parallelism=8, dependency="afterany:5"
+    )
+    assert "#SBATCH --array=0-19%8" in script
+    assert "#SBATCH --dependency=afterany:5" in script
