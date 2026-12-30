@@ -755,6 +755,23 @@ def write_summary_only_outcome(run_dir: Path) -> dict[str, Any]:
     return outcome
 
 
+def write_unstarted_outcome(run_dir: Path, code: int, python: str) -> dict[str, Any]:
+    """The outcome of a run whose wrapper ended before it recorded anything, as
+    written by whoever started it: without one the task would stay
+    ``submitted`` for good.  `python` is the interpreter that was to run it."""
+    outcome: dict[str, Any] = {
+        "exit_code": code,
+        "signal": -code if code < 0 else None,
+        "finished_at_us": now_us(),
+        "host": socket.gethostname(),
+        "products": {},
+        "produced": False,
+        "wrapper_never_started": python,
+    }
+    _publish_outcome(run_dir, outcome)
+    return outcome
+
+
 def _give_up(run_dir: Path, unreadable: list[Unreadable], started_at_us: int) -> int:
     """Before the program: something needed could not be read, so the run does not
     start.  Not a halt (see the module docstring): the task fails."""

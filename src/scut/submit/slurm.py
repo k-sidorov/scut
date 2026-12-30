@@ -135,6 +135,7 @@ from scut.wrap import (
     write_outcome,
     write_skipped_outcome,
     write_summary_only_outcome,
+    write_unstarted_outcome,
 )
 
 from .common import (
@@ -559,7 +560,7 @@ def run_one(
             _alert_halt(tasks, run_dir)
             raise CampaignHaltedError(f"scut changed since this task was submitted: {tasks}")
     keep_previous_attempt(argv, Path(run_dir))
-    code = _run_wrapper(argv, run_dir)
+    code = _run_recorded(argv, Path(run_dir), tasks)
     if tasks is not None and code == HALT_EXIT and halt.halted_outcome(read_outcome(run_dir)):
         _alert_halt(tasks, run_dir)
         raise CampaignHaltedError(f"the campaign is halted: {halt.path(tasks)}")
@@ -568,6 +569,43 @@ def run_one(
     if code != 0:
         raise RunFailedError(code)
     return code
+
+
+def _run_recorded(argv: list[str], run_dir: Path, tasks: Path | None) -> int:
+    """`_run_wrapper`, noticing a wrapper that never got as far as a record.
+
+    The interpreter recorded at build is checked on the login node, which says
+    nothing about the compute node: DelftBlue's 2025 Python 3.11 dies with an
+    illegal instruction on its V100 nodes (2026-12-30).  Such a wrapper leaves
+    no ``outcome.json``, so the task stayed ``submitted`` and nobody was told.
+
+    A wrapper that starts writes ``argv.json`` before its program, and an
+    ``outcome.json`` if it refuses to run it, so the leftovers of an earlier
+    submission are removed first.  A SIGTERM is left alone: that is a
+    cancelled or timed-out job, not a broken interpreter.
+    """
+    records = [run_dir / OUTCOME_FILE, run_dir / "argv.json"]
+    for record in records:
+        record.unlink(missing_ok=True)
+    try:
+        code = _run_wrapper(argv, str(run_dir))
+    except OSError as e:  # not there, or not executable, on this node
+        logger.error(f"could not start the wrapper's interpreter {argv[0]}: {e}")
+        code = NOT_STARTED
+    if code in (0, -signal.SIGTERM) or any(r.exists() for r in records):
+        return code
+    write_unstarted_outcome(run_dir, code, argv[0])
+    logger.error(f"the wrapper never started under {argv[0]} (exit {code})")
+    if tasks is not None:
+        try:
+            alerts.wrapper_unstarted(tasks, argv[0], code, run_dir)
+        except Exception as e:  # the outcome is written; only the alert is lost
+            logger.warning(f"could not report that the wrapper never started: {e!r}")
+    return code
+
+
+#: The exit code of a wrapper that could not be started at all, as a shell's.
+NOT_STARTED = 127
 
 
 #: Where a requeued task's earlier attempts go, under its run dir: ``attempts/0``, ...

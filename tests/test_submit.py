@@ -862,3 +862,49 @@ def test_submitit_writes_the_cap_and_the_dependency():
     )
     assert "#SBATCH --array=0-19%8" in script
     assert "#SBATCH --dependency=afterany:5" in script
+
+
+# --------------------------------------------------------------------------
+# a wrapper that never starts
+# --------------------------------------------------------------------------
+
+
+def _ref(tasks: Path):
+    return {"tasks_path": str(tasks), "task_id": "t", "position": 1, "total": 4}
+
+
+@pytest.mark.parametrize(
+    ("argv", "code"),
+    [
+        (["/bin/sh", "-c", "kill -ILL $$"], -signal.SIGILL),
+        (["/no/such/python"], 127),
+    ],
+)
+def test_a_wrapper_that_never_starts_leaves_an_outcome_and_one_alert(tmp_path, argv, code):
+    tasks = _sleeper(tmp_path)
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    # An earlier submission's record must not vouch for this one.
+    (run_dir / "outcome.json").write_text('{"halted": true}')
+    for _ in range(2):
+        with pytest.raises(slurm.RunFailedError):
+            slurm.run_one(argv, str(run_dir), _ref(tasks))
+    outcome = json.loads((run_dir / "outcome.json").read_text())
+    assert (outcome["exit_code"], outcome["wrapper_never_started"]) == (code, argv[0])
+    [alert] = [a for a in alerts.load_all() if a.kind == "wrapper.unstarted"]
+    assert "never started" in alert.subject
+
+
+@pytest.mark.parametrize(
+    "script",
+    [
+        "exit 0",
+        "kill -TERM $$",  # cancelled, or at the time limit
+        'echo "[]" > "$EXPERIMENT_RUN_DIR/argv.json"; exit 3',  # it got to the program
+    ],
+)
+def test_other_ends_are_not_taken_for_a_wrapper_that_never_started(tmp_path, script):
+    run_dir = tmp_path / "run"
+    with contextlib.suppress(slurm.RunFailedError):
+        slurm.run_one(["/bin/sh", "-c", script], str(run_dir))
+    assert not (run_dir / "outcome.json").exists()

@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import signal
 from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any
@@ -433,6 +434,72 @@ def _failed_runs_table(runs: list[FailedRun]) -> Table:
 
 
 @dataclass(frozen=True, slots=True)
+class WrapperUnstarted:
+    """``wrapper.unstarted``: the first run whose wrapper never started."""
+
+    #: The interpreter that was to run the wrapper, as recorded at build.
+    python: str | None = None
+    #: Negative for a signal, as Python's ``subprocess`` gives it.
+    exit_code: int | None = None
+    run_dir: str | None = None
+    unknown: dict[str, Any] = dataclasses.field(default_factory=dict)
+
+    def what(self) -> str:
+        return f"the wrapper never started ({self._how()})"
+
+    def _how(self) -> str:
+        if self.exit_code is None or self.exit_code >= 0:
+            return f"exit code {_or_unknown(self.exit_code)}"
+        try:
+            return f"killed by {signal.Signals(-self.exit_code).name}"
+        except ValueError:
+            return f"killed by signal {-self.exit_code}"
+
+    def lines(self) -> list[str]:
+        return [
+            f"interpreter: {self.python or '?'}",
+            f"how it ended: {self._how()}",
+            f"run: {self.run_dir or '?'}",
+            "look: the job's log under the campaign's slurmlogs/; other tasks may fail alike",
+        ]
+
+    def occasion(self) -> tuple[Span, ...]:
+        return (Plain("after a task's wrapper failed to start on a compute node"),)
+
+    def report(self, campaign: CampaignRef | None) -> list[Block]:
+        out: list[Block] = [
+            Paragraph.of(
+                Plain("The interpreter "),
+                Code(self.python or "?"),
+                Plain(
+                    f" did not run the wrapper there ({self._how()}), in {self.run_dir or '?'}. "
+                    "It was built on a login node, and may not run on every node: every task "
+                    "given to such a node fails the same way. Rebuild with a Python that does "
+                    "run there."
+                ),
+            )
+        ]
+        return out + _look(campaign, "see how many tasks failed")
+
+    def to_json(self) -> dict[str, Any]:
+        return {
+            **self.unknown,
+            "python": self.python,
+            "exit_code": self.exit_code,
+            "run_dir": self.run_dir,
+        }
+
+    @classmethod
+    def from_json(cls, record: dict[str, Any]) -> WrapperUnstarted:
+        return cls(
+            python=_str(record, "python"),
+            exit_code=_int(record, "exit_code"),
+            run_dir=_str(record, "run_dir"),
+            unknown=_unknown(record, [f.name for f in dataclasses.fields(cls)]),
+        )
+
+
+@dataclass(frozen=True, slots=True)
 class CampaignHalted:
     """``campaign.halted``: the campaign's ``HALTED.json``, as it was."""
 
@@ -787,5 +854,6 @@ Detail = (
     | CampaignHalted
     | ScheduleEnded
     | PostprocessEnded
+    | WrapperUnstarted
     | UnknownDetail
 )

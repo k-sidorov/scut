@@ -51,6 +51,12 @@ program exiting, with no process left behind. A task whose run halts the campaig
 records ``campaign.halted`` the same way. The wrapper itself never records alerts: it
 is standard-library only, and writes files that scut reads.
 
+**A wrapper that never started.** The interpreter recorded at build is checked on the
+login node, and may still not run on a compute node. The job then writes the task's
+``outcome.json`` itself, so the task is ``failed`` and not left ``submitted``, and records
+``wrapper.unstarted``, once per campaign and interpreter. Rebuild with a Python that runs
+there.
+
 **The postprocess hook.** Its job, on the node, records ``postprocess.finished`` when the
 hook succeeded and ``postprocess.failed`` when it did not (:doc:`../postprocess`), after
 its result is in place. A hook that did not run (a halted or cancelled campaign) records

@@ -50,6 +50,7 @@ scut records what happened while nobody was watching as alerts, in a per-user st
 | `campaign.started`     | `info`    | the first task of a Slurm campaign has started running on a node |
 | `campaign.finished`    | `info`, or `warning` if a task failed or was not produced | nothing is `pending` or `submitted` any more |
 | `array.finished`       | `info`, or `warning` if a task failed | every task of one Slurm array has finished; `detail` counts failures per node (`failed_by_host`) |
+| `wrapper.unstarted`    | `error`   | a task's wrapper never started on its node (the interpreter recorded at build does not run there); sent once per campaign and interpreter |
 | `campaign.halted`      | `error`   | a dependency changed under a running campaign |
 | `schedule.done`        | `info`    | a timed local run finished cleanly |
 | `schedule.failed`      | `error`   | a timed local run ran and tasks failed, or it refused to start (see its `detail.error`) |
