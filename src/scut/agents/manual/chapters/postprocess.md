@@ -14,6 +14,9 @@ flight`, `landed`, `failed` or `skipped`. Nothing needs starting by hand.
 - On Slurm it is one more job, queued by the `scut submit` that leaves nothing pending,
   after the arrays still live (`--dependency=afterany`); it keeps one slot of the quota.
   If the quota was full, the log says so: run `scut submit` again later.
+- It runs on the campaign's partition unless `[postprocess] partition` says otherwise. With
+  `gpus` it must say (a CPU partition, else the job idles a GPU node); naming the GPU
+  partition again also needs `[postprocess] gpus`, for a command that computes on one.
 - New work (a rerun, `build --extend`) makes `scut submit` cancel a hook that has not
   finished and queue a new one after that work. Never cancel it by hand for that.
 - Each run is a generation in `postprocess/<N>/` (`summary.json`, `stdout`, `stderr`,

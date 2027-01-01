@@ -120,6 +120,9 @@ class Partition:
     time_limit: timedelta | None
     #: Node features, selectable with ``--constraint`` (e.g. a CPU type).
     features: tuple[str, ...]
+    #: The GPUs of the whole partition (`limits.Partition.gpus`), so the same
+    #: on each of its rows; None if Slurm does not say.
+    gpus: int | None = None
 
     @classmethod
     def of(cls, nodes: list[Node]) -> list[Partition]:
@@ -151,6 +154,7 @@ class Partition:
             "time_limit_text": self.time_limit_text,
             "time_limit_minutes": minutes,
             "features": list(self.features),
+            **({} if self.gpus is None else {"gpus": self.gpus}),
         }
 
 
@@ -204,7 +208,7 @@ def examine(machine: Machine | None = None) -> Report:
     return Report(
         __version__,
         findings,
-        partitions=Partition.of(parse_nodes(machine.run(SINFO_QUERY).text())),
+        partitions=_partitions(machine),
         qos=limits.parse_qos(machine.run(limits.QOS_QUERY).text()),
         associations=limits.parse_associations(machine.run(limits.assoc_query(user)).text()),
         account_limits=limits.parse_account_limits(
@@ -212,6 +216,17 @@ def examine(machine: Machine | None = None) -> Report:
         ),
         raw=machine.transcript(),
     )
+
+
+def _partitions(machine: Machine) -> list[Partition]:
+    """The node sets ``sinfo`` lists, with their partition's GPUs from
+    ``scontrol``."""
+    gpus = {
+        p.name: p.gpus
+        for p in limits.parse_partitions(machine.run(limits.partition_query(None)).text())
+    }
+    listed = Partition.of(parse_nodes(machine.run(SINFO_QUERY).text()))
+    return [replace(p, gpus=gpus.get(p.name)) for p in listed]
 
 
 def _table(title: str, command: str, header: list[str], rows: list[list[str]]) -> list[Block]:
@@ -265,6 +280,8 @@ def todo_document(report: Report) -> Document:
 def document(report: Report) -> Document:
     """The report for people: which paragraphs, lists and tables, in what order.
     How they look is the writer's."""
+    # A column only where there is something to put in it.
+    has_gpus = any(p.gpus for p in report.partitions)
     partitions = [
         [
             p.name,
@@ -272,6 +289,7 @@ def document(report: Report) -> Document:
             str(p.nodes),
             p.time_limit_text,
             ", ".join(p.features),
+            *([str(p.gpus or "")] if has_gpus else []),
         ]
         for p in report.partitions
     ]
@@ -292,7 +310,14 @@ def document(report: Report) -> Document:
             *_table(
                 "Partitions",
                 "sinfo",
-                ["partition", "default", "nodes", "time limit", "features"],
+                [
+                    "partition",
+                    "default",
+                    "nodes",
+                    "time limit",
+                    "features",
+                    *(["GPUs in partition"] if has_gpus else []),
+                ],
                 partitions,
             ),
             *_table(

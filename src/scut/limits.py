@@ -198,6 +198,12 @@ class Partition:
     allow_qos: str = "ALL"
     deny_qos: str = ""
     allow_groups: str = "ALL"
+    #: The GPUs of all its nodes, from ``gres/gpu=N`` in its ``TRES``; None if
+    #: Slurm does not say.  scontrol's documentation does not describe the
+    #: field, so only that entry is read, as printed on DelftBlue (2026-12-30);
+    #: it needs ``gres/gpu`` in ``AccountingStorageTRES``, so no entry does not
+    #: mean no GPUs.
+    gpus: int | None = None
 
     def admits(self, associations: list[Association], groups: set[str]) -> bool:
         """Whether Slurm would run the user's jobs here: they are in an allowed
@@ -267,9 +273,19 @@ def parse_partitions(text: str) -> list[Partition]:
             allow_qos=p.get("AllowQos", "ALL"),
             deny_qos=p.get("DenyQos", ""),
             allow_groups=p.get("AllowGroups", "ALL"),
+            gpus=_tres_gpus(p.get("TRES", "")),
         )
         for p in found
     ]
+
+
+def _tres_gpus(tres: str) -> int | None:
+    """``cpu=480,...,gres/gpu=40`` -> 40."""
+    for entry in tres.split(","):
+        name, _, count = entry.partition("=")
+        if name == "gres/gpu":
+            return _count(count)
+    return None
 
 
 def slurm_minutes(text: str) -> int | None:

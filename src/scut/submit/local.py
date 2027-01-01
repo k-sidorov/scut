@@ -209,6 +209,16 @@ class RunSummary:
         return out
 
 
+def check_local_gpus(data: TasksFile, jobs: int) -> None:
+    """Refuse GPU tasks side by side: scut assigns no devices here, so every
+    task would compute on the same GPU."""
+    if data.get("resource_limits", {}).get("gpus") and jobs > 1:
+        raise Refusal(
+            f"the tasks ask for a GPU, and --jobs {jobs} would run them on the same one",
+            "run them one at a time (--jobs 1)",
+        )
+
+
 def run_local(
     tasks_path: Path,
     *,
@@ -273,6 +283,7 @@ def run_local(
                 "(docs/postprocess.rst)",
             )
         try:
+            check_local_gpus(data, jobs)
             check_wrapper_python(data, remaining)
             abort.check(tasks_path)
             if remaining:

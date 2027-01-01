@@ -40,11 +40,14 @@ account = "my-account"                       # optional; omitted, Slurm charges 
 constraint = "amd"                           # optional: sbatch --constraint (node features)
 qos = "normal"                               # optional: sbatch --qos
 array_size = 1000                            # optional: tasks per array; leave it unset
+max_running = 16                             # optional: tasks at once; GPU campaigns default to 8
 
 [resource_limits]                            # per task; same: optional locally, required for Slurm
 time_limit_minutes = 40
 cpus = 1
 mem_per_cpu = 4000
+gpus = 1                                     # optional: GPUs per task; locally only --jobs 1
+# (each run's outcome.json then has `gpus`: name and uuid; `scut nodes` lists them)
 
 [postprocess]                                # optional: runs once the campaign has finished
 command = ["python3", "report.py", "${summary_json}", "--out", "${postprocess_dir}/results.csv"]

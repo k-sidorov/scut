@@ -61,6 +61,7 @@ from .details import (
     PostprocessEnded,
     ScheduleEnded,
     UnknownDetail,
+    WrapperUnstarted,
 )
 from .emitters import (
     array_finished,
@@ -70,6 +71,7 @@ from .emitters import (
     emit,
     postprocess_ended,
     schedule_ended,
+    wrapper_unstarted,
 )
 from .kinds import CATALOGUE, Severity
 from .mute import MUTE_FILE, is_muted, mute, unmute
@@ -103,6 +105,7 @@ __all__ = [
     "ScheduleEnded",
     "Severity",
     "UnknownDetail",
+    "WrapperUnstarted",
     "ack",
     "alert_id",
     "array_finished",
@@ -124,4 +127,5 @@ __all__ = [
     "store_dir",
     "unacknowledged",
     "unmute",
+    "wrapper_unstarted",
 ]

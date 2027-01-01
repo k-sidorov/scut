@@ -950,3 +950,73 @@ def test_the_pi_examples_report_writes_a_row_per_task_in_task_order(tmp_path):
     assert [r["id"] for r in rows] == [t["id"] for t in data["tasks"]]
     assert [r["node"] for r in rows[:3]] == ["cn0", "cn1", "cn2"]
     assert {r["exit_code"] for r in rows} == {"0"}
+
+
+def _gpu_campaign(tmp_path, **table) -> Path:
+    from test_schedule import build_sleeper
+
+    tasks = build_sleeper(tmp_path, exp="gpu")
+    data = json.loads(tasks.read_text())
+    data["resource_limits"]["gpus"] = 1
+    data["slurm"]["partition"] = "gpu-x"
+    data["slurm"]["constraint"] = "v100"
+    data["postprocess"].update(table)
+    tasks.write_text(json.dumps(data))
+    return tasks
+
+
+@pytest.mark.parametrize(
+    ("table", "complaint"),
+    [
+        ({}, "names no partition"),
+        ({"partition": "gpu-x"}, "without using one"),
+    ],
+)
+def test_a_gpu_campaigns_hook_may_not_idle_a_gpu_node(tmp_path, queue, table, complaint):
+    tasks = _gpu_campaign(tmp_path, **table)
+    with pytest.raises(Refusal, match=complaint) as refused:
+        slurm.submit(tasks)
+    assert "gpus" in (refused.value.remedy or "")
+    assert not queue.arrays
+    assert not queue.hooks
+
+
+def test_a_gpu_campaigns_hook_goes_to_the_cpu_partition_it_names(tmp_path, queue):
+    assert slurm.submit(_gpu_campaign(tmp_path, partition="cpu-y")) == 0
+    [array] = queue.arrays
+    [hook] = queue.hooks
+    assert (array["slurm_partition"], array["slurm_gpus_per_task"]) == ("gpu-x", 1)
+    assert hook["slurm_partition"] == "cpu-y"
+    assert "slurm_gpus_per_task" not in hook
+    assert "slurm_constraint" not in hook
+
+
+def test_a_gpu_step_may_run_on_the_gpu_partition_when_it_asks(tmp_path, queue):
+    tasks = _gpu_campaign(
+        tmp_path, partition="gpu-x", gpus=1, command=["true"], time_limit_minutes=5
+    )
+    assert slurm.submit(tasks) == 0
+    [hook] = queue.hooks
+    assert (hook["slurm_partition"], hook["slurm_gpus_per_task"]) == ("gpu-x", 1)
+
+
+def test_postprocess_gpus_need_a_command():
+    with pytest.raises(ScutError, match="has no `command`"):
+        config.postprocess_table({"gpus": 1})
+
+
+NBODY = Path(__file__).parents[1] / "examples" / "nbody-gpu"
+
+
+def test_the_nbody_example_asks_for_a_gpu_and_ends_on_a_cpu_partition(tmp_path, queue):
+    for name in ("sweep.toml", "nbody.py", "report.py"):
+        shutil.copy(NBODY / name, tmp_path / name)
+    defines = [f"here={tmp_path}", "partition=gpu-x", "cpu_partition=cpu-y", "account=acc"]
+    args = ["build", str(tmp_path / "sweep.toml"), "--no-input"]
+    assert cli.main(args + [a for d in defines for a in ("-D", d)]) == 0
+    assert slurm.submit(tmp_path / "experiments" / "latest" / "tasks.json") == 0
+    [array] = queue.arrays
+    [hook] = queue.hooks
+    assert (array["size"], array["slurm_gpus_per_task"]) == (32, 1)
+    assert array["slurm_array_parallelism"] == slurm.GPU_MAX_RUNNING
+    assert hook["slurm_partition"] == "cpu-y"

@@ -6,6 +6,26 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 Versions before 0.8.0 were not published: their history is in git.
 
+## [Unreleased]
+
+### Added
+
+- Single-GPU tasks on Slurm: `[resource_limits] gpus` asks for them (`--gpus-per-task`).
+- `[slurm] max_running` caps how many of a campaign's tasks run at once. GPU campaigns
+  that set none run at most 8.
+- `[postprocess] partition` and `gpus` say where the job at the end goes. A GPU campaign
+  must set `partition`.
+- A wrapper that never starts on a node now leaves the task `failed`, with a
+  `wrapper.unstarted` alert, instead of `submitted`.
+- Each run of a GPU task records its GPU's name and UUID in `outcome.json`, and
+  `scut nodes` lists them.
+- `scut doctor` shows each partition's GPUs, where Slurm says.
+- A new example, `examples/nbody-gpu`.
+
+### Changed
+
+- `scut build` warns about `[resource_limits]` keys it does not read.
+
 ## [0.8.1] - 2026-12-27
 
 ### Added

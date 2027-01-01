@@ -205,3 +205,22 @@ def test_a_failing_sinfo_leaves_features_empty_and_the_report_written(tmp_path, 
     monkeypatch.setattr("scut.nodes.subprocess.run", fake_run)
     assert cli.main(["nodes", str(tasks_path)]) == 0
     assert _features(tasks_path) == ["", "", "", ""]
+
+
+def test_a_gpu_campaigns_report_names_each_tasks_gpu(tmp_path):
+    run_dir = tmp_path / "experiments" / "p" / "a"
+    run_dir.mkdir(parents=True)
+    (run_dir / "outcome.json").write_text(
+        json.dumps({"exit_code": 0, "gpus": [{"name": "A100", "uuid": "GPU-c63f"}]})
+    )
+    task = {"id": "p/a", "program": "p", "factors": {}, "slurm_job_id": "7_0"}
+    tasks = tmp_path / "tasks.json"
+    tasks.write_text(
+        json.dumps({"tasks": [{**task, "run_dir": str(run_dir)}], "resource_limits": {"gpus": 1}})
+    )
+    sacct = tmp_path / "sacct.txt"
+    sacct.write_text("7_0|gpu012|COMPLETED|00:01:00\n")
+    assert nodes.collect(tasks, sacct_file=sacct) == 0
+    header, row = (tmp_path / "nodes.tsv").read_text().splitlines()
+    assert header.split("\t")[-2:] == ["gpu", "gpu_uuid"]
+    assert row.split("\t")[-2:] == ["A100", "GPU-c63f"]

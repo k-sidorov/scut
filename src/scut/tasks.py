@@ -336,6 +336,8 @@ def task_argv(
         argv += ["--halt-file", str(checks.halt_file), "--task-id", task["id"]]
         for e in checks.expected:
             argv += ["--expect-file", e.name, str(e.path), e.sha256]
+        if checks.record_gpus:
+            argv += ["--record-gpus"]
     return [*argv, "--", *list(task["command"])]
 
 

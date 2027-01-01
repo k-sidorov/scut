@@ -47,6 +47,16 @@ Anywhere
    scut could not tell which QOS your jobs run under. Name it in
    ``[slurm] qos`` and rebuild, so both sbatch and the quota use it.
 
+Alert "wrapper never started", or ``Illegal instruction`` in a task's log
+   The node could not run the Python the campaign was built with. On a mixed
+   cluster it may be built for another CPU (DelftBlue's 2025 modules on the
+   V100 nodes, :doc:`clusters/delftblue`). Load a Python that runs there,
+   build again, and submit the new campaign.
+
+A GPU campaign's ``scut submit`` is refused over ``[postprocess]``
+   The end-of-campaign job would hold a GPU node without using it. Name a CPU
+   partition there (:doc:`gpu`).
+
 A campaign is "halted"
    A declared dependency or the wrapper changed under a running campaign. See
    ``scut alerts`` and ``scut agent-help halts``.

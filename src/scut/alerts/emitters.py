@@ -25,6 +25,7 @@ from .details import (
     OomRun,
     PostprocessEnded,
     ScheduleEnded,
+    WrapperUnstarted,
 )
 from .kinds import CATALOGUE, Severity
 from .mute import is_muted
@@ -175,6 +176,20 @@ def schedule_ended(summary: dict[str, Any], tasks_path: Path) -> Alert | None:
         key=f"{kind}:{summary['id']}",
         detail=ScheduleEnded.from_json({k: v for k, v in summary.items() if k != "tasks_path"}),
         campaign=campaign,
+    )
+
+
+def wrapper_unstarted(tasks_path: Path, python: str, code: int, run_dir: Path) -> Alert | None:
+    """``wrapper.unstarted``, from the node of a run whose wrapper never started.
+
+    Keyed by campaign and interpreter: a bad one fails every task it is given,
+    and thousands of alerts would say no more than the first.
+    """
+    return emit(
+        "wrapper.unstarted",
+        key=f"wrapper.unstarted:{tasks_path.resolve()}:{python}",
+        detail=WrapperUnstarted(python=python, exit_code=code, run_dir=str(run_dir)),
+        campaign=campaign_ref(tasks_path),
     )
 
 

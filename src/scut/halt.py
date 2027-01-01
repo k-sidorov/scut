@@ -145,7 +145,11 @@ def node_checks(data: TasksFile, tasks_path: Path) -> NodeChecks:
     sha = _sha256(wrapper)
     if sha is not None:  # a missing wrapper fails every task anyway: nothing to pin
         expected.append(ExpectedFile(SCUT_WRAPPER, wrapper, sha))
-    return NodeChecks(halt_file=path(tasks_path).absolute(), expected=expected)
+    return NodeChecks(
+        halt_file=path(tasks_path).absolute(),
+        expected=expected,
+        record_gpus=bool(data.get("resource_limits", {}).get("gpus")),
+    )
 
 
 def halt_for_scut(

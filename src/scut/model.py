@@ -127,6 +127,8 @@ class SlurmTable(TypedDict, total=False):
     qos: str
     #: Tasks per array, instead of scut's default (``submit.slurm.CHUNK``).
     array_size: int
+    #: Tasks of the campaign running at once, at most.
+    max_running: int
 
 
 class ResourceLimitsTable(TypedDict, total=False):
@@ -135,6 +137,8 @@ class ResourceLimitsTable(TypedDict, total=False):
     time_limit_minutes: int
     cpus: int
     mem_per_cpu: int
+    #: GPUs per task (``sbatch --gpus-per-task``); absent for none.
+    gpus: NotRequired[int]
 
 
 class PostprocessTable(TypedDict):
@@ -156,6 +160,11 @@ class PostprocessTable(TypedDict):
     cpus: NotRequired[int]
     #: Defaults to the campaign's ``[resource_limits]``; with a command only.
     mem_per_cpu: NotRequired[int]
+    #: The job's partition, if not the campaign's.  A GPU campaign must say,
+    #: so that its job does not sit on a GPU node by default.
+    partition: NotRequired[str]
+    #: GPUs for a command that computes on one; with a command only.
+    gpus: NotRequired[int]
 
 
 class PostprocessRun(TypedDict):
@@ -393,11 +402,13 @@ class ExpectedFile:
 
 @dataclass(frozen=True, slots=True)
 class NodeChecks:
-    """What the wrapper is told to check in each run; see `tasks.task_argv`."""
+    """What the wrapper is told to check, and note, in each run; see `tasks.task_argv`."""
 
     #: The campaign's ``HALTED.json``, absolute: a node starts the wrapper elsewhere.
     halt_file: Path
     expected: list[ExpectedFile]
+    #: The tasks ask for a GPU, so each run notes which it got.
+    record_gpus: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -502,6 +513,9 @@ class SlurmSpec:
     #: Tasks per array; None for scut's default.  The cluster's limits and the
     #: quota can only lower it (`limits.array_size`).
     array_size: int | None = None
+    #: The most tasks running at once; None for no cap of scut's (submitit
+    #: still throttles each array to 256).
+    max_running: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -511,3 +525,5 @@ class ResourceLimits:
     time_limit_minutes: int
     cpus: int
     mem_per_cpu: int
+    #: 0 asks for none, and nothing about GPUs reaches sbatch.
+    gpus: int = 0

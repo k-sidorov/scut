@@ -19,11 +19,12 @@ import pytest
 from loguru import logger
 from test_toolchain import MINIMAL_CONFIG, NO_SUMMARY
 
-from scut import alerts, cli, host, limits
+from scut import alerts, cli, halt, host, limits, wrap
 from scut.config import Refusal, ScutError
 from scut.model import ResourceLimits, SlurmSpec
 from scut.submit import slurm
 from scut.submit.slurm import _array_task_count, current_submitted_count
+from scut.tasks import task_argv
 
 
 @pytest.mark.parametrize(
@@ -734,3 +735,219 @@ def test_plan_shows_how_the_pending_tasks_would_be_cut_into_arrays(tmp_path, cap
     out = capsys.readouterr().out
     assert "up to 3 tasks ([slurm] array_size)" in out
     assert "7 pending tasks make 3 array(s)" in out
+
+
+# --------------------------------------------------------------------------
+# GPUs: what reaches submitit
+# --------------------------------------------------------------------------
+
+
+def _with_limits(tasks: Path, **limits) -> Path:
+    data = json.loads(tasks.read_text())
+    data["resource_limits"].update(limits)
+    tasks.write_text(json.dumps(data))
+    return tasks
+
+
+def test_gpus_reach_sbatch_as_gpus_per_task(tmp_path, fake_submitit):
+    assert slurm.submit(_with_limits(_sleeper(tmp_path), gpus=1)) == 0
+    [array] = fake_submitit
+    assert array["slurm_gpus_per_task"] == 1
+    # DelftBlue rejects the other two spellings.
+    assert not {"slurm_gres", "gpus_per_node"} & set(array)
+
+
+def test_without_gpus_nothing_about_them_reaches_sbatch(tmp_path, fake_submitit):
+    assert slurm.submit(_sleeper(tmp_path)) == 0
+    [array] = fake_submitit
+    assert not [key for key in array if "gpu" in key or "gres" in key]
+
+
+def test_submitit_writes_the_gpu_directive():
+    """submitit must know the parameter by the name scut gives it."""
+    from submitit.slurm.slurm import _make_sbatch_string
+
+    script = _make_sbatch_string("true", folder="logs", gpus_per_task=1)
+    assert "#SBATCH --gpus-per-task=1" in script
+
+
+@pytest.mark.parametrize("bad", ["1", True, -1])
+def test_gpus_that_are_not_a_number_are_refused_at_submit(tmp_path, fake_submitit, bad):
+    with pytest.raises(Refusal, match=r"\[resource_limits\]\.gpus must be"):
+        slurm.submit(_with_limits(_sleeper(tmp_path), gpus=bad))
+    assert not fake_submitit
+
+
+def test_local_gpu_tasks_do_not_run_side_by_side(tmp_path):
+    from scut.submit.local import run_local
+
+    tasks = _with_limits(_sleeper(tmp_path), gpus=1)
+    with pytest.raises(Refusal, match="would run them on the same one"):
+        run_local(tasks, jobs=2)
+    assert run_local(tasks, jobs=1) == 1  # it ran; the fixture fails one arm
+
+
+def test_a_misspelt_limit_is_warned_about_at_build():
+    from scut.config import validate
+
+    cfg = {
+        "experiment_root": "x",
+        "input": {"a": {"arguments": ["config", "path|*.toml"]}},
+        "program": {"p": {"command": ["true"]}},
+        "resource_limits": {"gpu": 1},
+    }
+    said: list[str] = []
+    sink = logger.add(said.append, level="WARNING")
+    try:
+        validate(cfg, "sweep.toml")
+    finally:
+        logger.remove(sink)
+    assert "scut does not read, gpu" in "".join(said)
+    with pytest.raises(ScutError, match="gpus must be a positive"):
+        validate({**cfg, "resource_limits": {"gpus": 0}}, "sweep.toml")
+
+
+def _with_slurm(tasks: Path, **slurm_keys) -> Path:
+    data = json.loads(tasks.read_text())
+    data["slurm"].update(slurm_keys)
+    tasks.write_text(json.dumps(data))
+    return tasks
+
+
+def _queued(monkeypatch, *ids: str) -> None:
+    monkeypatch.setattr(slurm, "queued_array_ids", lambda: set(ids))
+
+
+def test_a_cpu_campaign_has_no_cap_and_no_chain(tmp_path, monkeypatch, fake_submitit):
+    monkeypatch.setattr(slurm, "CHUNK", 2)
+    assert slurm.submit(_sleeper(tmp_path)) == 0
+    for array in fake_submitit:
+        assert "slurm_array_parallelism" not in array
+        assert "slurm_dependency" not in array
+
+
+@pytest.mark.parametrize(("keys", "cap"), [({}, 8), ({"max_running": 3}, 3)])
+def test_gpu_arrays_are_capped_and_each_waits_for_the_one_before(
+    tmp_path, monkeypatch, fake_submitit, keys, cap
+):
+    """`%N` is per array: without the chain, two arrays would run 2N tasks."""
+    monkeypatch.setattr(slurm, "CHUNK", 2)
+    tasks = _with_slurm(_with_limits(_sleeper(tmp_path), gpus=1), **keys)
+    assert slurm.submit(tasks) == 0
+    assert [a["slurm_array_parallelism"] for a in fake_submitit] == [cap, cap]
+    first, second = fake_submitit
+    assert "slurm_dependency" not in first
+    assert second["slurm_dependency"] == "afterany:100"
+
+
+def test_the_chain_reaches_across_submits(tmp_path, monkeypatch, fake_submitit):
+    monkeypatch.setattr(slurm, "CHUNK", 2)
+    tasks = _with_slurm(_sleeper(tmp_path), max_running=1)
+    assert slurm.submit(tasks, limit=2) == 0
+    _queued(monkeypatch, "100")
+    assert slurm.submit(tasks) == 0
+    assert fake_submitit[1]["slurm_dependency"] == "afterany:100"
+
+
+def test_a_cap_that_is_not_a_number_is_refused(tmp_path, fake_submitit):
+    with pytest.raises(Refusal, match=r"\[slurm\]\.max_running must be"):
+        slurm.submit(_with_slurm(_sleeper(tmp_path), max_running="4"))
+    assert not fake_submitit
+
+
+def test_submitit_writes_the_cap_and_the_dependency():
+    from submitit.slurm.slurm import _make_sbatch_string
+
+    script = _make_sbatch_string(
+        "true", folder="logs", map_count=20, array_parallelism=8, dependency="afterany:5"
+    )
+    assert "#SBATCH --array=0-19%8" in script
+    assert "#SBATCH --dependency=afterany:5" in script
+
+
+# --------------------------------------------------------------------------
+# a wrapper that never starts
+# --------------------------------------------------------------------------
+
+
+def _ref(tasks: Path):
+    return {"tasks_path": str(tasks), "task_id": "t", "position": 1, "total": 4}
+
+
+@pytest.mark.parametrize(
+    ("argv", "code"),
+    [
+        (["/bin/sh", "-c", "kill -ILL $$"], -signal.SIGILL),
+        (["/no/such/python"], 127),
+    ],
+)
+def test_a_wrapper_that_never_starts_leaves_an_outcome_and_one_alert(tmp_path, argv, code):
+    tasks = _sleeper(tmp_path)
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    # An earlier submission's record must not vouch for this one.
+    (run_dir / "outcome.json").write_text('{"halted": true}')
+    for _ in range(2):
+        with pytest.raises(slurm.RunFailedError):
+            slurm.run_one(argv, str(run_dir), _ref(tasks))
+    outcome = json.loads((run_dir / "outcome.json").read_text())
+    assert (outcome["exit_code"], outcome["wrapper_never_started"]) == (code, argv[0])
+    [alert] = [a for a in alerts.load_all() if a.kind == "wrapper.unstarted"]
+    assert "never started" in alert.subject
+
+
+@pytest.mark.parametrize(
+    "script",
+    [
+        "exit 0",
+        "kill -TERM $$",  # cancelled, or at the time limit
+        'echo "[]" > "$EXPERIMENT_RUN_DIR/argv.json"; exit 3',  # it got to the program
+    ],
+)
+def test_other_ends_are_not_taken_for_a_wrapper_that_never_started(tmp_path, script):
+    run_dir = tmp_path / "run"
+    with contextlib.suppress(slurm.RunFailedError):
+        slurm.run_one(["/bin/sh", "-c", script], str(run_dir))
+    assert not (run_dir / "outcome.json").exists()
+
+
+# --------------------------------------------------------------------------
+# which GPU a run got
+# --------------------------------------------------------------------------
+
+
+def _fake_nvidia_smi(tmp_path, monkeypatch, script: str) -> None:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "nvidia-smi").write_text(f"#!/bin/sh\n{script}\n")
+    (bin_dir / "nvidia-smi").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}:{os.environ['PATH']}")
+
+
+def test_a_gpu_run_records_its_card(tmp_path, monkeypatch):
+    _fake_nvidia_smi(tmp_path, monkeypatch, 'echo "NVIDIA A100 80GB PCIe, GPU-c63f"')
+    run_dir = tmp_path / "run"
+    args = ["run", "--record-gpus", "--run-dir", str(run_dir), "--", "true"]
+    assert wrap.main(args) == 0
+    outcome = json.loads((run_dir / "outcome.json").read_text())
+    assert outcome["gpus"] == [{"name": "NVIDIA A100 80GB PCIe", "uuid": "GPU-c63f"}]
+
+
+def test_a_gpu_that_cannot_be_named_does_not_stop_the_run(tmp_path, monkeypatch, capsys):
+    _fake_nvidia_smi(tmp_path, monkeypatch, "echo broken >&2; exit 9")
+    monkeypatch.setattr(wrap, "READ_PAUSE_S", 0)
+    run_dir = tmp_path / "run"
+    assert wrap.main(["run", "--record-gpus", "--run-dir", str(run_dir), "--", "true"]) == 0
+    assert "gpus" not in json.loads((run_dir / "outcome.json").read_text())
+    assert "not recording the GPU: exit 9: broken" in capsys.readouterr().err
+
+
+def test_only_gpu_campaigns_ask_the_wrapper_for_the_card(tmp_path):
+    tasks = _sleeper(tmp_path)
+    data = json.loads(tasks.read_text())
+    task = data["tasks"][0]
+    plain = task_argv(task, data, halt.node_checks(data, tasks))
+    data["resource_limits"]["gpus"] = 1
+    asked = task_argv(task, data, halt.node_checks(data, tasks))
+    assert "--record-gpus" not in plain
+    assert asked.index("--record-gpus") < asked.index("--")

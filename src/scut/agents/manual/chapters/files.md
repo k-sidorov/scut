@@ -15,7 +15,8 @@ summary: where each record of a campaign is on disk
   when it was emitted, and the stock parser's also `log_time_us`, when the program logged
   it: both integer microseconds since the Unix epoch
 - Per-run outcome (exit code, signal, products, `produced`, the dependency hashes it ran
-  with, and `halted` or `dependency_changed`): `run_dir/outcome.json`. Its times, as integer
+  with, `halted` or `dependency_changed`, `gpus` for a GPU task, and `wrapper_never_started`
+  when the node could not start the wrapper): `run_dir/outcome.json`. Its times, as integer
   microseconds since the Unix epoch: `started_at_us` (wrapper), `program_started_at_us`,
   `program_exited_at_us`, `finished_at_us`;
   time a program by the middle two, not by Slurm's elapsed time, which includes the

@@ -14,6 +14,7 @@ you, where the tasks ran:
    time_limit_minutes = 180      # required with a command: how long it may run
    cpus = 1                      # optional, default 1
    mem_per_cpu = 4000            # optional, default: the campaign's [resource_limits]
+   partition = "compute-p2"      # optional; a GPU campaign must set it (below)
    summary = true                # optional, default true; see below
 
 The ``command`` is a token list, like a program's: nothing runs through a shell. It is run
@@ -34,6 +35,35 @@ only here:
 
 ``${summary_json}``
    the summary of this run (below): every task's outcome, in one file.
+
+A GPU campaign: name a partition
+================================
+
+The job runs on the campaign's partition unless ``[postprocess] partition`` names another.
+A campaign with ``[resource_limits] gpus`` must name one, even for the summary alone:
+DelftBlue accepts a job without a GPU on a GPU partition and gives it none
+(2026-12-30), so the job would hold part of a GPU node for nothing, which HPC staff
+notice. ``scut submit`` refuses before it queues anything. Name a CPU partition:
+
+.. code-block:: toml
+
+   [postprocess]
+   partition = "compute-p2"
+
+If the command itself computes on a GPU, name the campaign's GPU partition again and ask
+for the GPU too; the partition alone is refused:
+
+.. code-block:: toml
+
+   [postprocess]
+   command = ["${here}/.venv/bin/python", "${here}/evaluate.py", "${summary_json}"]
+   time_limit_minutes = 30
+   partition = "gpu-a100"
+   gpus = 1
+
+On another partition the campaign's ``[slurm] constraint`` is not passed on. Its
+``mem_per_cpu`` still is the command's default, and may be more than the partition allows
+per CPU: set ``[postprocess] mem_per_cpu`` if so.
 
 The summary
 ===========

@@ -36,7 +36,8 @@ from loguru import logger
 from .config import ScutError
 from .doctor import machine
 from .doctor.queries import SINFO_QUERY, parse_nodes
-from .model import Task
+from .model import Task, TasksFile
+from .products import read_outcomes, rebase_run_dirs
 from .tasks import variant_slug
 
 FIELDS = ["JobID", "NodeList", "State", "Elapsed"]
@@ -54,6 +55,8 @@ HEADER = [
     "elapsed",
     "features",
 ]
+#: Added for a GPU campaign only, so that other reports keep their columns.
+GPU_HEADER = ["gpu", "gpu_uuid"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -139,13 +142,36 @@ def parse_sacct(text: str) -> dict[str, SacctRow]:
     return out
 
 
+def _add_gpus(rows: list[dict[str, str]], data: TasksFile, tasks_path: Path) -> list[str]:
+    """Each row's GPU, from its task's ``outcome.json`` (Slurm's device index
+    does not say which card).  -> the columns added: none for a campaign that
+    asks for no GPU, whose outcomes are then not read."""
+    if not data.get("resource_limits", {}).get("gpus"):
+        return []
+    rebase_run_dirs(data, tasks_path)  # a copied campaign's runs are beside it
+    submitted = [t for t in data["tasks"] if t.get("slurm_job_id")]
+    outcomes = read_outcomes(submitted)
+    for row, task in zip(rows, submitted, strict=True):
+        gpus = (outcomes.get(task["id"]) or {}).get("gpus") or []
+        row["gpu"] = ",".join(g.get("name", "") for g in gpus)
+        row["gpu_uuid"] = ",".join(g.get("uuid", "") for g in gpus)
+    models = sorted({r["gpu"] for r in rows if r["gpu"]})
+    if len(models) > 1:
+        logger.warning(
+            f"tasks ran on different GPU models ({'; '.join(models)}): if timings are "
+            f"compared, condition on `gpu`, or keep a campaign to one partition"
+        )
+    return GPU_HEADER
+
+
 def collect(
     tasks_path: Path,
     output: Path | None = None,
     sacct_file: Path | None = None,
     sinfo_file: Path | None = None,
 ) -> int:
-    tasks: list[Task] = json.loads(tasks_path.read_text())["tasks"]
+    data: TasksFile = json.loads(tasks_path.read_text())
+    tasks = data["tasks"]
     submitted = [t for t in tasks if t.get("slurm_job_id")]
     if not submitted:
         raise ScutError("no task in this tasks.json has a slurm_job_id — nothing was submitted yet")
@@ -189,7 +215,8 @@ def collect(
         )
 
     with out_path.open("w", newline="") as f:
-        out = csv.DictWriter(f, fieldnames=HEADER, delimiter="\t", lineterminator="\n")
+        header = [*HEADER, *_add_gpus(rows, data, tasks_path)]
+        out = csv.DictWriter(f, fieldnames=header, delimiter="\t", lineterminator="\n")
         out.writeheader()
         out.writerows(rows)
 

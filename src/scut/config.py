@@ -523,6 +523,7 @@ def validate(cfg: dict[str, Any], config_path: Path | str) -> Config:
                 f"to the run dir (no absolute paths, no `..`)"
             )
 
+    _check_resource_limits(cfg.get("resource_limits", {}))
     factors = {name: factor_spec(name, raw) for name, raw in cfg.get("factors", {}).items()}
     _check_table_references(factors, cfg["program"])
     _check_hook_placeholders(cfg["program"])
@@ -539,6 +540,25 @@ def validate(cfg: dict[str, Any], config_path: Path | str) -> Config:
         },
         postprocess=postprocess_table(cfg.get("postprocess", {})),
     )
+
+
+RESOURCE_LIMIT_KEYS = ("time_limit_minutes", "cpus", "mem_per_cpu", "gpus")
+
+
+def _check_resource_limits(raw: dict[str, Any]) -> None:
+    """The optional ``gpus``, and a warning for keys scut does not read.
+
+    A warning, not a refusal: campaigns built with a stray key still submit.
+    But ``gpu = 1`` must not pass silently and leave the tasks without one.
+    """
+    if "gpus" in raw:
+        _positive_int("[resource_limits]", "gpus", raw["gpus"])
+    unknown = sorted(set(raw) - set(RESOURCE_LIMIT_KEYS))
+    if unknown:
+        logger.warning(
+            f"[resource_limits] has key(s) scut does not read, {', '.join(unknown)}: "
+            f"they ask Slurm for nothing (known: {', '.join(RESOURCE_LIMIT_KEYS)})"
+        )
 
 
 def factor_spec(fname: str, raw: object) -> Factor:
@@ -704,10 +724,18 @@ def dependency_spec(name: str, dcfg: Any) -> DependencySpec:
     )
 
 
-POSTPROCESS_KEYS = ("summary", "command", "time_limit_minutes", "cpus", "mem_per_cpu")
+POSTPROCESS_KEYS = (
+    "summary",
+    "command",
+    "time_limit_minutes",
+    "cpus",
+    "mem_per_cpu",
+    "partition",
+    "gpus",
+)
 #: Keys that only mean something with a ``command``.  ``cpus`` is the job's,
 #: and also says how many outcomes the summary reads at once.
-COMMAND_KEYS = ("time_limit_minutes", "mem_per_cpu")
+COMMAND_KEYS = ("time_limit_minutes", "mem_per_cpu", "gpus")
 
 
 def postprocess_table(raw: Any) -> PostprocessTable | None:
@@ -730,8 +758,7 @@ def postprocess_table(raw: Any) -> PostprocessTable | None:
     if not isinstance(summary, bool):
         raise ScutError(f"{where}.summary must be true or false")
     table: PostprocessTable = {"summary": summary}
-    if "cpus" in raw:
-        table["cpus"] = _positive_int(where, "cpus", raw["cpus"])
+    _job_keys(where, raw, table)
     if "command" not in raw:
         given = [k for k in COMMAND_KEYS if k in raw]
         if given:
@@ -755,7 +782,19 @@ def postprocess_table(raw: Any) -> PostprocessTable | None:
     )
     if "mem_per_cpu" in raw:
         table["mem_per_cpu"] = _positive_int(where, "mem_per_cpu", raw["mem_per_cpu"])
+    if "gpus" in raw:
+        table["gpus"] = _positive_int(where, "gpus", raw["gpus"])
     return table
+
+
+def _job_keys(where: str, raw: dict[str, Any], table: PostprocessTable) -> None:
+    """What the hook's job asks for with or without a command, into `table`."""
+    if "cpus" in raw:
+        table["cpus"] = _positive_int(where, "cpus", raw["cpus"])
+    if "partition" in raw:
+        if not (isinstance(raw["partition"], str) and raw["partition"]):
+            raise ScutError(f"{where}.partition must be a non-empty string")
+        table["partition"] = raw["partition"]
 
 
 def _positive_int(where: str, key: str, value: Any) -> int:

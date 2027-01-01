@@ -124,7 +124,8 @@ from its run directory as before. For every task in a table, see :doc:`view`.
 ``nodes.tsv`` has one row per task: node, Slurm state, elapsed time, and the
 node's features (CPU type, where the site labels it). The log says how many
 inputs ran all their arms on one node, and warns if the campaign ran on more
-than one kind of CPU (:doc:`timing`).
+than one kind of CPU (:doc:`timing`). A GPU campaign's rows also name each task's GPU
+(:doc:`gpu`).
 
 6. Collect what the runs produced
 =================================
