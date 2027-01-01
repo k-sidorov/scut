@@ -104,6 +104,17 @@ def test_sdist_lists_what_it_ships():
         assert local_notes in sdist["exclude"], f"{local_notes} is local, not for PyPI"
 
 
+def test_alias_follows_the_package():
+    """The `scut` alias is uploaded by hand and rarely, so what it copies must not drift."""
+    project = tomllib.loads((REPO / "pyproject.toml").read_text())["project"]
+    alias = tomllib.loads((REPO / "alias" / "pyproject.toml").read_text())["project"]
+    assert alias["dependencies"] == [project["name"]], "unpinned, so releases need no new alias"
+    assert alias["scripts"] == project["scripts"]
+    assert alias["requires-python"] == project["requires-python"]
+    extras = {name: [f"{project['name']}[{name}]"] for name in project["optional-dependencies"]}
+    assert alias["optional-dependencies"] == extras
+
+
 def test_readme_links_are_absolute():
     """PyPI shows the README away from the repository, so a relative link is dead there."""
     readme = (REPO / "README.md").read_text()

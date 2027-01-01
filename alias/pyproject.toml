@@ -1,0 +1,35 @@
+# The `scut` package on PyPI: an alias for `scut-cli`, so that the obvious name
+# installs the right tool. It is uploaded by hand and is no part of a release
+# (CONTRIBUTING.md, "The `scut` alias"). The dependency is deliberately
+# unpinned, so that a new scut-cli needs no new alias.
+[project]
+name = "scut"
+version = "0.0.2"                   # the alias's own, not scut's; 0.0.1 was the name's former project
+description = "Alias for scut-cli; install scut-cli instead"
+requires-python = ">=3.11"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Konstantin Sidorov" }]
+classifiers = ["Operating System :: POSIX :: Linux"]
+dependencies = ["scut-cli"]
+
+[project.optional-dependencies]
+tui = ["scut-cli[tui]"]
+
+[project.urls]
+Documentation = "https://scut.readthedocs.io/"
+Repository = "https://github.com/k-sidorov/scut"
+Issues = "https://github.com/k-sidorov/scut/issues"
+
+# `uv tool install scut` exposes only the commands of the package it is given,
+# not those of a dependency, so the alias declares scut-cli's command itself.
+[project.scripts]
+scut = "scut.entry:main"
+
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+bypass-selection = true             # there is no code to package

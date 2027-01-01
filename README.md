@@ -22,9 +22,9 @@ scut nodes                           # which node ran what, recovered from sacct
 scut doctor                          # what scut makes of this machine; run it first
 ```
 
-The package is called `scut-cli` and the command `scut`. Install `scut-cli`, not `scut`: that
-name on PyPI belongs to an unrelated project. scut needs Python 3.11 or newer, and installs
-into your own account, with no root and no system packages; [installing](https://scut.readthedocs.io/en/stable/install.html)
+The package is called `scut-cli` and the command `scut`; `scut` on PyPI is only an alias for
+`scut-cli`. scut needs Python 3.11 or newer, and installs into your own account, with no root
+and no system packages; [installing](https://scut.readthedocs.io/en/stable/install.html)
 has the details per cluster (DelftBlue, Monash M3, and what to do if yours is not there).
 The full-screen viewer (`scut view`) and the build form are an optional extra, `scut-cli[tui]`,
 so that the plain install stays small and fast; without it, `scut status --watch` does the same
