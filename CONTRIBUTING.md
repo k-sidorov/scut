@@ -41,6 +41,19 @@ PyPI never lets a file be replaced, and a version number can be used once. A mis
 in a published release is fixed by the next patch version, and the broken one is
 *yanked* on PyPI so that installers skip it.
 
+### The `scut` alias
+
+`alias/` is the source of the `scut` package on PyPI, which only depends on `scut-cli` and
+declares its command. It is not part of a release: the dependency is unpinned, so a new
+`scut-cli` needs nothing here. Upload it again only if the alias itself changes (the command's
+entry point, the extras, the supported Python), after raising the version in
+`alias/pyproject.toml`, with an API token limited to the `scut` project:
+
+```bash
+uv build alias --out-dir dist/alias
+uv publish dist/alias/*             # token in UV_PUBLISH_TOKEN; revoke it afterwards
+```
+
 An editable checkout (`uv sync`, then `uv run scut`) fixes `scut.__version__`
 when it was last synced, so it goes stale as you commit. `scut build`
 therefore also records `scut_source` (`git describe` of the checkout) in

@@ -191,7 +191,7 @@ constraint is genuinely in the way, stop and ask.
 | **`tasks.json` changes are additive**: a new field is `NotRequired` in `model.py`, readers default it | campaigns outlive scut versions | `test_golden.py`, `model.TasksFile` |
 | **`submit.slurm.run_one` stays a picklable top-level function** | submitit pickles it to the node | `test_submit.py::test_run_one_is_picklable` |
 | **One way of running per machine**: Slurm host → `submit` only; otherwise `--local` only | login nodes are shared; smoke tests belong in the queue | `host.py`, `cli._check_host`, `test_toolchain.py` |
-| **The version comes from git tags only**: never write a version, never bump, never tag | concurrent branches must not conflict on it | `test_toolchain.py` (dynamic version, no `__version__` literal) |
+| **The version comes from git tags only**: never write a version, never bump, never tag | concurrent branches must not conflict on it. The one written version is the PyPI alias's own (`alias/pyproject.toml`), which is not scut's | `test_toolchain.py` (dynamic version, no `__version__` literal) |
 | **Refactors don't change behaviour** | users depend on exact outputs | the whole suite; golden and invariant tests above all |
 
 Also keep in mind, though nothing checks them:

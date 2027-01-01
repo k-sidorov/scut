@@ -17,7 +17,8 @@ into your home directory too (some clusters have it already: try ``uv
    scut doctor                                             # what scut makes of this machine
 
 The package on PyPI is called ``scut-cli``; the command it installs is ``scut``.
-Do not install the PyPI package named ``scut``: it is an unrelated project.
+The package named ``scut`` is only an alias that installs ``scut-cli``; prefer
+``scut-cli``, which ``pip install -U`` upgrades directly.
 (``pip install scut-cli`` works too, inside a virtual environment of your own,
 but ``uv tool`` keeps scut out of the way of your experiments' packages.)
 
